@@ -142,7 +142,7 @@ by key holder; one error code per refusal; and the last pass in `sync_status`.
 - New: `app::tests::adr_0049_a_keep_read_aloud_names_the_same_event_and_a_typing_error_is_refused`,
   `app::tests::adr_0049_a_change_of_sequencer_left_unchecked_raises_n_17_and_is_named_from_every_pull`,
   `error::tests::adr_0049_each_take_over_and_key_refusal_reaches_the_caller_with_a_sentence_of_its_own`,
-  `views::tests::adr_0049_a_pass_keeps_both_alerts_what_was_left_unchecked_and_the_syncs_failure_first`,
+  `views::tests::adr_0049_a_pass_keeps_both_alerts_what_was_left_unchecked_and_each_failure`,
   and in `tests/reminders.rs`
   `adr_0049_what_the_windows_pass_found_is_readable_from_the_sync_status_afterwards` and
   `adr_0049_a_pass_that_failed_says_why_in_the_sync_status`. The first also checks that the

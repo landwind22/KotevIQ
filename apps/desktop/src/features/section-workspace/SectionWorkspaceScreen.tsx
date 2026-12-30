@@ -25,6 +25,7 @@ import { HeritageCount, HeritageHitRow } from "../../shared/heritage-hit";
 import { useHeritageSearch } from "../../shared/heritage-search";
 import { asLanguage, formatCount, tenderToday } from "../../shared/i18n/format";
 import { InAppAlerts } from "../../shared/in-app-alerts";
+import { JoinNextTenderPanel } from "../../shared/join-tender";
 import { LibraryPassages } from "../../shared/library-passages";
 import { AskedForButton, isBeforeSubmission, isOpenItem, openItems, SharedDueDate } from "../../shared/missing-items";
 import { ProvenSetPanel } from "../../shared/proven-set";
@@ -604,6 +605,7 @@ function HeritageSearchPanel({
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
   const api = useApi();
+  const { role } = useSession();
   const queryClient = useQueryClient();
   const [input, setInput] = useState("");
   const [targetReqId, setTargetReqId] = useState<ReqId | "">(ownedRequirements[0]?.req_id ?? "");
@@ -693,7 +695,14 @@ function HeritageSearchPanel({
       </form>
       <StatusRegion tone="go" message={notice} />
       <InlineAlert message={attachError ?? (searchFailed ? t("workspace.heritageError") : null)} />
-      <HeritageCount hits={hits} library={library.length} empty={t("workspace.heritageEmpty")} />
+      <HeritageCount
+        hits={hits}
+        library={library.length}
+        empty={t("workspace.heritageEmpty")}
+        noFolder={t(
+          role === "department_lead" ? "workspace.heritageNoFolder" : "workspace.heritageNoFolderOnOperations",
+        )}
+      />
       {hits && hits.length > 0 && (
         <ul className="flex flex-col gap-2">
           {hits.map((hit) => (
@@ -928,15 +937,22 @@ export function SectionWorkspaceScreen({ tenderId }: { tenderId: TenderId }) {
   const { t } = useTranslation();
   const api = useApi();
   const { data: list } = useSuspenseQuery({ queryKey: ["workpacks"], queryFn: () => api.listWorkpacks() });
+  const { role } = useSession();
   const tender = list.workpacks.find((wp) => wp.tender_id === tenderId);
-  if (tender?.my_departments.length !== 0) return <OwnSection tenderId={tenderId} />;
   return (
     <div className="flex flex-col gap-[var(--screen-gap)]">
-      <header className="flex flex-col gap-1">
-        <h1 className="font-semibold text-2xl leading-tight">{t("workspace.noSection.title")}</h1>
-        <p className="text-ink-2 text-sm">{tender.title}</p>
-      </header>
-      <p className="max-w-[var(--prose-measure)] text-sm">{t("workspace.noSection.body")}</p>
+      {tender?.my_departments.length !== 0 ? (
+        <OwnSection tenderId={tenderId} />
+      ) : (
+        <>
+          <header className="flex flex-col gap-1">
+            <h1 className="font-semibold text-2xl leading-tight">{t("workspace.noSection.title")}</h1>
+            <p className="text-ink-2 text-sm">{tender.title}</p>
+          </header>
+          <p className="max-w-[var(--prose-measure)] text-sm">{t("workspace.noSection.body")}</p>
+        </>
+      )}
+      {role === "department_lead" && <JoinNextTenderPanel />}
     </div>
   );
 }

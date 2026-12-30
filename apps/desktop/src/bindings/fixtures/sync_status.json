@@ -3,10 +3,13 @@
   "online": true,
   "last_pass": {
     "at": 1801569600000,
+    "sync_end": "finished",
     "n_17": false,
+    "left_out": false,
     "n_19": false,
     "succession_unchecked": 0,
     "failure": null,
+    "reminders_failure": null,
     "n_17_objects": [],
     "from_a_newer_app": 0
   },

@@ -48,49 +48,69 @@ const OUTCOME_LOOK: Record<AlertsDelivery["deliveries"][number]["outcome"], Chip
   escalated_desk: { icon: AlertIcon, className: "text-mid bg-mid-wash border-mid border-2" },
 };
 
-function ClockDriftLabel({ si, lng }: { si: AlertsDelivery["sync_integrity"]; lng: Language }) {
-  const { t } = useTranslation();
-  const offset = si.clock_offset_minutes;
-  if (si.last_pass_failure === "clock_off") return t("alerts.integrityClockRefused");
-  if (si.n_19) {
-    if (offset === null) return t("alerts.integrityClockSkewUnknown");
-    const signed = `${offset >= 0 ? "+" : ""}${formatCount(offset, lng)}`;
-    return t("alerts.integrityClockSkew", { signed });
-  }
-  return offset === null
-    ? t("alerts.integrityClockOkUnknown")
-    : t("alerts.integrityClockOk", { min: formatCount(offset, lng) });
-}
+type Integrity = AlertsDelivery["sync_integrity"];
 
-const LAST_SYNC_LOOK = {
-  leftOut: { icon: AlertIcon, tile: "border-2 border-nogo bg-nogo-wash", text: "text-nogo" },
-  unfinished: { icon: AlertIcon, tile: "border-2 border-mid bg-mid-wash", text: "text-mid" },
-  newerApp: { icon: AlertIcon, tile: "border-2 border-mid bg-mid-wash", text: "text-mid" },
-  ok: { icon: GoIcon, tile: "border-rule bg-paper", text: "text-go" },
+const TILE_LOOK = {
+  wrong: { icon: BlockedIcon, tile: "border-2 border-nogo bg-nogo-wash", text: "text-nogo" },
+  watch: { icon: AlertIcon, tile: "border-2 border-mid bg-mid-wash", text: "text-mid" },
+  unknown: { icon: UnscoredIcon, tile: "border-rule bg-paper", text: "text-ink-2" },
+  right: { icon: GoIcon, tile: "border-rule bg-paper", text: "text-go" },
 };
 
-function LastSyncTile({ si, lng }: { si: AlertsDelivery["sync_integrity"]; lng: Language }) {
-  const { t } = useTranslation();
-  const newer = si.from_a_newer_app;
-  const failure = si.last_pass_failure;
-  const found = si.n_17 ? "leftOut" : failure !== null ? "unfinished" : newer > 0 ? "newerApp" : "ok";
-  const { icon: Icon, tile, text } = LAST_SYNC_LOOK[found];
-  const leftOut =
-    si.n_17_objects.length > 0
-      ? t("alerts.integrityN17Named", { objects: si.n_17_objects.join(", ") })
-      : t("alerts.integrityN17Warn", { code: failure ?? t("alerts.contestedFallback") });
+function IntegrityTile({ look, label, text }: { look: keyof typeof TILE_LOOK; label: string; text: string }) {
+  const { icon: Icon, tile, text: colour } = TILE_LOOK[look];
   return (
     <div className={`flex flex-col gap-1 border p-3 text-sm ${tile}`}>
-      <dt className="font-medium text-ink-2 text-xs">{t("alerts.integrityN17")}</dt>
-      <dd className={`flex items-center gap-1.5 font-semibold ${text}`}>
+      <dt className="font-medium text-ink-2 text-xs">{label}</dt>
+      <dd className={`flex items-center gap-1.5 font-semibold ${colour}`}>
         <Icon />
-        {found === "leftOut" && leftOut}
-        {found === "unfinished" && t("alerts.integrityUnfinished", { code: failure })}
-        {found === "ok" && t("alerts.integrityN17Ok")}
-        {newer > 0 && ` ${t("alerts.integrityNewerApp", { n: formatCount(newer, lng) })}`}
+        {text}
       </dd>
     </div>
   );
+}
+
+function ClockTile({ si, lng }: { si: Integrity; lng: Language }) {
+  const { t } = useTranslation();
+  const offset = si.clock_offset_minutes;
+  const label = t("alerts.integrityClock");
+  if (si.last_pass_failure === "clock_off") {
+    return <IntegrityTile look="wrong" label={label} text={t("alerts.integrityClockRefused")} />;
+  }
+  if (si.n_19) {
+    const signed = offset === null ? null : `${offset >= 0 ? "+" : ""}${formatCount(offset, lng)}`;
+    const text = signed === null ? t("alerts.integrityClockSkewUnknown") : t("alerts.integrityClockSkew", { signed });
+    return <IntegrityTile look="wrong" label={label} text={text} />;
+  }
+  if (offset === null) return <IntegrityTile look="unknown" label={label} text={t("alerts.integrityClockUnknown")} />;
+  const min = formatCount(offset, lng);
+  return <IntegrityTile look="right" label={label} text={t("alerts.integrityClockOk", { min })} />;
+}
+
+function LastSyncTile({ si, lng }: { si: Integrity; lng: Language }) {
+  const { t } = useTranslation();
+  const label = t("alerts.integrityN17");
+  const code = si.last_pass_failure ?? t("alerts.contestedFallback");
+  const newer =
+    si.from_a_newer_app > 0 ? t("alerts.integrityNewerApp", { n: formatCount(si.from_a_newer_app, lng) }) : null;
+  const told = (text: string) => (newer === null ? text : `${text} ${newer}`);
+  if (si.left_out) {
+    const text =
+      si.n_17_objects.length > 0
+        ? t("alerts.integrityN17Named", { objects: si.n_17_objects.join(", ") })
+        : t("alerts.integrityN17Warn", { code });
+    return <IntegrityTile look="wrong" label={label} text={told(text)} />;
+  }
+  if (si.sync_end === "out_of_reach") {
+    return <IntegrityTile look={si.n_17 ? "wrong" : "watch"} label={label} text={told(t("alerts.integrityAway"))} />;
+  }
+  if (si.sync_end === "stopped") {
+    const text = told(t("alerts.integrityUnfinished", { code }));
+    return <IntegrityTile look={si.n_17 ? "wrong" : "watch"} label={label} text={text} />;
+  }
+  if (newer !== null) return <IntegrityTile look="watch" label={label} text={newer} />;
+  if (si.sync_end === null) return <IntegrityTile look="unknown" label={label} text={t("alerts.integrityNoSync")} />;
+  return <IntegrityTile look="right" label={label} text={t("alerts.integrityN17Ok")} />;
 }
 
 function IntegrityPanel({ alerts, lng }: { alerts: AlertsDelivery; lng: Language }) {
@@ -99,17 +119,7 @@ function IntegrityPanel({ alerts, lng }: { alerts: AlertsDelivery; lng: Language
   return (
     <Panel title={t("alerts.integrityTitle")}>
       <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <div
-          className={`flex flex-col gap-1 border p-3 text-sm ${
-            si.n_19 ? "border-2 border-nogo bg-nogo-wash" : "border-rule bg-paper"
-          }`}
-        >
-          <dt className="font-medium text-ink-2 text-xs">{t("alerts.integrityClock")}</dt>
-          <dd className={`flex items-center gap-1.5 font-semibold ${si.n_19 ? "text-nogo" : "text-go"}`}>
-            {si.n_19 ? <BlockedIcon /> : <GoIcon />}
-            <ClockDriftLabel si={si} lng={lng} />
-          </dd>
-        </div>
+        <ClockTile si={si} lng={lng} />
         <LastSyncTile si={si} lng={lng} />
         <div
           className={`flex flex-col gap-1 border p-3 text-sm ${

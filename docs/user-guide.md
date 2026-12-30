@@ -22,14 +22,22 @@ The Authority does this once:
 2. Open **Organisation**. Under **Names of your organisation**, enter every name that your own documents use. KotevIQ tells
    your files from those of others by these names. Under **Names of other clients**, enter the clients that no bid may name.
 
-Everybody then does this once, on their own PC. Open **Operations**, or **My section** as a Department Lead. Under **Folders of
-past bids**, select **Choose folder and save** for each folder that KotevIQ may search, and then **Read new and changed files**.
-The files stay on that PC, and no colleague finds them in a search.
+Everybody then does this once, on their own PC, as soon as the first tender is open there. Open **Operations**, or
+**My section** as a Department Lead who has a section. Under **Folders of past bids**, select **Choose folder and save** for
+each folder that KotevIQ may search, and then **Read new and changed files**. The files stay on that PC, and no colleague finds
+them in a search.
 
 ## Bring in the tender (Bid Manager or Authority)
 
 1. Open **Organisation**. Under **Start a new tender**, type the title, choose who owns each section, and select **Start this
-   tender**.
+   tender**. With a shared folder, the tender reaches the other PCs with their next sync. With the hosted service, the service
+   has to know the tender first, and no PC finds a new one by itself:
+   1. Under **Tenders on this PC**, select **Copy the tender ID**. Send it to the person who runs the service, who
+      [adds the tender and the team's PCs](runbooks/operate-the-hosted-work-pack.md#when-a-tender-starts-or-a-pc-joins-or-leaves).
+      Until that is done, the header warns that the sync did not finish, and your changes wait on your PC.
+   2. When they tell you that the tender is in force, select **Sync Work Pack**.
+   3. Then send the ID to each colleague. They enter it under **Join a tender by its ID**, on **Organisation** or on the first
+      screen while no tender is open. A Department Lead who has a tender finds it on **My section**.
 2. On **Operations**, under **Tender documents**, select **Choose files and read them**. Read the main document first. When the
    buyer sends an addendum, tick **These files are addenda** before you choose its files.
 3. Look at **Files read**. When it says that pages could not be read, read those pages yourself. Their requirements are
@@ -53,9 +61,10 @@ The files stay on that PC, and no colleague finds them in a search.
    1. Look for proof under **Search past bids**. A warning beside a passage says that its date has passed, or that it names
       another client. Read the file before you use it.
    2. Select **Attach to requirement**, or use **Attach a file from this PC**. The file stays where it is. KotevIQ records its
-      name and its fingerprint.
-   3. Select **Update status**, and choose **Met**, **Partly met** or **Not met**. Choose **Met** only when a reader of the bid
-      finds the whole answer.
+      name and its fingerprint. Unless the date of the proof has passed, it also sets the requirement to **Met** and closes
+      what was logged as missing for it.
+   3. When the proof is only a part of the answer, select **Update status** and choose **Partly met** or **Not met**. Leave
+      **Met** only when a reader of the bid finds the whole answer.
    4. When something is missing, select **Log missing item** and say what it is. It goes to the **Action Bucket** with the
       deadline of the tender.
 4. Write the draft of your section in any program. Under **Drafts of this section**, choose the file and select **Publish this

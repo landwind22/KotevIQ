@@ -12,7 +12,8 @@ reminders found: both alerts, how many changes of sequencer the fold left unchec
 pass failed, if it did. The interface can read them from the sync status
 ([ADR-0049](../adr/ADR-0049-the-take-over-proposal-comes-from-a-team-pc-as-a-code-read-aloud-and-the-window-keeps-what-its-last-pass-found.md)).
 The window banner and the Alerts screen show N-17, N-19, succession, and a failed pass. When
-the pass refused an object for good, they name that object.
+the pass refused an object for good, they name that object. When the place was only out of reach, they say that and not that
+something failed a check.
 
 ## Changes from a newer version of KotevIQ
 
@@ -88,10 +89,12 @@ clock whenever the times the app shows for colleagues' work look hours late.
    clock there moves the times of the events it closes, deadlines included.
 3. Sync again. The alert clears when the next events arrive with times that agree.
 
-The alert never blocks a write.
+The alert blocks no write by itself.
 
 With the hosted Work Pack, a PC also raises N-19 when the server refuses it for its clock: the two clocks are more than five
-minutes apart. That PC gets no change of the others and sends none until its clock is right, and its changes wait meanwhile
+minutes apart. That PC gets no change of the others and sends none until its clock is right. What its user writes meanwhile
+stays on the PC and goes out with the first sync after that. Only the Authority's PC cannot write to a tender after a restart
+until it has synced
 ([ADR-0098](../adr/ADR-0098-the-hosted-work-pack-names-a-wrong-clock-and-no-pc-corrects-it-by-itself.md)). If this PC's clock
 is right, the clock of the server is wrong: tell the person who
 [runs the service](operate-the-hosted-work-pack.md#if-something-goes-wrong).

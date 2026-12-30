@@ -25,7 +25,13 @@ const labels = texts(JSON.parse(readFileSync('apps/desktop/src/shared/i18n/en.js
 function pattern(label) {
   const [words, ...rest] = label.split(/\{\{.*?\}\}/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   if (rest.length === 0) return `${words.replace(/\\\.$/, '')}\\.?`;
-  return words.trim() === '' ? null : `${words.trim().replace(/:$/, '')}(?:${words.endsWith(' ') ? ':? ' : ''}.+)?`;
+  // One word before the value, such as "The" or "Page", would let almost any text pass. So the rest counts too, and
+  // where there is none, the value is a number, as in "Evaluator 1".
+  if (!/\p{L}\s+\p{L}|:\s*$/u.test(words)) {
+    if (/\p{L}{3}.*\p{L}{3}/u.test(rest.join(' '))) return [words, ...rest].join('.+');
+    return /\p{L}{3}/u.test(words) ? `${words}\\d+` : null;
+  }
+  return `${words.trim().replace(/:$/, '')}(?:${words.endsWith(' ') ? ':? ' : ''}.+)?`;
 }
 const isLabel = new RegExp(`^(?:${labels.map(pattern).filter(Boolean).join('|')})$`);
 

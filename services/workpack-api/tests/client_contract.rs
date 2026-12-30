@@ -10,7 +10,8 @@ use std::time::Duration;
 use common::{Device, NOW, Org, team_workpack};
 use kotev_app::ports::{ObjectName, Transport};
 use kotev_domain::time::UtcMillis;
-use kotev_sync::hosted::client::{CLOCK_OFF, HostedTransport, NOT_AUTHORISED, NOT_ON_SERVER, REFUSED, SERVER_CONFLICT};
+use kotev_sync::hosted::CLOCK_OFF;
+use kotev_sync::hosted::client::{HostedTransport, NOT_AUTHORISED, NOT_ON_SERVER, REFUSED, SERVER_CONFLICT};
 use kotev_testkit::fakes::ManualClock;
 
 use kotev_workpack_api::MemoryStore;

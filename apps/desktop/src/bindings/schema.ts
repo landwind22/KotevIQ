@@ -659,12 +659,20 @@ export const ErrorCode = z.enum([
 ]);
 export const CommandError = z.strictObject({ code: ErrorCode, message: z.string() });
 
+const SyncEnd = z.enum(["finished", "stopped", "out_of_reach"]);
+
 const Pass = z.strictObject({
   at: UtcMillis,
+  sync_end: SyncEnd,
   n_17: z.boolean(),
+  /** N-17 for another reason than a place that is out of reach. */
+  left_out: z.boolean(),
   n_19: z.boolean(),
   succession_unchecked: z.int().nonnegative(),
+  /** Why the sync did not finish. */
   failure: CommandError.nullable(),
+  /** Why the check of the reminders and of the due deletions did not finish. */
+  reminders_failure: CommandError.nullable(),
   n_17_objects: z.array(z.string()),
   from_a_newer_app: z.int().nonnegative(),
 });
@@ -1152,7 +1160,10 @@ const DeliveryAttempt = z.strictObject({
 });
 
 const SyncIntegrity = z.strictObject({
+  /** `null` before the first pass of the window. */
+  sync_end: SyncEnd.nullable(),
   n_17: z.boolean(),
+  left_out: z.boolean(),
   n_19: z.boolean(),
   clock_offset_minutes: z.int().nullable(),
   succession_unchecked: z.int().min(0),

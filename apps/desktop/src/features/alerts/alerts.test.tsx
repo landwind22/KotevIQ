@@ -35,7 +35,9 @@ describe("Alerts and delivery screen", () => {
     await renderApp({ world, now, path: ALERTS });
     const integrity = await screen.findByRole("region", { name: "Sync and clock" });
     expect(integrity.textContent).toContain("Wrong by +14 min.");
-    expect(integrity.textContent).toContain("Part of it was left out");
+    expect(integrity.textContent).toContain(
+      "KotevIQ could not reach everything in the place where Work Packs are kept",
+    );
     expect(screen.getByText("Final 24 hours")).toBeTruthy();
   });
 

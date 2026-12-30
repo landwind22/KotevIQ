@@ -40,8 +40,16 @@ Chosen option: name the reason, and tell the person.
    that it does not know, and tells nobody which devices are listed.
 2. The PC raises N-19 and not N-17, and says what to do: set the clock right, or tell the IT administrator if it is right
    already, because then the server's clock is wrong. Joining a tender says the same.
-3. A round in which no tender could be read does not count as a sync, so **Last synced** keeps its time.
-4. The Alerts screen says "It did not finish" for each sync that stopped, whatever the reason.
+3. A round in which no tender could be read does not count as a sync, and neither does one that was refused for the clock in
+   the middle of a pull. **Last synced** then keeps its time.
+4. A wrong clock blocks no write by itself, as in the [fold contract](../architecture/fold-contract.md). A PC pulls once after
+   its start before the first write, and goes on when that pull is refused for the clock, as it does when the place is out of
+   reach. The one exception is the same as for an outage: the Authority's PC that orders the tender may not write before it
+   has pulled. That write is refused, and names the clock.
+5. Each pass keeps how its sync ended: finished, stopped or out of reach. The Alerts screen says "Everything passed its
+   checks" only for a sync that finished and got every object in reach. The banner says that a place is out of reach where it
+   used to say that something failed a check. A failed check of the reminders has a field and a message of its own. A clock
+   that no other PC can be compared with is no longer called right.
 
 A PC with this version still works with an older server, which gives no reason. It then shows the general refusal. An older
 PC reads the new answer as the same refusal as before.
@@ -58,7 +66,10 @@ PC reads the new answer as the same refusal as before.
 
 `adr_0098_a_refusal_for_the_clock_says_so_and_does_not_tell_which_device_is_listed` for the server,
 `fr_103_the_desktop_clients_hosted_transport_speaks_this_servers_contract` for each kind of request over a socket,
-`n_19_a_pc_that_the_hosted_service_refuses_for_its_clock_is_told_so` for the app, and in the window
+`n_19_a_pc_that_the_hosted_service_refuses_for_its_clock_is_told_so`,
+`n_19_a_pull_that_the_hosted_service_cuts_short_for_the_clock_is_no_sync_and_no_failed_check` and
+`n_17_a_place_that_is_out_of_reach_is_told_apart_from_something_left_out` for the app, and in the window
 `n_19_a_pc_that_the_hosted_place_refuses_for_its_clock_is_told_to_set_it_right`,
-`n_19_a_tender_that_was_not_joined_for_the_clock_of_this_pc_names_the_clock` and
-`n_17_a_sync_that_did_not_finish_is_not_shown_as_one_that_passed_its_checks`.
+`n_19_a_tender_that_was_not_joined_for_the_clock_of_this_pc_names_the_clock`,
+`n_19_a_clock_that_no_other_pc_can_be_compared_with_is_not_called_right`
+and `n_17_after_%s_the_window_says_so_and_nothing_else`.

@@ -3,6 +3,7 @@
 import type { Transport } from "./api";
 import { chooseBrowserFiles } from "./browser-files";
 import { ids, type MemoryWorld, memoryCore, recomputeWorldReadiness, SAMPLE_NOW, sampleWorld } from "./memory";
+import { QUIET_PASS } from "./sample-data";
 import { traceSample } from "./sample-trace";
 import type { Department, Role } from "./schema";
 
@@ -209,13 +210,11 @@ function buildFinal24hScenario(): { world: MemoryWorld; now: number } {
     last_synced_at: ms("2027-03-08T10:15:00Z"),
     online: false,
     last_pass: {
+      ...QUIET_PASS,
       at: ms("2027-03-09T20:10:00Z"),
+      sync_end: "out_of_reach",
       n_17: true,
       n_19: true,
-      succession_unchecked: 1,
-      failure: { code: "unavailable", message: "Work Pack store unreachable while offline" },
-      n_17_objects: [],
-      from_a_newer_app: 0,
     },
     unsent: 2,
   };
@@ -233,16 +232,7 @@ function buildFinal24hScenario(): { world: MemoryWorld; now: number } {
     iso45001.status = "met";
   }
   world.desk.missing_items = world.desk.missing_items.filter((m) => m.req_id !== ids.req.iso45001);
-  world.alertsDelivery.sync_integrity = {
-    n_17: true,
-    n_19: true,
-    clock_offset_minutes: 14,
-    succession_unchecked: 1,
-    workpack_store_mode: "shared_folder",
-    last_pass_failure: "unavailable",
-    n_17_objects: [],
-    from_a_newer_app: 0,
-  };
+  world.clockOffsetMinutes = 14;
   markPastRemindersDelivered(world, now);
   world.finalPolish.suggestions = world.finalPolish.suggestions.map((sg) =>
     sg.suggestion_id === ids.suggestion.iso45001Stale

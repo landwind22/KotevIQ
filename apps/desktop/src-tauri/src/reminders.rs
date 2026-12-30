@@ -265,7 +265,7 @@ impl App {
         });
         self.check_licence();
         let found = PassView::of(at, &synced, &delivered);
-        self.diagnostics().record(Event::Pass(found.failure.map(|failure| failure.code)));
+        self.diagnostics().record(Event::Pass(found.failure.or(found.reminders_failure).map(|failure| failure.code)));
         if !self.store_is_sealed() {
             *self.lock_last_clock_offset() = clock_offset;
             *self.lock_last_sync_offline() = offline;

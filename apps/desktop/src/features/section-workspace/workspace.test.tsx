@@ -77,6 +77,37 @@ describe("Section workspace", () => {
     await expectNoAxeViolations();
   });
 
+  it("uc_03_somebody_who_runs_the_bid_is_sent_to_operations_for_the_folders", async () => {
+    const world = leadWorld();
+    world.session.role = "bid_manager";
+    world.heritageFolders.scopes = [];
+    await renderApp({ world, path: `/tenders/${ids.tender}/my-section` });
+    const search = within(await screen.findByRole("region", { name: "Search past bids" }));
+    expect(await search.findByText(/Choose one on Operations, under Folders of past bids/)).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Folders of past bids" })).toBeNull();
+  });
+
+  it.each([
+    ["hosted_api", true],
+    ["shared_folder", false],
+  ] as const)("fr_103_a_lead_joins_the_next_tender_by_its_id_only_on_%s", async (kind, isOffered) => {
+    const user = userEvent.setup();
+    const world = leadWorld();
+    world.place = { kind, folder_name: kind === "shared_folder" ? "Bids" : null, reachable: true };
+    const { core } = await renderApp({ world });
+    await screen.findByRole("region", { name: "Search past bids" });
+    await waitFor(() => expect(core.calls.some((call) => call.command === "work_pack_place")).toBe(true));
+    if (!isOffered) {
+      expect(screen.queryByRole("region", { name: "Join a tender by its ID" })).toBeNull();
+      return;
+    }
+    const join = within(await screen.findByRole("region", { name: "Join a tender by its ID" }));
+    await user.type(join.getByLabelText("Tender ID"), ids.tender);
+    await user.click(join.getByRole("button", { name: "Join this tender" }));
+    await waitFor(() => expect(core.calls.some((call) => call.command === "join_workpack")).toBe(true));
+    await expectNoAxeViolations();
+  });
+
   it("uc_03_folders_that_could_not_be_read_are_not_shown_as_no_folders", async () => {
     await renderApp({
       world: leadWorld(),

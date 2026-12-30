@@ -5,7 +5,7 @@ use kotev_app::ports::{PortError, PortErrorKind};
 use kotev_app::{AppError, NOT_SYNCED_BEFORE_THE_LOSS};
 use kotev_crypto::enrolment::NOT_ENROLLED;
 use kotev_domain::DomainError;
-use kotev_sync::hosted::client::CLOCK_OFF;
+use kotev_sync::hosted::CLOCK_OFF;
 use kotev_sync::round;
 use serde::Serialize;
 

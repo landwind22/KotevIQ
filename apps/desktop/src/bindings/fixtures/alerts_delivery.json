@@ -88,7 +88,9 @@
   ],
   "deliveries": [],
   "sync_integrity": {
+    "sync_end": null,
     "n_17": false,
+    "left_out": false,
     "n_19": false,
     "clock_offset_minutes": null,
     "succession_unchecked": 0,

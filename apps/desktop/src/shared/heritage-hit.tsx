@@ -70,17 +70,20 @@ export function HeritageCount({
   hits,
   library,
   empty,
+  noFolder,
 }: {
   hits: readonly HeritageHit[] | undefined;
   /** The number of passages that the search found in the Reference Library. */
   library: number;
   empty: string;
+  /** Stands in for `empty` when this PC searches no folder. It names the screen that has the folders. */
+  noFolder: string;
 }) {
   const { t, i18n } = useTranslation();
   const lng = asLanguage(i18n.language);
   const n = formatCount(hits?.length ?? 0, lng);
   const folders = useHeritageFolders().data?.scopes;
-  const nothing = folders?.every((folder) => folder.rule === "exclude") ? t("workspace.heritageNoFolder") : empty;
+  const nothing = folders?.every((folder) => folder.rule === "exclude") ? noFolder : empty;
   return (
     <>
       <div role="status">

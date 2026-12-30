@@ -80,10 +80,13 @@ Agree with the client in writing on these numbers. The third one limits how long
    `/healthz` says that the program runs. `/readyz` says that an upload would be stored now. With the `sia-s3d` store it
    says only that the index can be read.
 
-## When a PC joins or leaves
+## When a tender starts, or a PC joins or leaves
 
 The client's Authority tells you about each change. The server does not read the client's own list of PCs.
 
+- **A tender starts:** the client sends you its ID, 64 letters and digits. Add an entry to `workpacks` with that
+  `workpack_id`, the ID of the Authority's PC in `authority_device_id`, and the IDs of the team's other PCs in
+  `team_device_ids`. Until then the server refuses every request for the tender, and the client's PCs show a warning.
 - **A PC joins:** add its entry to `devices`, and its ID to `team_device_ids` of each Work Pack.
 - **A PC leaves or is lost:** move its ID from `team_device_ids` to `former_device_ids`. Leave its entry in `devices`.
   It is refused from then on. The events that it wrote still count, so they come back after a restore.
@@ -110,7 +113,7 @@ refused
 The request prints `401`, because it is not signed. When both numbers are there and are the same, the new file is in
 force. When the second one is higher, a PC that you removed still gets in: correct the file at once, and do this again.
 `docker compose logs workpack-api | grep registry` says why the file was refused, unless `RUST_LOG` is `off`. Only when
-the numbers are the same, tell the Authority that the PC is out, or ask the new PC to sync.
+the numbers are the same, tell the client that the tender is in force or that the PC is out, or ask the new PC to sync.
 
 ## Back it up
 
@@ -174,7 +177,7 @@ own in the registry for the first try, create a tender on one of them, and sync 
 
    The list is empty when the whole disk was lost. Ask the Authority about each ID on it, and leave the marker of each
    deletion that they wanted. If somebody else deleted the Work Pack, for example with a stolen PC,
-   [take that PC out of `registry.json`](#when-a-pc-joins-or-leaves) first. The service is stopped,
+   [take that PC out of `registry.json`](#when-a-tender-starts-or-a-pc-joins-or-leaves) first. The service is stopped,
    so leave out the request of that section: step 5 is the check. Then remove the marker of that Work Pack, and no other:
 
    ```bash
@@ -183,7 +186,7 @@ own in the registry for the first try, create a tender on one of them, and sync 
    ```
 
 4. Put `registry.json` back if it is lost too. The copy is as old as the backup, so make each change of
-   [the PCs](#when-a-pc-joins-or-leaves) again that the client asked for since then: the PCs that joined, those that left,
+   [the PCs](#when-a-tender-starts-or-a-pc-joins-or-leaves) again that the client asked for since then: the PCs that joined, those that left,
    and a new Authority's PC. Move the ID of a PC that left, and do not only add it to `former_device_ids`. The server does
    not start while an ID is in both lists. Then check that `former_device_ids` names every PC that left since the first
    event of a Work Pack. Without that, the server refuses the events of those PCs.

@@ -2,6 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { ids, sampleWorld } from "../bindings/memory";
+import { QUIET_PASS } from "../bindings/sample-data";
 import { buildScenarioWorld } from "../bindings/sample-scenarios";
 import { startLanguage } from "../shared/i18n";
 import { APPROVED_PRIVACY_WORDING } from "../shared/privacy";
@@ -32,34 +33,26 @@ describe("App shell", () => {
   it("surfaces N-19 clock skew, N-17 sync integrity, and unchecked succession alerts in the header", async () => {
     const world = sampleWorld();
     world.sync.last_pass = {
-      at: Date.parse("2027-02-26T08:54:00Z"),
+      ...QUIET_PASS,
+      sync_end: "stopped",
       n_17: true,
+      left_out: true,
       n_19: true,
       succession_unchecked: 2,
-      failure: { code: "unavailable", message: "offline" },
+      failure: { code: "denied", message: "refused" },
       n_17_objects: ["directory/4.json"],
-      from_a_newer_app: 0,
     };
     await renderApp({ world, path: at("desk") });
     const alert = await screen.findByRole("alert", { name: "Sync and clock warnings" });
     expect(alert.textContent).toContain("The clock of this PC looks more than 10 minutes wrong");
     expect(alert.textContent).toContain("The last sync left out directory/4.json, which failed a check");
     expect(alert.textContent).toContain("Changes of the Authority's PC still to check: 2");
-    expect(alert.textContent).toContain("unavailable");
+    expect(alert.textContent).toContain("The last sync did not finish (denied).");
   });
 
   it("adr_0096_changes_of_a_newer_version_ask_for_an_update_and_not_for_the_authority", async () => {
     const world = sampleWorld();
-    world.sync.last_pass = {
-      at: Date.parse("2027-02-26T08:54:00Z"),
-      n_17: false,
-      n_19: false,
-      succession_unchecked: 0,
-      failure: null,
-      n_17_objects: [],
-      from_a_newer_app: 3,
-    };
-    world.alertsDelivery.sync_integrity.from_a_newer_app = 3;
+    world.sync.last_pass = { ...QUIET_PASS, from_a_newer_app: 3 };
     await renderApp({ world, path: at("alerts") });
     const alert = await screen.findByRole("alert", { name: "Sync and clock warnings" });
     expect(alert.textContent).toContain("Changes from a newer version of KotevIQ that this PC cannot read: 3. Update");
@@ -331,15 +324,7 @@ describe("App shell", () => {
   it("n_17_an_upload_that_stopped_is_not_shown_as_a_finished_sync", async () => {
     const user = userEvent.setup();
     const world = sampleWorld();
-    const pass = {
-      at: Date.parse("2027-02-26T08:54:00Z"),
-      n_17: false,
-      n_19: false,
-      succession_unchecked: 0,
-      n_17_objects: [],
-      from_a_newer_app: 0,
-    };
-    world.sync.last_pass = { ...pass, failure: { code: "not_found", message: "" } };
+    world.sync.last_pass = { ...QUIET_PASS, sync_end: "stopped", failure: { code: "not_found", message: "" } };
     await renderApp({ world, path: at("desk") });
     await user.click(screen.getByRole("button", { name: "Sync Work Pack" }));
     expect(await screen.findByText(/^The sync did not finish\. Try again/)).toBeTruthy();
@@ -349,21 +334,9 @@ describe("App shell", () => {
   it("n_19_a_pc_that_the_hosted_place_refuses_for_its_clock_is_told_to_set_it_right", async () => {
     const user = userEvent.setup();
     const world = sampleWorld();
-    world.sync.last_pass = {
-      at: Date.parse("2027-02-26T08:54:00Z"),
-      n_17: false,
-      n_19: true,
-      succession_unchecked: 0,
-      failure: { code: "clock_off", message: "" },
-      n_17_objects: [],
-      from_a_newer_app: 0,
-    };
-    Object.assign(world.alertsDelivery.sync_integrity, {
-      n_17: false,
-      n_19: true,
-      clock_offset_minutes: null,
-      last_pass_failure: "clock_off",
-    });
+    const failure = { code: "clock_off" as const, message: "" };
+    world.sync.last_pass = { ...QUIET_PASS, sync_end: "stopped", n_19: true, failure };
+    world.clockOffsetMinutes = null;
     const { missingKeys } = await renderApp({ world, path: at("alerts") });
     const alert = await screen.findByRole("alert", { name: "Sync and clock warnings" });
     expect(alert.textContent).toMatch(/^The place where Work Packs are kept refuses this PC, .* 5 minutes apart\./);
@@ -376,12 +349,65 @@ describe("App shell", () => {
     await expectNoAxeViolations();
   });
 
-  it("n_17_a_sync_that_did_not_finish_is_not_shown_as_one_that_passed_its_checks", async () => {
+  const denied = { code: "denied" as const, message: "" };
+  const FOUND = [
+    // What the pass found, the Alerts screen, and the header.
+    ["no_pass_yet", null, "None since KotevIQ started", null],
+    [
+      "a_failed_pull",
+      { sync_end: "stopped", failure: denied },
+      "It did not finish (denied)",
+      /did not finish \(denied\)/,
+    ],
+    ["an_outage", { sync_end: "out_of_reach" }, /^KotevIQ could not reach everything/, null],
+    [
+      "an_outage_of_an_hour",
+      { sync_end: "out_of_reach", n_17: true },
+      /^KotevIQ could not reach everything/,
+      /^For more than an hour, KotevIQ has not reached/,
+    ],
+    [
+      "an_outage_and_a_refused_object",
+      { sync_end: "out_of_reach", n_17: true, left_out: true, n_17_objects: ["directory/4.json"] },
+      /directory\/4\.json/,
+      /^The last sync left out directory\/4\.json/,
+    ],
+    [
+      "an_hour_in_which_nothing_could_be_sent",
+      { sync_end: "stopped", n_17: true, failure: denied },
+      "It did not finish (denied)",
+      /^The last sync did not finish \(denied\)\.$/,
+    ],
+    [
+      "an_outage_and_a_failed_check_of_the_reminders",
+      { sync_end: "out_of_reach", reminders_failure: denied },
+      /^KotevIQ could not reach everything/,
+      /^KotevIQ could not finish its last check of the reminders/,
+    ],
+  ] as const;
+
+  it.each(FOUND)("n_17_after_%s_the_window_says_so_and_nothing_else", async (_name, found, tile, header) => {
     const world = sampleWorld();
-    Object.assign(world.alertsDelivery.sync_integrity, { n_17: false, last_pass_failure: "not_found" });
+    world.sync.last_pass = found && {
+      ...QUIET_PASS,
+      ...found,
+      n_17_objects: [...("n_17_objects" in found ? found.n_17_objects : [])],
+    };
     await renderApp({ world, path: at("alerts") });
-    expect(await screen.findByText("It did not finish (not_found)")).toBeTruthy();
+    const integrity = within(await screen.findByRole("region", { name: "Sync and clock" }));
+    const told = await integrity.findByText(tile);
+    expect(told.closest("div")?.className.includes("bg-nogo-wash")).toBe(found !== null && "n_17" in found);
     expect(screen.queryByText("Everything passed its checks")).toBeNull();
+    const alert = screen.queryByRole("alert", { name: "Sync and clock warnings" });
+    if (header === null) expect(alert).toBeNull();
+    else expect(alert?.textContent).toMatch(header);
+  });
+
+  it("n_19_a_clock_that_no_other_pc_can_be_compared_with_is_not_called_right", async () => {
+    const world = sampleWorld();
+    world.clockOffsetMinutes = null;
+    await renderApp({ world, path: at("alerts") });
+    expect(await screen.findByText("No other PC to compare it with yet")).toBeTruthy();
   });
 
   it("refuses a re-pin when the directory file is missing", async () => {

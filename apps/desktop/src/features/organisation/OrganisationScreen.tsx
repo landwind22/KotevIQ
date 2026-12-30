@@ -7,6 +7,7 @@ import { useArrival } from "../../shared/arrival";
 import { copyText } from "../../shared/clipboard";
 import { useApi, useSession } from "../../shared/core";
 import { asLanguage, formatCount } from "../../shared/i18n/format";
+import { JoinTenderForm } from "../../shared/join-tender";
 import { Button } from "../../shared/ui/button";
 import { InlineAlert, StatusRegion } from "../../shared/ui/notice";
 import { Panel } from "../../shared/ui/panel";
@@ -14,7 +15,7 @@ import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/tab
 import { LicencePanel } from "./LicencePanel";
 import { OrganisationNamesPanel } from "./OrganisationNamesPanel";
 import { PeoplePanel } from "./PeoplePanel";
-import { CreateTenderForm, JoinTenderForm } from "./TenderForms";
+import { CreateTenderForm } from "./TenderForms";
 import { WorkPackPlacePanel } from "./WorkPackPlacePanel";
 
 function TendersPanel({ home }: { home: string }) {

@@ -70,4 +70,5 @@ pilot can show that.
 - `search_reopened_vector_index_answers_the_first_query_under_one_second`.
 - `fr_13_a_search_by_meaning_finds_what_a_comparison_with_every_passage_finds`.
 - `migration_0034_keeps_each_vector_and_writes_its_signs_as_a_code`.
-- `a_file_that_leaves_the_index_leaves_no_word_and_no_vector_of_it_behind`.
+- `a_file_that_leaves_the_index_leaves_no_word_and_no_vector_of_it_behind` for the rows. That the bytes are overwritten rests
+  on `secure_delete`: the store refuses to open without it.

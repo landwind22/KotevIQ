@@ -49,6 +49,7 @@ use kotev_domain::time::UtcMillis;
 
 use crate::directory::OrgDirectory;
 use crate::folder::OBJECT_TOO_LARGE;
+use crate::hosted::CLOCK_OFF;
 
 /// N-17 fires when no round has succeeded for longer than this.
 pub const UNREACHABLE_AFTER_MS: i64 = 60 * 60 * 1000;
@@ -227,7 +228,8 @@ impl PullReport {
     fn not_taken(&mut self, name: ObjectName, error: PortError) {
         let clears_later = matches!(error.kind, PortErrorKind::Unavailable | PortErrorKind::NotFound)
             || error == envelope::UNKNOWN_DEVICE
-            || error == grant::UNKNOWN_GRANTER;
+            || error == grant::UNKNOWN_GRANTER
+            || error == CLOCK_OFF;
         if clears_later { self.waiting.push((name, error)) } else { self.refused.push((name, error)) }
     }
 

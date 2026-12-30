@@ -42,9 +42,10 @@ function SyncIndicator() {
     mutationFn: () => api.syncWorkpack(),
     onSuccess: async (result) => {
       // The upload of this PC, or the changes of one tender, can stop although the place can be reached.
-      const failure = result.sync.last_pass?.failure;
-      const isCutShort = !result.offline && Boolean(failure);
-      setSyncError(isCutShort ? t(failure?.code === "clock_off" ? "header.syncClockOff" : "header.syncFailed") : null);
+      const pass = result.sync.last_pass;
+      const isCutShort = !result.offline && pass !== null && pass.sync_end !== "finished";
+      const isForTheClock = pass?.failure?.code === "clock_off";
+      setSyncError(isCutShort ? t(isForTheClock ? "header.syncClockOff" : "header.syncFailed") : null);
       await showReply(queryClient, ["sync"], result.sync);
       // A pull can change any screen, so every reply but this one is read again.
       void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] !== "sync" });
@@ -120,7 +121,8 @@ function SyncIntegrityBanner() {
   const isRefusedForTheClock = pass.failure?.code === "clock_off";
   if (isRefusedForTheClock) alerts.push(t("header.syncAlert.clockOff"));
   else if (pass.n_19) alerts.push(t("header.syncAlert.n19"));
-  if (pass.n_17) {
+  if (pass.n_17 && !pass.left_out && pass.sync_end === "out_of_reach") alerts.push(t("header.syncAlert.outOfReach"));
+  if (pass.left_out) {
     alerts.push(
       pass.n_17_objects.length > 0
         ? t("header.syncAlert.n17Named", { objects: pass.n_17_objects.join(", ") })
@@ -135,6 +137,9 @@ function SyncIntegrityBanner() {
   }
   if (pass.failure !== null && !isRefusedForTheClock) {
     alerts.push(t("header.syncAlert.failure", { code: pass.failure.code }));
+  }
+  if (pass.reminders_failure !== null) {
+    alerts.push(t("header.syncAlert.remindersFailure", { code: pass.reminders_failure.code }));
   }
   if (alerts.length === 0) return null;
   return (

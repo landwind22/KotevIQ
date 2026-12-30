@@ -18,6 +18,7 @@ import {
 import { componentName, names, readComponents } from "./sample-components";
 import {
   buildSourcePage,
+  QUIET_PASS,
   sampleAlertsDelivery,
   sampleDocuments,
   sampleFinalPolish,
@@ -114,7 +115,9 @@ export interface MemoryWorld {
   trace: WireChange[];
   /** What the leads claimed, the oldest first. */
   claims: LeadClaim[];
-  alertsDelivery: WireAlertsDelivery;
+  alertsDelivery: Omit<WireAlertsDelivery, "sync_integrity">;
+  /** Against the other PCs that wrote in the last day. `null` when none did. */
+  clockOffsetMinutes: number | null;
   notificationSettings: {
     email: string | null;
     push_endpoint: string | null;
@@ -737,7 +740,7 @@ export function sampleWorld(): MemoryWorld {
       time_zone: "Europe/London",
       current_tender_id: ids.tender,
     },
-    sync: { last_synced_at: ms("2027-02-26T08:52:00Z"), online: true, last_pass: null, unsent: 0 },
+    sync: { last_synced_at: ms("2027-02-26T08:52:00Z"), online: true, last_pass: { ...QUIET_PASS }, unsent: 0 },
     desk,
     sections,
     readinessDetail: sampleReadinessDetail(ids, created),
@@ -745,6 +748,7 @@ export function sampleWorld(): MemoryWorld {
     trace: [],
     claims: [],
     alertsDelivery: sampleAlertsDelivery(ids, theTender.title),
+    clockOffsetMinutes: 0,
     notificationSettings: {
       email: null,
       push_endpoint: null,
@@ -3043,6 +3047,23 @@ function handleListWorkpacks(world: MemoryWorld) {
   };
 }
 
+/** What the last pass found, as the Alerts screen reads it. */
+function syncIntegrity(world: MemoryWorld): WireAlertsDelivery["sync_integrity"] {
+  const pass = world.sync.last_pass;
+  return {
+    sync_end: pass?.sync_end ?? null,
+    n_17: pass?.n_17 ?? false,
+    left_out: pass?.left_out ?? false,
+    n_19: pass?.n_19 ?? false,
+    clock_offset_minutes: world.clockOffsetMinutes,
+    succession_unchecked: pass?.succession_unchecked ?? 0,
+    workpack_store_mode: placeOf(world).kind === "hosted_api" ? "hosted_api" : "shared_folder",
+    last_pass_failure: pass?.failure?.code ?? null,
+    n_17_objects: pass?.n_17_objects ?? [],
+    from_a_newer_app: pass?.from_a_newer_app ?? 0,
+  };
+}
+
 function handleSyncWorkpack(world: MemoryWorld) {
   const offline = !world.sync.online;
   if (!offline) {
@@ -3366,7 +3387,8 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
     alerts_delivery: (args) => {
       checkTenderId(world, args);
       if (world.session.role === "department_lead") throw refusal("not_allowed");
-      if (world.session.role === "authority") return world.alertsDelivery;
+      const found = { ...world.alertsDelivery, sync_integrity: syncIntegrity(world) };
+      if (world.session.role === "authority") return found;
       // Only the PC of the Authority sends, so any other PC has no attempt of its own, and shows no cancelled plan.
       const planned = world.alertsDelivery.schedule.filter((slot) => slot.status !== "cancelled");
       const schedule = planned.map((slot) => ({
@@ -3376,7 +3398,7 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
         standby_escalated: false,
         error_code: null,
       }));
-      return { ...world.alertsDelivery, keeps_log: false, schedule, deliveries: [] };
+      return { ...found, keeps_log: false, schedule, deliveries: [] };
     },
     notification_settings: () => ({
       ...world.notificationSettings,

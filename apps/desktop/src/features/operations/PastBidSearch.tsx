@@ -50,7 +50,12 @@ export function PastBidSearch({ tenderId }: { tenderId: TenderId }) {
         </Button>
       </form>
       <InlineAlert message={hasFailed ? t("workspace.heritageError") : null} />
-      <HeritageCount hits={hits} library={library.length} empty={t("operations.pastBids.empty")} />
+      <HeritageCount
+        hits={hits}
+        library={library.length}
+        empty={t("operations.pastBids.empty")}
+        noFolder={t("workspace.heritageNoFolder")}
+      />
       {hits && hits.length > 0 && (
         <ul aria-label={t("operations.pastBids.found")} className="flex flex-col gap-2">
           {hits.map((hit) => (

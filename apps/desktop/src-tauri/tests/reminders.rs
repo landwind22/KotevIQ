@@ -695,7 +695,8 @@ fn adr_0049_a_pass_that_failed_says_why_in_the_sync_status() {
     let (app, window) = open_window(&mut stranger, Duration::from_hours(1), &email);
     let pass = after_the_first_pass(&app);
     close_window(&mut stranger, app, window);
-    assert_eq!(pass.failure, Some(CommandError::new(ErrorCode::NotEnrolled)), "{pass:?}");
+    assert_eq!(pass.failure, None, "without a tender the sync has nothing to do: {pass:?}");
+    assert_eq!(pass.reminders_failure, Some(CommandError::new(ErrorCode::NotEnrolled)), "{pass:?}");
 }
 
 #[test]

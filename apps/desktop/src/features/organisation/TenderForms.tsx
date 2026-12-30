@@ -1,26 +1,12 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { isClockOff } from "../../bindings/api";
-import { TenderId } from "../../bindings/schema";
 import { useApi } from "../../shared/core";
+import { useOpenTender } from "../../shared/join-tender";
 import { chosenOwners, type OwnerChoices, OwnerFields } from "../../shared/section-owners";
 import { Button } from "../../shared/ui/button";
-import { CodeInput, Field, TextInput } from "../../shared/ui/field";
+import { Field, TextInput } from "../../shared/ui/field";
 import { InlineAlert } from "../../shared/ui/notice";
-
-/** Reads the tender list again, then opens `tenderId` on the given screen. */
-function useOpenTender() {
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  return async (tenderId: TenderId, screen: string) => {
-    await Promise.all(
-      [["session"], ["workpacks"]].map((queryKey) => queryClient.invalidateQueries({ queryKey, refetchType: "all" })),
-    );
-    await navigate({ to: `/tenders/$tenderId/${screen}`, params: { tenderId } });
-  };
-}
 
 /** Opens a tender. Its documents come next, so it leads to the screen that takes them. */
 export function CreateTenderForm() {
@@ -86,48 +72,6 @@ export function CreateTenderForm() {
       <div>
         <Button type="submit" disabled={create.isPending}>
           {t("workpack.createButton")}
-        </Button>
-      </div>
-      <InlineAlert id={errorId} message={errorMsg} />
-    </form>
-  );
-}
-
-/** Joins a tender by the ID a colleague copied. Only a hosted Work Pack needs it. */
-export function JoinTenderForm({ home }: { home: string }) {
-  const { t } = useTranslation();
-  const api = useApi();
-  const openTender = useOpenTender();
-  const errorId = useId();
-  const [joinId, setJoinId] = useState("");
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const join = useMutation({
-    mutationFn: (tenderId: TenderId) => api.joinWorkpack({ tenderId }),
-    onSuccess: (summary) => openTender(summary.tender_id, home),
-    onError: (error) => setErrorMsg(t(isClockOff(error) ? "workpack.joinClockOff" : "workpack.joinFailed")),
-  });
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    const typed = TenderId.safeParse(joinId.trim().toLowerCase());
-    if (!typed.success) {
-      setErrorMsg(t("workpack.joinMistyped"));
-      return;
-    }
-    setErrorMsg(null);
-    join.mutate(typed.data);
-  };
-  return (
-    <form noValidate onSubmit={submit} className="flex flex-col gap-3">
-      <Field
-        label={t("workpack.joinIdLabel")}
-        hint={t("workpack.joinIdHint")}
-        refusedBy={errorMsg === null ? undefined : errorId}
-      >
-        <CodeInput value={joinId} onChange={(e) => setJoinId(e.target.value)} maxLength={70} className="w-full" />
-      </Field>
-      <div>
-        <Button type="submit" disabled={join.isPending}>
-          {t("workpack.joinButton")}
         </Button>
       </div>
       <InlineAlert id={errorId} message={errorMsg} />

@@ -83,17 +83,34 @@ pub struct SyncStatusView {
     pub unsent: u32,
 }
 
+/// How the sync of a pass ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncEnd {
+    Finished,
+    /// It stopped, or a tender could not be read. [`PassView::failure`] has the reason.
+    Stopped,
+    /// The Work Pack, or a part of it, was out of reach.
+    OutOfReach,
+}
+
 /// What one pass of the window found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PassView {
     pub at: UtcMillis,
+    pub sync_end: SyncEnd,
     /// [`SyncReport::raises_n_17`].
     pub n_17: bool,
+    /// [`SyncReport::left_something_out`].
+    pub left_out: bool,
     /// [`SyncReport::raises_n_19`].
     pub n_19: bool,
     /// How many [`SyncReport::succession_unchecked`] names.
     pub succession_unchecked: usize,
+    /// Why the sync did not finish. `None` when the place was only out of reach during the round.
     pub failure: Option<CommandError>,
+    /// Why the check of the reminders and of the due deletions did not finish.
+    pub reminders_failure: Option<CommandError>,
     /// Object names this pass refused for good. Empty when N-17 rose for another reason.
     pub n_17_objects: Vec<String>,
     /// How many [`SyncReport::from_a_newer_app`] names.
@@ -101,9 +118,9 @@ pub struct PassView {
 }
 
 impl PassView {
-    /// What a pass that started `at` found in its sync and its due check. The sync's failure is
-    /// named first, then the first Work Pack whose pull failed, then why the upload stopped. A place that
-    /// is out of reach is told apart from a failure.
+    /// What a pass that started `at` found in its sync and its due check. Of the sync, its own failure is
+    /// named first, then the first Work Pack whose pull failed, then why the upload stopped, then a refusal for
+    /// this PC's clock in the middle of a pull. A place that is out of reach is told apart from a failure.
     pub(crate) fn of<T>(
         at: UtcMillis,
         synced: &Result<SyncReport, CommandError>,
@@ -112,19 +129,32 @@ impl PassView {
         let found = synced.as_ref().ok();
         let pull_failed = found.and_then(|report| report.failed.values().next()).cloned().map(CommandError::from);
         let push_stopped = found.and_then(|report| report.pushed.stopped).map(CommandError::from);
-        let push_failed = push_stopped.filter(|stopped| stopped.code != ErrorCode::Unavailable);
+        let is_outage = |error: &CommandError| error.code == ErrorCode::Unavailable;
+        let push_failed = push_stopped.filter(|stopped| !is_outage(stopped));
+        let waits_for = || found.into_iter().flat_map(SyncReport::waits_for).map(CommandError::from);
+        let cut_short = waits_for().find(|error| error.code == ErrorCode::ClockOff);
+        let stopped = synced.as_ref().err().copied().or(pull_failed).or(push_failed).or(cut_short);
+        let is_out_of_reach = stopped.as_ref().map_or_else(
+            || {
+                found.is_some_and(|report| report.offline)
+                    || push_stopped.as_ref().is_some_and(is_outage)
+                    || waits_for().any(|error| is_outage(&error))
+            },
+            is_outage,
+        );
         Self {
             at,
+            sync_end: match stopped {
+                _ if is_out_of_reach => SyncEnd::OutOfReach,
+                Some(_) => SyncEnd::Stopped,
+                None => SyncEnd::Finished,
+            },
             n_17: found.is_some_and(SyncReport::raises_n_17),
+            left_out: found.is_some_and(SyncReport::left_something_out),
             n_19: found.is_some_and(SyncReport::raises_n_19),
             succession_unchecked: found.map_or(0, |report| report.succession_unchecked().len()),
-            failure: synced
-                .as_ref()
-                .err()
-                .copied()
-                .or(pull_failed)
-                .or(push_failed)
-                .or(delivered.as_ref().err().copied()),
+            failure: stopped,
+            reminders_failure: delivered.as_ref().err().copied(),
             n_17_objects: found.map_or_else(Vec::new, |report| {
                 report.refused_for_good().into_iter().map(|name| name.as_str().to_owned()).collect()
             }),
@@ -455,7 +485,10 @@ pub struct DeliveryAttemptView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SyncIntegrityView {
+    /// `None` before the first pass of the window.
+    pub sync_end: Option<SyncEnd>,
     pub n_17: bool,
+    pub left_out: bool,
     pub n_19: bool,
     pub clock_offset_minutes: Option<i32>,
     pub succession_unchecked: u32,
@@ -1241,7 +1274,9 @@ impl App {
             .map(|ms| i32::try_from(ms / 60_000).unwrap_or(if ms >= 0 { i32::MAX } else { i32::MIN }));
         let store_mode = if self.place.is_hosted() { "hosted_api" } else { "shared_folder" };
         let sync_integrity = SyncIntegrityView {
+            sync_end: last_pass.as_ref().map(|p| p.sync_end),
             n_17: last_pass.as_ref().is_some_and(|p| p.n_17),
+            left_out: last_pass.as_ref().is_some_and(|p| p.left_out),
             n_19: last_pass.as_ref().is_some_and(|p| p.n_19),
             clock_offset_minutes,
             succession_unchecked: last_pass
@@ -1981,17 +2016,20 @@ fn display_only(document: &TenderDocument) -> Result<TenderDocument, CommandErro
 
 #[cfg(test)]
 mod tests {
+    use kotev_app::AppError;
+    use kotev_app::ports::{PortError, PortErrorKind};
     use kotev_crypto::directory;
     use kotev_domain::fold::Reports;
     use kotev_domain::ids::EventId;
     use kotev_domain::tender::{DocKind, ReadabilityReport};
     use kotev_sync::PullReport;
+    use kotev_sync::hosted::CLOCK_OFF;
     use kotev_testkit::fixtures::{id, sha, text, ts};
 
     use super::*;
 
     #[test]
-    fn adr_0049_a_pass_keeps_both_alerts_what_was_left_unchecked_and_the_syncs_failure_first() {
+    fn adr_0049_a_pass_keeps_both_alerts_what_was_left_unchecked_and_each_failure() {
         let at = ts("2027-02-02T09:00:00Z");
         let unchecked = (1..=2).map(|n| EventId::from_bytes([n; 32])).collect();
         let pulled = PullReport {
@@ -2010,10 +2048,7 @@ mod tests {
 
         let refused_name = kotev_app::ports::ObjectName::directory(4);
         let refused = PullReport {
-            refused: vec![(
-                refused_name.clone(),
-                kotev_app::ports::PortError::new(kotev_app::ports::PortErrorKind::Denied, "directory refused"),
-            )],
+            refused: vec![(refused_name.clone(), PortError::new(PortErrorKind::Denied, "directory refused"))],
             ..PullReport::default()
         };
         let named = PassView::of(
@@ -2029,9 +2064,50 @@ mod tests {
 
         let (sync_failed, due_check_failed) =
             (CommandError::new(ErrorCode::NotEnrolled), CommandError::new(ErrorCode::Unavailable));
-        assert_eq!(PassView::of(at, &Err(sync_failed), &Err::<(), _>(due_check_failed)).failure, Some(sync_failed));
-        let quiet = Ok(SyncReport::default());
-        assert_eq!(PassView::of(at, &quiet, &Err::<(), _>(due_check_failed)).failure, Some(due_check_failed));
+        let both = PassView::of(at, &Err(sync_failed), &Err::<(), _>(due_check_failed));
+        assert_eq!((both.failure, both.reminders_failure), (Some(sync_failed), Some(due_check_failed)));
+        for (offline, sync_end) in [(false, SyncEnd::Finished), (true, SyncEnd::OutOfReach)] {
+            let report = Ok(SyncReport { offline, ..SyncReport::default() });
+            let pass = PassView::of(at, &report, &Err::<(), _>(due_check_failed));
+            assert_eq!((pass.sync_end, pass.failure, pass.reminders_failure), (sync_end, None, Some(due_check_failed)));
+        }
+    }
+
+    #[test]
+    fn n_17_a_place_that_is_out_of_reach_is_told_apart_from_something_left_out() {
+        let end = |report: SyncReport| {
+            let pass = PassView::of(ts("2027-02-02T09:00:00Z"), &Ok(report), &Ok(()));
+            (pass.sync_end, pass.n_17, pass.left_out)
+        };
+        let away = || SyncReport { offline: true, ..SyncReport::default() };
+        let one = WorkpackId::from_bytes([1; 32]);
+        let failed = |error| BTreeMap::from([(one, AppError::Port(error))]);
+        let waits = |error| {
+            let waiting = vec![(kotev_app::ports::ObjectName::directory(4), error)];
+            SyncReport {
+                pulled: BTreeMap::from([(one, PullReport { waiting, ..PullReport::default() })]),
+                ..SyncReport::default()
+            }
+        };
+        let no_access = kotev_sync::folder::NO_ACCESS;
+        assert_eq!(end(SyncReport::default()), (SyncEnd::Finished, false, false));
+        assert_eq!(end(away()), (SyncEnd::OutOfReach, false, false));
+        assert_eq!(
+            end(SyncReport { unreachable_for_over_an_hour: true, ..away() }),
+            (SyncEnd::OutOfReach, true, false)
+        );
+        assert_eq!(end(SyncReport { failed: failed(no_access), ..away() }), (SyncEnd::Stopped, true, true));
+        assert_eq!(end(SyncReport { failed: failed(CLOCK_OFF), ..away() }), (SyncEnd::Stopped, false, false));
+        assert_eq!(end(waits(CLOCK_OFF)), (SyncEnd::Stopped, false, false), "refused in the middle of a pull");
+        assert_eq!(end(waits(kotev_sync::folder::FOLDER_UNAVAILABLE)), (SyncEnd::OutOfReach, false, false));
+        assert_eq!(
+            end(waits(PortError::new(PortErrorKind::NotFound, "on its way"))),
+            (SyncEnd::Finished, false, false)
+        );
+        assert!(waits(CLOCK_OFF).raises_n_19() && !waits(no_access).raises_n_19());
+        let pushed = kotev_sync::PushReport { stopped: Some(no_access), ..kotev_sync::PushReport::default() };
+        let cannot_send = SyncReport { pushed, unreachable_for_over_an_hour: true, ..SyncReport::default() };
+        assert_eq!(end(cannot_send), (SyncEnd::Stopped, true, false), "the place can be reached");
     }
 
     #[test]

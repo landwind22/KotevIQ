@@ -3,8 +3,9 @@ import { Link } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { useArrival } from "../../shared/arrival";
 import { useApi, useSession } from "../../shared/core";
+import { JoinTenderForm } from "../../shared/join-tender";
 import { Panel } from "../../shared/ui/panel";
-import { CreateTenderForm, JoinTenderForm } from "./TenderForms";
+import { CreateTenderForm } from "./TenderForms";
 import { WorkPackPlacePanel } from "./WorkPackPlacePanel";
 
 /** The home screen while no tender is open: what has to be in place before the first one, in order. */

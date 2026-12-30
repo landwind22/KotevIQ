@@ -54,8 +54,7 @@ use kotev_sectionalizer::{
     extract, scan, scan_addendum,
 };
 use kotev_store::{InAppAlert, NewChunk, SourceFile, Store, SuccessLogEntry, TenderOutcome};
-use kotev_sync::hosted::HostedTransport;
-use kotev_sync::hosted::client::CLOCK_OFF;
+use kotev_sync::hosted::{CLOCK_OFF, HostedTransport};
 use kotev_sync::round::{EPOCH_CONTESTED, UNREACHABLE_AFTER_MS};
 use kotev_sync::{FolderTransport, OrgDirectory, PullReport, PushReport, Recovered, WorkPackSync};
 use kotev_worker_client::{WorkerClient, WorkerCommand};
@@ -376,8 +375,12 @@ impl SyncReport {
     /// of sequencer, a cut or an invalid order), a Work Pack's pull failed, or the Work Pack has
     /// been out of reach for more than an hour. A round that was refused for this PC's clock is N-19.
     pub fn raises_n_17(&self) -> bool {
-        (self.unreachable_for_over_an_hour && !self.was_refused_for_the_clock())
-            || self.failed.values().any(|error| *error != AppError::Port(CLOCK_OFF))
+        (self.unreachable_for_over_an_hour && !self.was_refused_for_the_clock()) || self.left_something_out()
+    }
+
+    /// N-17 for another reason than a Work Pack that is out of reach.
+    pub fn left_something_out(&self) -> bool {
+        self.failed.values().any(|error| *error != AppError::Port(CLOCK_OFF))
             || !self.refused_for_good().is_empty()
             || self
                 .pull_reports()
@@ -395,13 +398,20 @@ impl SyncReport {
     }
 
     /// N-19: this PC's clock looks wrong against the PCs that wrote in the last day, or the hosted Work Pack refused
-    /// this PC for it. It never blocks a write.
+    /// this PC for it. It blocks no write by itself. After a start, the sequencer's PC writes only once it has pulled.
     pub fn raises_n_19(&self) -> bool {
         self.clock_offset_ms.is_some_and(kotev_app::clock_looks_wrong) || self.was_refused_for_the_clock()
     }
 
     fn was_refused_for_the_clock(&self) -> bool {
-        self.pushed.stopped == Some(CLOCK_OFF) || self.failed.values().any(|error| *error == AppError::Port(CLOCK_OFF))
+        self.pushed.stopped == Some(CLOCK_OFF)
+            || self.failed.values().any(|error| *error == AppError::Port(CLOCK_OFF))
+            || self.waits_for().any(|error| error == CLOCK_OFF)
+    }
+
+    /// Why this round left a listed object for the next one.
+    pub(crate) fn waits_for(&self) -> impl Iterator<Item = PortError> {
+        self.pulled.values().flat_map(|report| &report.waiting).map(|(_, error)| *error)
     }
 }
 
@@ -879,7 +889,8 @@ impl App {
         }
         report.earlier_pulls = std::mem::take(&mut *self.lock_earlier_pulls()?);
         let mut local = self.lock_local()?;
-        if report.offline || report.pushed.stopped.is_some() || was_refused_everywhere {
+        let is_cut_short = report.offline || report.pushed.stopped.is_some() || report.was_refused_for_the_clock();
+        if is_cut_short || was_refused_everywhere {
             let since = local.last_synced_at.unwrap_or(now);
             report.unreachable_for_over_an_hour = now.get().saturating_sub(since.get()) > UNREACHABLE_AFTER_MS;
         } else {
@@ -1290,6 +1301,9 @@ impl App {
         if !self.history.pulled_since_start(workpack_id)? {
             match self.pull(workpack_id) {
                 Err(AppError::Port(error)) if error.kind == PortErrorKind::Unavailable => {}
+                // The sequencer's PC may not write before it has pulled, and is told that its clock is why it could not.
+                Err(AppError::Port(CLOCK_OFF))
+                    if self.service.view(workpack_id)?.sequencer != Some(self.device_id()) => {}
                 pulled => pulled?,
             }
         }

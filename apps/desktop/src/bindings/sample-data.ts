@@ -13,11 +13,12 @@ import type {
   ReadinessDetail,
   SectionWorkspace,
   SourcePage,
+  SyncStatus,
 } from "./schema";
 
 type WireSourcePage = z.input<typeof SourcePage>;
 type WireReadinessDetail = z.input<typeof ReadinessDetail>;
-type WireAlertsDelivery = z.input<typeof AlertsDelivery>;
+type WireAlertsDelivery = Omit<z.input<typeof AlertsDelivery>, "sync_integrity">;
 type WirePilotMetrics = z.input<typeof PilotMetrics>;
 type WireHeritageHit = z.input<typeof HeritageSearch>["hits"][number];
 type WireMaterial = z.input<typeof SectionWorkspace>["material"][number];
@@ -876,6 +877,20 @@ export function sampleFinalPolish(
   };
 }
 
+/** A pass of the window that found nothing. */
+export const QUIET_PASS: NonNullable<z.input<typeof SyncStatus>["last_pass"]> = {
+  at: ms("2027-02-26T08:52:00Z"),
+  sync_end: "finished",
+  n_17: false,
+  left_out: false,
+  n_19: false,
+  succession_unchecked: 0,
+  failure: null,
+  reminders_failure: null,
+  n_17_objects: [],
+  from_a_newer_app: 0,
+};
+
 export function sampleAlertsDelivery(ids: SampleIds, tenderTitle: string): WireAlertsDelivery {
   return {
     tender_id: ids.tender,
@@ -1064,16 +1079,6 @@ export function sampleAlertsDelivery(ids: SampleIds, tenderTitle: string): WireA
         standby_used: true,
       },
     ],
-    sync_integrity: {
-      n_17: false,
-      n_19: false,
-      clock_offset_minutes: 0,
-      succession_unchecked: 0,
-      workpack_store_mode: "hosted_api",
-      last_pass_failure: null,
-      n_17_objects: [],
-      from_a_newer_app: 0,
-    },
   };
 }
 

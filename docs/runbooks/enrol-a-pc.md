@@ -72,7 +72,7 @@ You need:
 2. If the PC is an addition and no PC leaves, open **Give a new PC the keys of this tender** on the
    Operations screen and select **Send the keys to every PC in use**.
 3. With the hosted service, ask its operator to add the new PC first
-   ([how](operate-the-hosted-work-pack.md#when-a-pc-joins-or-leaves)). The service refuses a PC that
+   ([how](operate-the-hosted-work-pack.md#when-a-tender-starts-or-a-pc-joins-or-leaves)). The service refuses a PC that
    its registry does not list.
 4. Select **Sync Work Pack** on the Authority's PC, then on the new PC.
 

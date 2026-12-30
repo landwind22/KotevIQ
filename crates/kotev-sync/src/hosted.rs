@@ -22,8 +22,15 @@
 //! there, and 403 for a grant that this device may not take out: a device may take out its own, and the
 //! Authority's device also that of the recovery kit and that of a device the Work Pack does not list.
 
+use kotev_app::ports::{PortError, PortErrorKind};
+
 #[cfg(feature = "hosted")]
 pub use client::HostedTransport;
+
+/// The signing time is too far from the server's clock (401 with its own challenge). Nothing else is known to be
+/// wrong with this device.
+pub const CLOCK_OFF: PortError =
+    PortError::new(PortErrorKind::Denied, "this pc's clock is too far from the work pack server's");
 
 /// The device that signs the request, as a hyphenated lowercase UUID.
 pub const DEVICE_HEADER: &str = "X-Kotev-Device";
@@ -55,7 +62,7 @@ pub mod client {
     use reqwest::{Method, StatusCode, Url};
     use serde::Deserialize;
 
-    use super::{CONTENT_SHA256_HEADER, DEVICE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER};
+    use super::{CLOCK_OFF, CONTENT_SHA256_HEADER, DEVICE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER};
     use crate::max_bytes;
 
     /// The largest index page this client reads.
@@ -84,10 +91,6 @@ pub mod client {
     pub const REFUSED: PortError = PortError::new(PortErrorKind::Invalid, "work pack server refused the request");
     /// The server does not accept this device's signature (401 or 403).
     pub const NOT_AUTHORISED: PortError = PortError::new(PortErrorKind::Denied, "work pack server refused this device");
-    /// The signing time is too far from the server's clock (401 with its own challenge). Nothing else is known to be
-    /// wrong with this device.
-    pub const CLOCK_OFF: PortError =
-        PortError::new(PortErrorKind::Denied, "this pc's clock is too far from the work pack server's");
     /// The server holds nothing under this name (404).
     pub const NOT_ON_SERVER: PortError = PortError::new(PortErrorKind::NotFound, "object not on the work pack server");
     /// The index is not the JSON the contract describes, or it never ends.
