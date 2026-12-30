@@ -683,7 +683,7 @@ fn last_day(year: i16, month: i8) -> Option<PlainDate> {
 }
 
 /// Reads the dates of a passage. A month without a day counts from its first day, and a year from its first
-/// month: the older reading.
+/// month: the older reading. A validity ends with the last day of either.
 pub fn stated_dates(text: &str, today: PlainDate) -> StatedDates {
     let tokens = tokenize(text);
     let passage = Passage { text, tokens: &tokens };
@@ -715,12 +715,14 @@ pub fn stated_dates(text: &str, today: PlainDate) -> StatedDates {
         let is_date = matches!(fact.key, FactKey::Date { .. });
         let end = unreadable_to.unwrap_or(last);
         let role = passage.role(first, previous);
-        if role == Role::Ends && readable.is_some() {
-            stated.ends.extend(match fact.key {
-                FactKey::Date { day: Some(_), .. } => readable,
-                FactKey::Date { year, month, .. } => last_day(year, month),
-                _ => year_of(&tokens[first]).and_then(|year| last_day(year, 12)),
-            });
+        let readable = match fact.key {
+            _ if role != Role::Ends || readable.is_none() => readable,
+            FactKey::Date { day: Some(_), .. } => readable,
+            FactKey::Date { year, month, .. } => last_day(year, month),
+            _ => year_of(&tokens[first]).and_then(|year| last_day(year, 12)),
+        };
+        if role == Role::Ends {
+            stated.ends.extend(readable);
         }
         match (role, readable) {
             (Role::Ends, Some(day)) if day >= today => ends.push(first),

@@ -327,6 +327,8 @@ fn fr_92_a_certificate_is_held_to_the_last_day_it_states() {
         "Certificate No. QMS-1 for ISO 9001. Issued by Bureau Veritas on 4 February 2024, valid until 3 February 2027.",
         "The certificate, valid until 3 February 2027, covers ISO 9001.",
         "Certificate for ISO 9001\nValid up to and including 3 February 2027",
+        "ISO 9001 certificate issued on 12 March 2026, valid until January 2027.",
+        "ISO 9001 certificate issued on 12 March 2026, valid until 2027.",
         "Certificate for ISO 9001. Validity: 4 February 2024 - 3 February 2027.",
         "ISO 9001 certificate issued on 4 February 2026. The works for the port ran through March 2020.",
         "ISO 9001 certificate issued on 4 February 2026. The company has served the port for 30 years.",
@@ -347,6 +349,7 @@ fn fr_92_a_certificate_is_held_to_the_last_day_it_states() {
         "ISO 9001 certificate. Issue date: 12 March 2026. Expiry date: 30 june 2026.",
         "ISO 9001 certificate. Issue date: 12 March 2026. Valid until 30.06.2026.",
         "ISO 9001 certificate issued on 12 March 2026, valid until 2026.",
+        "ISO 9001 certificate issued on 12 March 2026, valid until December 2026.",
         "We hold ISO 9001 until 3 August 2026.",
     ] {
         let verdict = check("We hold ISO 9001 certification.", &[from_the_index(past)], "", &OrgPolicy::default());

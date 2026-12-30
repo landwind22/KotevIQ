@@ -5,18 +5,20 @@
 mod common;
 
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use common::{NextTime, Pc, Team, gate, hse_section, index_files, offer, open_tender, started_with};
-use kotev_desktop::ErrorCode;
+use common::{NextTime, Pc, Team, gate, hse_section, index_files, make_ready, offer, open_tender, started_with};
+use kotev_app::ports::{IdGenerator, PortResult};
 use kotev_desktop::offers::Withheld;
 use kotev_desktop::reminders::Addresses;
 use kotev_desktop::reuse::Warnings;
 use kotev_desktop::views::{AttachEvidenceInput, HeritageHitView};
-use kotev_domain::ids::WorkpackId;
-use kotev_domain::tender::EvidenceForm;
+use kotev_desktop::{App, ErrorCode, Platform};
+use kotev_domain::ids::{Salt, Uuid7, WorkpackId};
+use kotev_domain::tender::{EvidenceForm, TenderStatus};
 use kotev_store::{NewChunk, Offer, OfferList, SourceFile};
+use kotev_testkit::fakes::SeqIds;
 use kotev_testkit::fixtures::{id, sha, text, ts};
 
 fn past_bids(team: &Team, pc: &Pc, files: &[(&str, &str)]) {
@@ -476,6 +478,65 @@ fn fr_16_a_file_is_held_back_before_or_after_it_becomes_evidence_and_not_meanwhi
     let (at_once, held) = later.recv().unwrap();
     assert_eq!(at_once, None);
     held.recv().unwrap().unwrap();
+}
+
+type Step = Box<dyn FnOnce() + Send>;
+
+/// Takes the next step each time that an event asks for its salt. The event has passed its last check by then and is not
+/// written yet.
+struct BeforeEachEvent {
+    ids: SeqIds,
+    steps: Mutex<Vec<Step>>,
+}
+
+impl IdGenerator for BeforeEachEvent {
+    fn next(&self) -> Uuid7 {
+        self.ids.next()
+    }
+
+    fn salt(&self) -> PortResult<Salt> {
+        let step = self.steps.lock().unwrap().pop();
+        if let Some(does) = step {
+            does();
+        }
+        self.ids.salt()
+    }
+}
+
+/// The Authority enters a client in the window, or a pass takes in what the Bid Manager holds back. Whoever reads that
+/// it is saved must not find a text released that it should have stopped.
+#[test]
+fn fr_16_what_holds_a_text_back_waits_for_an_approval_that_passed_its_last_look() {
+    let enter_a_client: fn(&App, WorkpackId) =
+        |app, _| drop(app.set_organisation_names_view(Vec::new(), vec!["Okpai Power".to_owned()]).unwrap());
+    let take_in_the_offers: fn(&App, WorkpackId) = |app, wp| drop(app.offers(wp).unwrap());
+    for (what, changes) in [("a client", enter_a_client), ("the offers", take_in_the_offers)] {
+        let (mut team, wp) = with_an_offer();
+        team.sync_all();
+        make_ready(&team, wp);
+        team.sync_all();
+        team.authority.app = None;
+        let ids = Arc::new(BeforeEachEvent { ids: SeqIds::from(9_000_000), steps: Mutex::default() });
+        let platform = Platform { ids: ids.clone(), ..team.authority.platform() };
+        let authority = Arc::new(App::open(&team.authority.config(), platform).unwrap());
+        let (tell, done) = mpsc::channel();
+        let (hand_out, later) = mpsc::channel();
+        let window = authority.clone();
+        let at_the_approval = move || {
+            std::thread::spawn(move || {
+                changes(&window, wp);
+                tell.send(()).unwrap();
+            });
+            let at_once = done.recv_timeout(Duration::from_secs(1)).is_ok();
+            hand_out.send((at_once, done)).unwrap();
+        };
+        // The round begins with an event of its own, and the approval is the next one.
+        *ids.steps.lock().unwrap() = vec![Box::new(at_the_approval), Box::new(|| ())];
+        assert_eq!(authority.release_bid(wp).unwrap().tender_status, TenderStatus::Approved);
+        let (at_once, done) = later.recv().unwrap();
+        assert!(!at_once, "{what}");
+        done.recv_timeout(Duration::from_secs(60)).unwrap();
+    }
 }
 
 /// Whoever attaches a list of references means to show the clients on it. No suggestion is drafted from it before.

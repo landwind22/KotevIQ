@@ -698,6 +698,7 @@ impl App {
             let Some(file) = read_small_json::<OffersFile>(&entry.path()) else { continue };
             let is_theirs = (file.route.signer_device_id, file.route.tender_id) == (device_id, tender_id);
             if let Some(list) = is_theirs.then(|| self.open_offers(&directory, withdrawn, &file)).flatten() {
+                let _turn = self.what_is_held.lock().unwrap_or_else(PoisonError::into_inner);
                 self.store.keep_offers(&list)?;
             }
         }

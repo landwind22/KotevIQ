@@ -152,6 +152,11 @@ fn fr_16_a_notice_whose_owner_stands_in_the_next_passage_is_read_to_its_end() {
         ("Copyright © 2024", "by Delta Pipeline Services"),
         ("This paper is the property of", "the Delta Pipeline Services group"),
         ("It may not be reproduced", "without the consent of Delta Pipeline Services"),
+        ("It may not be reproduced without", "the consent of Delta Pipeline Services"),
+        (
+            "It may not be reproduced in whole or in part without the prior written consent",
+            "of Delta Pipeline Services",
+        ),
     ] {
         assert_eq!(found(&format!("{} {rest}", filled(begun))), (2, vec![]), "{begun}");
     }
@@ -163,6 +168,11 @@ fn fr_16_a_notice_whose_owner_stands_in_the_next_passage_is_read_to_its_end() {
         ("Shell Petroleum. All rights reserved", "Delta Pipeline Services keeps the records"),
         ("All rights reserved by", "Shell Petroleum. Delta Pipeline Services keeps the records"),
         ("© 2024 Shell Petroleum, for the work that was done at the yard in Warri with the", "Delta Pipeline Services"),
+        (
+            "It may not be reproduced without",
+            "the consent of Shell Petroleum. Delta Pipeline Services keeps the records",
+        ),
+        ("© 2024 Shell Petroleum. It may not be reproduced without", "the consent of Delta Pipeline Services"),
         ("All rights", "reserved by Shell Petroleum. Delta Pipeline Services keeps the records"),
     ] {
         assert_eq!(found(&format!("{} {rest}", filled(begun))), (2, theirs.clone()), "{begun}");

@@ -409,6 +409,9 @@ pub struct App {
     /// The release reads the accepted suggestions, and the bid is ready a while later. What the Authority decides
     /// meanwhile, in the other window, waits here and then finds the bid released.
     pub(crate) bid_text: Mutex<()>,
+    /// The names of other clients, and what the Bid Managers offer and hold back. An approval looks at both last, and
+    /// neither changes until it is written.
+    pub(crate) what_is_held: Mutex<()>,
     /// Tender files are read one after the other, so the number of an addendum and the requirements that it replaces
     /// follow from everything read before it.
     pub(crate) intake: Mutex<()>,
@@ -556,6 +559,7 @@ impl App {
             mode_a_key: Mutex::new(None),
             model_turn: Mutex::new(()),
             bid_text: Mutex::new(()),
+            what_is_held: Mutex::new(()),
             intake: Mutex::new(()),
             alert_addresses: Mutex::new(()),
             offer_list: Mutex::default(),

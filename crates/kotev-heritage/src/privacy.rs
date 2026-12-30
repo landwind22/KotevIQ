@@ -146,9 +146,31 @@ fn has_passport_line(text: &str) -> bool {
 /// The words of a notice after which its owner is named.
 const BEFORE_THE_OWNER: &[&str] = &["rights reserved by", "copyright", "property of", "not be reproduced"];
 
-/// Small words between such a phrase and the owner: "by the", "(c) 2024".
+/// Between such a phrase and the owner: "by the", "(c) 2024", "in any form without the prior written consent of".
+const BETWEEN: &[&str] = &[
+    "by",
+    "the",
+    "c",
+    "copyright",
+    "in",
+    "any",
+    "form",
+    "whole",
+    "or",
+    "part",
+    "without",
+    "prior",
+    "express",
+    "written",
+    "consent",
+    "permission",
+    "approval",
+    "of",
+    "from",
+];
+
 fn is_between(word: &str) -> bool {
-    ["by", "the", "c", "copyright"].contains(&word) || word.chars().all(|c| c.is_ascii_digit())
+    BETWEEN.contains(&word) || word.chars().all(|c| c.is_ascii_digit())
 }
 
 /// Whether `line` ends in a notice whose owner can only stand in `after`, where the paragraph goes on. A line that names

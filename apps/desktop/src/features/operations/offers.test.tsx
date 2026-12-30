@@ -431,13 +431,17 @@ describe("Passages that the Bid Manager offers", () => {
     await enter();
     expect((await api.offeredPassages({ tenderId })).offers).toHaveLength(0);
     const reqId = ReqId.parse(ids.req.ltiStats);
-    const draft = await api.draftSuggestion({ tenderId, reqId });
-    expect(draft.outcome).toMatchObject({ result: "gap", reason: "only_held_offers" });
-    expect(draft.held_offers).toEqual([LEDGER]);
-
+    const draft = async () => {
+      const { outcome, held_offers } = await api.draftSuggestion({ tenderId, reqId });
+      return [outcome.result === "gap" ? outcome.reason : outcome.result, held_offers];
+    };
+    // The Authority's PC knows nothing of a file that is held back on the one of the Bid Manager.
+    expect(await draft()).toEqual(["no_matching_files", []]);
     ledger.flags = [];
+    await enter("HSE Director");
+    expect(await draft()).toEqual(["only_held_offers", [LEDGER]]);
     await enter();
-    expect((await api.draftSuggestion({ tenderId, reqId })).outcome.result).toBe("suggested");
+    expect(await draft()).toEqual(["suggested", []]);
     const state = () => world.finalPolish.suggestions.find((item) => item.req_id === ids.req.ltiStats)?.state;
     expect(state()).toBe("passed_checks");
     ledger.flags = ["confidential"];
@@ -448,6 +452,19 @@ describe("Passages that the Bid Manager offers", () => {
     ledger.excerpt = "Another passage of the same file.";
     await enter();
     expect((await api.offeredPassages({ tenderId })).offers).toHaveLength(0);
+
+    // The Bid Manager offers the same words again from the other file, and the suggestion goes with the offer.
+    copy.flags = [];
+    await enter();
+    const { content_hash: contentHash, passage_hash: passageHash } = copy;
+    const theirs = createApi(memoryCore(asBidManager(world)).transport);
+    await theirs.offerPassage({ tenderId, reqId, contentHash, passageHash, note: null });
+    asAuthority(world);
+    await enter();
+    expect(state()).toBe("passed_checks");
+    copy.flags = ["confidential"];
+    await enter();
+    expect(state()).toBe("offer_held_back");
   });
 
   it("fr_16_the_offers_are_read_again_once_the_authority_entered_a_client", async () => {

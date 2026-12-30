@@ -1255,10 +1255,17 @@ const hasUsableSuggestion = (world: MemoryWorld, reqId: string) =>
       ].includes(item.state),
   );
 
-/** The files of the offers for a requirement that are held back. The sample model repeats the title of a free one. */
+/**
+ * The files of the offers for a requirement whose passage names another client. The sample model repeats the title of a
+ * free one. An offer whose whole file is held back on the PC of the Bid Manager does not reach the Authority.
+ */
 const heldOffersFor = (world: MemoryWorld, reqId: string) =>
   (world.offers ?? [])
-    .filter((one) => one.req_id === reqId && one.may_prove && isPassageHeld(world, one.offer_id, one.passage))
+    .filter((one) => {
+      const file = world.contentOf?.[one.offer_id];
+      const isItsPassage = (hit: WireHeritageHit) => hit.content_hash === file && hit.excerpt === one.passage;
+      return one.req_id === reqId && one.may_prove && isHeld(world, (hit) => isItsPassage(hit) && !hit.is_file_held);
+    })
     .map((one) => one.title);
 
 /** What a draft rests on: a passage that a person chose for the requirement, before a record that the search finds. */
@@ -1267,16 +1274,16 @@ function proofFor(world: MemoryWorld, reqId: string) {
     (one) => one.req_id === reqId && one.may_prove && !isPassageHeld(world, one.offer_id, one.passage),
   );
   if (offer) {
-    const { title, page, doc_date, passage, by_person } = offer;
-    const source = { title, page, doc_date, passage, offered_by: by_person };
-    return { name: title, stale: false, content: world.contentOf?.[offer.offer_id], source };
+    const { offer_id: source_ref, title, page, doc_date, passage, by_person } = offer;
+    const source = { source_ref, title, page, doc_date, passage, offered_by: by_person };
+    return { name: title, stale: false, source };
   }
   for (const m of Object.values(world.sections).flatMap((ws) => ws.material)) {
     if (m.req_id !== reqId || m.origin !== "own_record") continue;
     const { title: name, page, doc_date, stale } = m;
     const passage = `${name}. Approved for use in bids.`;
     const source = { title: `${name}.pdf`, page, doc_date, passage, offered_by: null };
-    return { name, stale, content: undefined, source };
+    return { name, stale, source };
   }
   return null;
 }
@@ -1328,7 +1335,6 @@ function handleDraftSuggestion(world: MemoryWorld, args: Record<string, unknown>
     lost_proof: null,
     refusal_reason: null,
   });
-  if (proof.content) world.contentOf = { ...world.contentOf, [suggestionId]: proof.content };
   return {
     polish: polishReply(world),
     outcome: { result: "suggested" as const, suggestion_id: suggestionId },
@@ -1348,7 +1354,10 @@ function undecidedState(world: MemoryWorld, item: WireSuggestion): WireSuggestio
 /** Why the text cannot go into the bid now, whatever was decided on it. */
 function whyHeld(world: MemoryWorld, item: WireSuggestion): WireSuggestion["lost_proof"] {
   if (clientsIn(world, item.text).length > 0) return "names_other_client";
-  const held = item.sources.filter(({ passage }) => isPassageHeld(world, item.suggestion_id, passage));
+  // An offer keeps its ID when the same words are offered again from another file.
+  const held = item.sources.filter(({ offered_by, source_ref, passage }) =>
+    isPassageHeld(world, offered_by === null ? item.suggestion_id : source_ref, passage),
+  );
   if (held.length === 0) return null;
   return held.some((source) => source.offered_by === null) ? "source_held_back" : "offer_held_back";
 }

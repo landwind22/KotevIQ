@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::PoisonError;
 
 use kotev_app::ports::PortResult;
 use kotev_crypto::directory::VerifiedDirectory;
@@ -161,6 +162,7 @@ impl App {
             let change = self.change_entry("OrganisationNamesChanged", "organisation-names")?;
             let BothLists { names, clients } = entered;
             let signed = SignedNames { signer: self.device_id(), serial, names, clients };
+            let _turn = self.what_is_held.lock().unwrap_or_else(PoisonError::into_inner);
             self.store.enter_organisation_names(&signed, change)?;
         }
         // They hold on this PC from here on. When the shared folder is out of reach, the next pass writes them.
@@ -220,8 +222,9 @@ impl App {
 
     /// Takes in the names in the shared folder when they are newer than those that this PC knows.
     pub(crate) fn collect_organisation_names(&self) -> PortResult<()> {
-        let shared = self.shared_organisation_names(&self.org.current()?);
-        shared.map_or(Ok(()), |(signed, _)| self.store.accept_organisation_names(&signed))
+        let Some((signed, _)) = self.shared_organisation_names(&self.org.current()?) else { return Ok(()) };
+        let _turn = self.what_is_held.lock().unwrap_or_else(PoisonError::into_inner);
+        self.store.accept_organisation_names(&signed)
     }
 
     /// The Authority's PC writes its names again when the shared copy is gone, was changed, is an older one,
