@@ -20,6 +20,23 @@ its restore and its check for a full disk are not built or tried, so do not use 
 - A second place for the backups, in the same region, that the server cannot delete from.
 - From the client's Authority: the device entry of each PC, and the ID of each Work Pack.
 
+The commands in this guide say `docker`. On a server that has Podman and no Docker, enter this in each shell that you
+use, in the folder of the repository, and write it at the top of the script that makes your daily backup:
+
+```bash
+docker() {
+  if [ "$1" = compose ]; then
+    shift
+    podman compose -f docker-compose.yml -f docker-compose.podman.yml "$@"
+  else
+    podman "$@"
+  fi
+}
+```
+
+Then every command below works as it stands. Podman also needs
+[its own unit to start the containers after a reboot](docker-and-ngrok.md#podman-with-podman-compose).
+
 Agree with the client in writing on these numbers. The third one limits how long a deleted tender lives on in a backup.
 
 | What | Suggested |
