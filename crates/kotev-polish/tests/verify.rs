@@ -396,6 +396,10 @@ fn fr_92_a_validity_that_goes_on_at_least_until_a_day_has_no_end() {
         ("ISO 9001 certificate issued on 12 March 2024, won\u{2019}t expire before 2027.", "2027-01-01"),
         ("ISO 9001 certificate issued on 12 March 2024, has no expiry before January 2027.", "2027-01-01"),
         ("ISO 9001 certificate issued on 12 March 2024, no expiry date before January 2027.", "2027-01-01"),
+        ("ISO 9001 certificate issued on 12 March 2024, expiry not before January 2027.", "2027-01-01"),
+        ("ISO 9001 certificate issued on 12 March 2024. Expiry date is not prior to January 2027.", "2027-01-01"),
+        ("ISO 9001 certificate issued on 12 March 2024 and expires no earlier than January 2027.", "2027-01-01"),
+        ("ISO 9001 certificate issued on 12 March 2024 and will not expire earlier than 2027.", "2027-01-01"),
     ] {
         let last = on(text, until);
         assert_eq!((last.holds_until, last.ends.len(), &last.ended), (Some(date(until)), 0, &None), "{text}");
@@ -407,6 +411,8 @@ fn fr_92_a_validity_that_goes_on_at_least_until_a_day_has_no_end() {
         "ISO 9001 certificate No. 7, expiry before January 2027.",
         "ISO 9001 certificate No. 7 expires before January 2027.",
         "ISO 9001 certificate, plan T, expires before January 2027.",
+        // The "not" belongs to the renewal.
+        "ISO 9001 certificate, expiry with a renewal not before January 2027.",
     ] {
         let stated = on(text, "2027-01-10");
         assert_eq!((stated.holds_until, stated.ends), (None, [date("2026-12-31")].into()), "{text}");

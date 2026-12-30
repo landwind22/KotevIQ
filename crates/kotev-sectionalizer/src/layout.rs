@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::candidates::{SUBMIT_VERBS, Strength, clause_prefix, has_cells, list_marker, strength_of};
+use crate::candidates::{OBLIGATIONS, SUBMIT_VERBS, Strength, clause_prefix, has_cells, list_marker, strength_of};
 use crate::text::{canonical, has_any, has_phrase, sentences, words};
 
 /// One format instruction.
@@ -352,6 +352,9 @@ const DEPENDS: &[&str] = &[
     "appropriate",
     "relevant",
     "optional",
+    "recommended",
+    "advised",
+    "welcome",
     "provided that",
     "providing that",
     "on condition that",
@@ -374,12 +377,20 @@ const DEPENDS: &[&str] = &[
     "amended",
 ];
 
+/// Whether the bid can perhaps do without a form that the sentence names. "Encouraged to submit Form 4 but must submit
+/// Form 5" is mandatory as a whole, and a person reads which form is which.
+fn leaves_a_choice(w: &[String]) -> bool {
+    let is_optional = |(phrase, strength): &(&str, Strength)| *strength == Strength::Optional && has_phrase(w, phrase);
+    has_any(w, DEPENDS) || OBLIGATIONS.iter().any(is_optional)
+}
+
 fn forms(sentence: &str, w: &[String], strength: Option<Strength>) -> Vec<Option<String>> {
     if let Some(line) = required_form(sentence) {
         // "Form of Tender (Schedule A)": the draft has the name, and perhaps not the rest.
         let ends = [line.find(['(', ',', ';', '&']), line.find(" and "), line.find(" / ")];
         let (name, rest) = line.split_at(ends.into_iter().flatten().min().unwrap_or(line.len()));
-        let name = Some(name.trim()).filter(|name| !name.is_empty() && !has_any(w, DEPENDS)).map(str::to_owned);
+        let is_clear = |name: &&str| !name.is_empty() && !leaves_a_choice(w) && !stands_for_several(name);
+        let name = Some(name.trim()).filter(is_clear).map(str::to_owned);
         // "Form A, Form B" or "Form A and B": a person reads which other forms the line names.
         let joins = |token: &&str| matches!(*token, "" | "/" | "and");
         let mut others = rest.split([' ', ',', ';', '&']).filter(|token| !joins(token)).peekable();
@@ -395,7 +406,7 @@ fn forms(sentence: &str, w: &[String], strength: Option<Strength>) -> Vec<Option
         return if named.len() > 1 && tells_to_hand_in(w) { vec![None] } else { Vec::new() };
     }
     // In a sentence of capitals nothing shows where the name ends.
-    let is_clear = strength > Some(Strength::Optional) && !has_any(w, DEPENDS) && sentence.contains(char::is_lowercase);
+    let is_clear = !leaves_a_choice(w) && sentence.contains(char::is_lowercase);
     if is_clear || named.is_empty() { named } else { vec![None] }
 }
 
@@ -445,7 +456,7 @@ fn named_forms(sentence: &str) -> Vec<Option<String>> {
 
 /// Whether more numbers follow the first one of `after`: "A and B", "4, 5".
 fn lists_more(after: &[&str]) -> bool {
-    let joins = |token: &str| matches!(token, "and" | "or" | "&" | "/" | "to" | "plus");
+    let joins = |token: &str| matches!(token, "and" | "or" | "&" | "/" | "to" | "plus" | "\u{2013}" | "\u{2014}");
     let Some((number, rest)) = after.split_first() else { return false };
     let is_joined = number.ends_with([',', '&', '/']) || rest.first().is_some_and(|next| joins(next));
     is_joined && rest.iter().find(|token| !joins(token)).is_some_and(|next| is_form_number(bare(next)))
@@ -454,6 +465,17 @@ fn lists_more(after: &[&str]) -> bool {
 /// "1–5", with the dash of a range.
 fn is_range(token: &str) -> bool {
     bare(token).split_once(['\u{2013}', '\u{2014}']).is_some_and(|(first, _)| is_form_number(first))
+}
+
+/// "Forms 1", "Form 1–5" or "Form 1 to Form 5": no draft has to hold these words.
+fn stands_for_several(name: &str) -> bool {
+    let tokens: Vec<&str> = name.split(' ').collect();
+    let goes_on = |pair: &[&str]| {
+        matches!(pair[0], "to" | "\u{2013}" | "\u{2014}") && (is_form_number(bare(pair[1])) || is_form_word(pair[1]))
+    };
+    bare(tokens[0]).eq_ignore_ascii_case("forms")
+        || tokens.iter().any(|token| is_range(token))
+        || tokens.windows(2).any(goes_on)
 }
 
 /// The name on a line such as "Required form: Form of Tender" or "9.1 (a) Required form: Form of Tender".
@@ -728,12 +750,24 @@ mod tests {
             ("Bidders must submit Form A, with the seal of the bidder.", vec![form("Form A")]),
             ("Bidders must submit Forms 1\u{2013}5.", vec![Asks::Form(None)]),
             ("Bidders must submit Form 1\u{2013}5.", vec![Asks::Form(None)]),
+            ("9.1 Required form: Form 1", vec![form("Form 1")]),
+            ("9.1 Required form: Form 1\u{2013}5", vec![Asks::Form(None)]),
+            ("Required form: Form 1 \u{2013} 5", vec![Asks::Form(None)]),
+            ("Required form: Form 1 to 5", vec![Asks::Form(None)]),
+            ("Required form: Form 1 to Form 5", vec![Asks::Form(None)]),
+            ("Required form: Forms 1 and 2", vec![Asks::Form(None)]),
+            ("Bidders must submit Form 1 \u{2013} 5.", vec![form("Form 1"), Asks::Form(None)]),
             // Somebody has to read which form it is, or whether it is needed.
             ("THE BIDDER MUST SUBMIT THE FORM OF TENDER WITH THE BID.", vec![Asks::Form(None)]),
             ("A bidder that is a joint venture must submit Form 4, if it has one.", vec![Asks::Form(None)]),
             ("The bidder must submit Form A or Form B.", vec![Asks::Form(None)]),
             ("Bidders should submit Form 7.", vec![Asks::Form(None)]),
             ("Bidders are encouraged to submit Form 4.", vec![Asks::Form(None)]),
+            ("Required form: Form 4 (preferred)", vec![Asks::Form(None)]),
+            // The bid needs one form, and can do without the other.
+            ("Bidders are encouraged to submit Form 4 but must submit Form 5.", vec![Asks::Form(None)]),
+            ("Bidders must submit Form 5 and preferably Form 4.", vec![Asks::Form(None)]),
+            ("Form 4 is recommended, and Form 5 must be submitted.", vec![Asks::Form(None)]),
             // One form belongs to this bid and the other does not.
             ("The bidder shall submit Form A but must not submit Form B.", vec![Asks::Form(None)]),
             ("Form A shall be submitted and Form B shall not be submitted.", vec![Asks::Form(None)]),

@@ -644,13 +644,23 @@ impl Passage<'_, '_> {
     }
 
     /// Whether a validity goes on at least until the date at `at`: "will not expire before January 2027". The "not" has to
-    /// belong to the expiry: "not renewed, expired before March 2026" is over.
+    /// belong to the expiry, or to the "before" that follows it: "not renewed, expired before March 2026" is over.
     fn goes_on_until(&self, at: usize, previous: Option<usize>) -> bool {
         let before = self.words_before(at, previous);
         let word = |at: usize| before.get(at).map_or("", String::as_str);
         let Some(cue) = before.iter().position(|word| EXPIRY_WORDS.contains(&word.as_str())) else { return false };
+        let bound = match (word(0), word(1)) {
+            ("before", _) => 1,
+            ("to", "prior") | ("than", "earlier" | "sooner") => 2,
+            _ => return false,
+        };
+        // "Expiry date is not before", and not "expiry with a renewal not before".
+        let links = |word: &String| ["date", "day", "is", "be", "will", "shall"].contains(&word.as_str());
+        if bound < cue && ["not", "no"].contains(&word(bound)) && before[bound + 1..cue].iter().all(links) {
+            return true;
+        }
         let negation = if ["be", "yet", "now"].contains(&word(cue + 1)) { cue + 2 } else { cue + 1 };
-        let is_negated = match word(negation) {
+        match word(negation) {
             "not" | "never" | "cannot" => true,
             // "doesn't" is three tokens.
             "t" => ["won", "doesn", "don", "isn", "aren", "can", "wouldn"].contains(&word(negation + 1)),
@@ -660,8 +670,7 @@ impl Passage<'_, '_> {
                 .rfind(|pair| lower(&pair[1]) == word(cue))
                 .is_some_and(|pair| ["expiry", "expiration"].contains(&word(cue)) && lower(&pair[0]) == "no"),
             _ => false,
-        };
-        is_negated && (word(0) == "before" || (word(0) == "to" && word(1) == "prior"))
+        }
     }
 
     /// The role of the date that starts at `at`. `previous` is the end of the date before it.
