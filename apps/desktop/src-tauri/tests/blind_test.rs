@@ -189,7 +189,7 @@ fn fr_100_a_sheet_that_comes_back_stands_beside_the_score_of_the_day_of_the_rele
     assert_eq!(pc.app().pilot_metrics(wp).unwrap().dataset_kind, "pilot");
 
     let log = pc.app().export_audit_log_json().unwrap();
-    assert_eq!(["BlindPackSaved", "BlindSheetRead"].map(|event| log.matches(event).count()), [2, 3]);
+    assert_eq!(["BlindPackMade", "BlindSheetRead"].map(|event| log.matches(event).count()), [2, 3]);
 
     let bundle = pc.app().export_analytics_bundle(wp, "json").unwrap().payload;
     assert!(bundle.contains("\"no_answer_found\": 0") && !bundle.contains("Gas Pipeline"), "C-19: no title leaves");
@@ -295,6 +295,8 @@ fn fr_100_a_pack_that_could_not_be_saved_leaves_the_agreed_difference_open() {
     assert_eq!(save(&taken).unwrap_err().code, ErrorCode::Unavailable);
     let test = test_of(&team.authority, wp);
     assert_eq!((test.agreed_gap_bp, test.has_packs), (None, false));
+    let log = team.authority.app().export_audit_log_json().unwrap();
+    assert_eq!(log.matches("BlindPackMade").count(), 2, "no pack can leave before the log names it");
     let pack = Pack::saved(&team.authority, wp, 1, 500, PackLanguage::En);
     assert_eq!(test_of(&team.authority, wp).agreed_gap_bp, Some(500));
     // A second copy that fails takes nothing from the pack that went out.

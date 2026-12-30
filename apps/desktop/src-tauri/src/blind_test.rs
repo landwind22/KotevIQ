@@ -9,7 +9,7 @@ use std::sync::PoisonError;
 use kotev_app::ports::AuditLog as _;
 use kotev_domain::ids::WorkpackId;
 use kotev_domain::org::Department;
-use kotev_domain::readiness::{Criterion, ScoreLine};
+use kotev_domain::readiness::{Criterion, ScoreLine, TenderReadiness};
 use kotev_domain::state::TenderState;
 use kotev_domain::suggestion::Insertion;
 use kotev_domain::tender::{Approval, Requirement, Score, TenderStatus};
@@ -34,8 +34,10 @@ const NOT_FOUND: CommandError = CommandError::new(ErrorCode::NotFound);
 const REFUSED: CommandError = CommandError::new(ErrorCode::Refused);
 const UNAVAILABLE: CommandError = CommandError::new(ErrorCode::Unavailable);
 
-/// A sheet with a thousand clauses is under 1 MB.
-const MAX_SHEET_BYTES: u64 = 4 << 20;
+/// A clause has at most 2,000 characters of four bytes, and an evaluator can write beside it.
+const MAX_BYTES_OF_A_LINE: u64 = 20 << 10;
+/// What a sheet can hold besides its lines.
+const MAX_BYTES_BESIDE_THE_LINES: u64 = 4 << 20;
 /// The letters and digits that nobody takes for another one.
 const CODE_LETTERS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -275,12 +277,12 @@ impl App {
         state: &TenderState,
     ) -> Result<BlindTestView, CommandError> {
         let packs = self.store.blind_packs(tender_id)?;
-        let mut view = BlindTestView {
-            state: self.blind_test_state(tender_id, state)?,
-            agreed_gap_bp: None,
-            scored: Vec::new(),
-            has_packs: !packs.is_empty(),
+        let now = match released(state) {
+            Some(approval) => blind_test_state(approval, &self.history(tender_id)?.readiness(self.clock.now())),
+            None => BlindTestState::NotReleased,
         };
+        let mut view =
+            BlindTestView { state: now, agreed_gap_bp: None, scored: Vec::new(), has_packs: !packs.is_empty() };
         if let Some(approval) = released(state).filter(|_| view.state == BlindTestState::Ready) {
             let of_this_round = |s: &&BlindScore| (s.tender_id, s.round) == (tender_id, approval.round);
             view.agreed_gap_bp = packs.iter().find(|pack| pack.round == approval.round).map(|pack| pack.agreed_gap_bp);
@@ -289,18 +291,14 @@ impl App {
         Ok(view)
     }
 
-    fn blind_test_state(&self, tender_id: WorkpackId, state: &TenderState) -> Result<BlindTestState, CommandError> {
-        let Some(approval) = released(state) else { return Ok(BlindTestState::NotReleased) };
-        let answers = |line: &ScoreLine| approval.insertions.iter().any(|made| made.req_id == line.req_id);
-        let changes_a_mark = !approval.insertions.is_empty()
-            && self.readiness_of_release(tender_id)?.sections.iter().flat_map(|section| &section.lines).any(answers);
-        Ok(if changes_a_mark { BlindTestState::Ready } else { BlindTestState::Unchanged })
-    }
-
-    /// The release that evaluators can score.
-    fn testable<'a>(&self, tender_id: WorkpackId, state: &'a TenderState) -> Result<&'a Approval, CommandError> {
-        let is_ready = self.blind_test_state(tender_id, state)? == BlindTestState::Ready;
-        released(state).filter(|_| is_ready).ok_or(REFUSED)
+    /// A tender whose release evaluators can score, and the score that the Compliance Rail gave that release. Both come from
+    /// one look at the history: an owner can send the release back at any moment, and the score is another one then.
+    fn testable(&self, tender_id: WorkpackId) -> Result<(TenderState, TenderReadiness), CommandError> {
+        self.tender(tender_id)?;
+        let history = self.history(tender_id)?;
+        let rail = history.readiness(self.clock.now());
+        let is_ready = |approval| blind_test_state(approval, &rail) == BlindTestState::Ready;
+        if released(&history.state).is_some_and(is_ready) { Ok((history.state, rail)) } else { Err(REFUSED) }
     }
 
     /// The name that the save dialog starts with. Refuses before a dialog opens when there is nothing to test.
@@ -308,8 +306,7 @@ impl App {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
         }
-        let (_, state) = self.tender(tender_id)?;
-        self.testable(tender_id, &state)?;
+        let (state, _) = self.testable(tender_id)?;
         let title = &state.tender.as_ref().ok_or(NOT_FOUND)?.title;
         Ok(file_name_from(title.as_str(), &format!("evaluator {evaluator}")))
     }
@@ -330,17 +327,14 @@ impl App {
         if !(1..=2).contains(&evaluator) || !(1..=10_000).contains(&agreed_gap_bp) {
             return Err(INVALID);
         }
-        let (_, state) = self.tender(tender_id)?;
-        let approval = self.testable(tender_id, &state)?;
+        let (state, rail) = self.testable(tender_id)?;
+        let approval = released(&state).ok_or(REFUSED)?;
         let (sections, files) = sections_of(&state, approval, self.latest_drafts(tender_id, &state)?)?;
         let _turn = self.blind_draw.lock().unwrap_or_else(PoisonError::into_inner);
         let mut packs = self.store.blind_packs(tender_id)?;
         packs.retain(|pack| pack.round == approval.round);
-        let drawn = if packs.is_empty() {
-            Some(self.draw_blind_packs(tender_id, &state, approval, agreed_gap_bp)?)
-        } else {
-            None
-        };
+        let drawn =
+            if packs.is_empty() { Some(self.draw_blind_packs(&state, approval, &rail, agreed_gap_bp)?) } else { None };
         let pack = packs.iter().chain(drawn.iter().flatten()).find(|pack| pack.evaluator == evaluator);
         let pack = pack.ok_or(NOT_FOUND)?;
 
@@ -373,32 +367,35 @@ impl App {
         let bytes = zip_of(&parts)?;
         let name = to.file_name().ok_or(INVALID)?;
         let folder = to.parent().ok_or(INVALID)?.canonicalize().map_err(|_| UNAVAILABLE)?;
+        let entry = self.entry_over("BlindPackMade", &tender_id.to_string(), &bytes)?;
         // The draw is kept first, because nobody could read the sheet of a pack that this PC does not know.
         if let Some(drawn) = &drawn {
             self.store.keep_blind_packs(drawn)?;
         }
+        // The log comes before the file, so that no pack leaves without an entry.
+        let logged = self.store.append(entry);
         let file = folder.join(name);
-        if write_atomically(&file, &bytes).is_err() {
+        // A save can fail after its last step, and the pack is out then.
+        let is_out = || std::fs::read(&file).is_ok_and(|held| held == bytes);
+        if logged.is_err() || (write_atomically(&file, &bytes).is_err() && !is_out()) {
             // A draw counts from its first pack on. Without one, the agreed difference stays open.
-            let is_out = std::fs::read(&file).is_ok_and(|held| held == bytes);
-            if drawn.is_some() && !is_out {
+            if drawn.is_some() {
                 self.store.forget_blind_packs(tender_id, approval.round)?;
             }
             return Err(UNAVAILABLE);
         }
-        self.store.append(self.entry_over("BlindPackSaved", &tender_id.to_string(), &bytes)?)?;
         Ok(BidPackSavedView { file_name: name.to_string_lossy().into_owned() })
     }
 
     /// Draws the packs of both evaluators, and keeps nothing yet.
     fn draw_blind_packs(
         &self,
-        tender_id: WorkpackId,
         state: &TenderState,
         approval: &Approval,
+        rail: &TenderReadiness,
         agreed_gap_bp: u16,
     ) -> Result<[BlindPack; 2], CommandError> {
-        let rail = self.readiness_of_release(tender_id)?;
+        let tender_id = state.tender.as_ref().ok_or(NOT_FOUND)?.tender_id;
         let lines = rail.sections.iter().flat_map(|section| &section.lines);
         let criteria = lines
             .map(|line| Criterion {
@@ -436,15 +433,16 @@ impl App {
             return Err(NOT_ALLOWED);
         }
         let (_, state) = self.tender(tender_id)?;
+        let packs = self.store.blind_packs(tender_id)?;
+        let most_bytes = most_sheet_bytes(packs.iter().map(|pack| pack.criteria.len()).max().unwrap_or(0));
         let mut bytes = Vec::new();
         let file = File::open(path).map_err(|_| INVALID)?;
-        file.take(MAX_SHEET_BYTES + 1).read_to_end(&mut bytes).map_err(|_| INVALID)?;
-        if bytes.len() as u64 > MAX_SHEET_BYTES {
+        file.take(most_bytes + 1).read_to_end(&mut bytes).map_err(|_| INVALID)?;
+        if bytes.len() as u64 > most_bytes {
             return Ok(BlindSheetView::NotOurs);
         }
         // An older encoding spoils letters in the words of the tender, and nothing here reads those.
         let sheet = String::from_utf8_lossy(&bytes);
-        let packs = self.store.blind_packs(tender_id)?;
         let codes: Vec<&str> = packs.iter().map(|pack| pack.code.as_str()).collect();
         let code = blind::code_on_sheet(&sheet, &codes);
         let Some(pack) = packs.iter().find(|pack| Some(pack.code.as_str()) == code) else {
@@ -470,6 +468,21 @@ impl App {
         self.store.record_blind_score(&score, self.entry_over("BlindSheetRead", &tender_id.to_string(), &bytes)?)?;
         Ok(BlindSheetView::Recorded { evaluator: pack.evaluator })
     }
+}
+
+/// Whether Final Polish answered a line that the evaluators score. `rail` is the score on the day of the release.
+fn blind_test_state(approval: &Approval, rail: &TenderReadiness) -> BlindTestState {
+    let answers = |line: &ScoreLine| approval.insertions.iter().any(|made| made.req_id == line.req_id);
+    if rail.sections.iter().flat_map(|section| &section.lines).any(answers) {
+        BlindTestState::Ready
+    } else {
+        BlindTestState::Unchanged
+    }
+}
+
+/// The size of the largest sheet that this app can have written for so many clauses, with room for the evaluator's words.
+fn most_sheet_bytes(clauses: usize) -> u64 {
+    MAX_BYTES_BESIDE_THE_LINES + clauses as u64 * MAX_BYTES_OF_A_LINE
 }
 
 /// The sections of the released bid, and the files that both versions share.
@@ -505,4 +518,19 @@ fn sections_of<'a>(
     }));
     sections.sort_by_key(|section| section.department);
     Ok((sections, files))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fr_100_the_largest_sheet_that_the_app_writes_can_come_back() {
+        let longest = "\u{1D54F}".repeat(kotev_sectionalizer::extract::MAX_QUOTE_CHARS);
+        let row = |n: usize| SheetRow { place: format!("{n}.1, page {n}"), quote: longest.clone() };
+        let rows: Vec<SheetRow> = (0..700).map(row).collect();
+        let sheet = blind::write_sheet("BT-00000000", &PackLanguage::Fr.words().sheet, &rows);
+        assert!(sheet.len() > 4 << 20, "a limit that is the same for every tender would refuse it");
+        assert!(sheet.len() as u64 <= most_sheet_bytes(rows.len()));
+    }
 }

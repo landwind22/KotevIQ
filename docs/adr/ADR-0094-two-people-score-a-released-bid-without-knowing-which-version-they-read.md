@@ -30,7 +30,8 @@ Chosen option: the app makes the packs and reads the sheets.
 2. **There are two evaluators, and they read in opposite order.** What somebody reads second is compared with the first, so
    one order would favour one version. A draw at the first pack decides who begins with which. The app does not show it.
 3. **The largest difference that people accept is fixed with the first pack of a round.** Nobody can choose it after seeing
-   a score of that round. A pack that could not be saved fixes nothing.
+   a score of that round. A pack that could not be saved fixes nothing. The audit log names a pack before its file is
+   written, so none leaves without an entry.
 4. **The sheet asks for 0, 1 or 2 for each requirement**: no answer, a part, the whole answer. The app adds them up with
    the weights and the clauses of the day of the release, so its score and theirs answer the same question.
 5. **A sheet counts only when it is finished.** The app names the lines that lack a mark. A corrected sheet replaces the

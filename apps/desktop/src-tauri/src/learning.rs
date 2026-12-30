@@ -100,14 +100,14 @@ fn with_what_was_typed(line: SuccessLogEntry, kept: &SuccessLogEntry) -> Success
 }
 
 /// A tender, and what its last release left of it.
-struct History {
-    state: TenderState,
+pub(crate) struct History {
+    pub(crate) state: TenderState,
     released: Option<TenderState>,
 }
 
 impl History {
     /// How the bid scores: on the day of its release, for as long as the release is what the buyer has.
-    fn readiness(&self, now: UtcMillis) -> TenderReadiness {
+    pub(crate) fn readiness(&self, now: UtcMillis) -> TenderReadiness {
         let status = self.state.tender.as_ref().map(|tender| tender.status);
         let is_out = matches!(status, Some(TenderStatus::Approved | TenderStatus::Submitted | TenderStatus::Closed));
         match self.released.as_ref().filter(|_| is_out).and_then(|r| Some((r, r.approvals.last()?.approved_at))) {
@@ -118,12 +118,7 @@ impl History {
 }
 
 impl App {
-    /// How the bid scored on the day of the release that the buyer has.
-    pub(crate) fn readiness_of_release(&self, tender_id: WorkpackId) -> Result<TenderReadiness, CommandError> {
-        Ok(self.history(tender_id)?.readiness(self.clock.now()))
-    }
-
-    fn history(&self, tender_id: WorkpackId) -> Result<History, AppError> {
+    pub(crate) fn history(&self, tender_id: WorkpackId) -> Result<History, AppError> {
         let events = self.store.events(tender_id)?;
         let fold = Fold::of(&events);
         Ok(History { released: fold.as_released(&events), state: fold.state })
