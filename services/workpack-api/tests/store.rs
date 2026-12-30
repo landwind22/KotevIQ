@@ -152,14 +152,15 @@ fn fr_88_a_deletion_cut_short_after_its_marker_leaves_nothing_readable_and_the_n
     assert_eq!(store.put(wp(50), ObjectName::Event(event(2)), b"b", NOW).unwrap(), Put::WorkpackDeleted);
 }
 
-/// A backup tool can keep whole seconds only. The index still pages without a gap, and a new object comes last.
+/// A backup tool can keep whole seconds only. The index still pages without a gap, also when a grant is taken out between
+/// two pages, and a new object comes last.
 #[test]
 fn adr_0090_objects_that_a_restore_gave_one_time_are_still_listed_in_pages_without_a_gap() {
     let dir = tempfile::tempdir().unwrap();
     let store = FsStore::open(dir.path()).unwrap();
     let names: BTreeSet<String> = (0..7)
         .map(|n| {
-            let name = ObjectName::Event(event(n));
+            let name = ObjectName::KeyGrant { epoch: 1, device_id: id(100 + n) };
             store.put(wp(50), name, b"x", NOW + n).unwrap();
             let file = File::options().write(true).open(dir.path().join(format!("workpacks/{}/{name}", wp(50))));
             file.unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(NOW / 1000)).unwrap();
@@ -173,6 +174,9 @@ fn adr_0090_objects_that_a_restore_gave_one_time_are_still_listed_in_pages_witho
     while let page = restored.index(wp(50), listed.last().map(|entry: &IndexEntry| entry.stored_at), 3).unwrap()
         && !page.is_empty()
     {
+        if page.len() > 1 {
+            restored.set_aside(wp(50), page[0].name, b"x").unwrap();
+        }
         listed.extend(page);
     }
     assert_eq!(listed.len(), 7);

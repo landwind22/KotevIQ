@@ -55,7 +55,8 @@ pub struct FsStore {
 
 impl FsStore {
     /// Opens the store at `root`, creating its folders. Temporary files left by a write that
-    /// never committed are removed, and so are the objects of a Work Pack that has a marker.
+    /// never committed are removed, and so are the objects of a Work Pack that has a marker. Objects that a restore gave one
+    /// time get different ones.
     pub fn open(root: &Path) -> Result<Self, StoreError> {
         for folder in [TMP, WORKPACKS, DELETED] {
             fs::create_dir_all(root.join(folder))?;
@@ -70,12 +71,34 @@ impl FsStore {
             }
         }
         sync_dir(&root.join(WORKPACKS))?;
-        Ok(Self {
+        let store = Self {
             root: root.to_path_buf(),
             commit_locks: Mutex::new(HashMap::new()),
             next_temp: AtomicU64::new(0),
             min_free: MIN_FREE_BYTES,
-        })
+        };
+        store.part_equal_times()?;
+        Ok(store)
+    }
+
+    /// A backup that keeps whole seconds only gives several objects one time. A client that reads the index in pages would
+    /// then miss those behind the end of a page. The files keep their new times, because a grant that is taken out must
+    /// not move the others between two pages. A crash that loses them costs nothing: the next start does this again.
+    fn part_equal_times(&self) -> io::Result<()> {
+        for folder in fs::read_dir(self.root.join(WORKPACKS))? {
+            let Some(workpack_id) = folder?.file_name().to_str().and_then(canonical::<WorkpackId>) else { continue };
+            let mut newest = None;
+            for entry in self.scan(workpack_id)? {
+                let stored_at = next_stored_at(entry.stored_at, newest);
+                if stored_at != entry.stored_at {
+                    let path = self.workpack_dir(workpack_id).join(entry.name.to_string());
+                    let file = OpenOptions::new().write(true).open(path)?;
+                    file.set_modified(UNIX_EPOCH + Duration::from_millis(stored_at))?;
+                }
+                newest = Some(stored_at);
+            }
+        }
+        Ok(())
     }
 
     /// The same store with another limit than [`MIN_FREE_BYTES`].
@@ -157,14 +180,7 @@ impl FsStore {
                 entries.push(IndexEntry { name, size: metadata.len(), stored_at: millis(metadata.modified()?) });
             }
         }
-        // A backup that keeps whole seconds only gives several objects one time. A client that
-        // reads the index in pages would then miss those behind the end of a page.
         entries.sort_by_key(|entry| (entry.stored_at, entry.name.to_string()));
-        let mut newest = None;
-        for entry in &mut entries {
-            entry.stored_at = next_stored_at(entry.stored_at, newest);
-            newest = Some(entry.stored_at);
-        }
         Ok(entries)
     }
 

@@ -69,8 +69,13 @@ The client's Authority tells you about each change. The server does not read the
 - **A PC joins:** add its entry to `devices`, and its ID to `team_device_ids` of each Work Pack.
 - **A PC leaves or is lost:** move its ID from `team_device_ids` to `former_device_ids`. Leave its entry in `devices`.
   It is refused from then on. The events that it wrote still count, so they come back after a restore.
-- **The Authority's PC is replaced:** put the new ID in `authority_device_id` and the old one in `former_device_ids`. Do
-  this at once: until then the lost PC can delete the client's Work Packs from the server.
+- **The Authority's PC is replaced:** add the entry of the new PC to `devices`, put its ID in `authority_device_id` and
+  the old one in `former_device_ids`. Leave the old entry in `devices`. Do this at once: until then the lost PC can delete
+  the client's Work Packs from the server.
+
+The server reads a changed registry by itself. It refuses a file with an ID that `devices` does not have, and goes on with
+the one before. So look at its log after each change (`docker compose logs --since 5m workpack-api`), and ask the new PC to
+sync.
 
 ## Back it up
 
