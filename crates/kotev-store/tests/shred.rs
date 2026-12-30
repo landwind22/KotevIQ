@@ -369,12 +369,12 @@ fn adr_0091_an_attested_event_outlives_its_tender_and_counts_as_opened_once_this
     let deletion = deletion.meta.event_id;
     let [first, second] = [21, 22].map(|n| EventId::from_bytes([n; 32]));
     for attested in [deletion, first, second] {
-        temp.store.note_attested(attested).unwrap();
+        temp.store.note_attested(attested, false).unwrap();
     }
     assert_eq!((events(true, 9), events(false, 1)), (vec![], vec![second]), "the newest first");
 
     pc.receive(w.workpack_id, vec![w.events.last().unwrap().clone()]).unwrap();
-    temp.store.note_attested(deletion).unwrap();
+    temp.store.note_attested(deletion, false).unwrap();
     assert!(temp.store.shredded(w.workpack_id).unwrap().is_some());
     assert_eq!((events(true, 9), events(false, 9)), (vec![deletion], vec![second, first]));
 }

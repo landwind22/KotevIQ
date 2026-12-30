@@ -55,10 +55,12 @@ Chosen option: the new kit signs the list.
    there. If it does, the events that this PC opened come first, the newest before the others. Then come the events of
    the list before, and last the ones that this PC could not open. A list of 500 takes half of the largest directory.
 
-5. **A PC decides again when its directory changes.** It opens each take-over and each deletion that it holds without an
-   attestation once more at every pull. The event can arrive before the directory that names the kit: a sync client keeps no
-   order, and whoever can write to the folder can hold a file back. The PC that writes an attested event also puts the
-   directory in the Work Pack first, because the folder can have been out of reach during the change of the kit.
+5. **A PC decides again when its directory changes.** It checks the envelope of each take-over and each deletion that it
+   holds without an attestation once more at every pull. This needs no key either, because the key that opened the event
+   can be gone by then: a take-over can put another key in its place. The event can arrive before the directory that
+   names the kit: a sync client keeps no order, and whoever can write to the folder can hold a file back. The PC that
+   writes an attested event also puts the directory in the Work Pack first, because the folder can have been out of
+   reach during the change of the kit.
 
 An old kit that counts for ever was rejected, because people change a kit when somebody may have seen two of its sheets.
 That person could then attest a take-over of their own. The age of an event was rejected, because its writer sets it. A

@@ -898,10 +898,10 @@ fn adr_0091_an_attested_event_that_the_store_refused_is_noted_later() {
     reader.events.fail_commits.store(1, Ordering::SeqCst);
     let failed = reader.sync.pull(wp).unwrap().failed;
     assert!(failed.iter().any(|(event_id, _)| *event_id == event.meta.event_id), "{failed:?}");
-    let noted = || reader.store.attested_events(false, 9).unwrap();
-    assert_eq!(noted(), []);
+    let noted = |opened| reader.store.attested_events(opened, 9).unwrap();
+    assert_eq!((noted(true), noted(false)), (vec![], vec![]));
     reader.sync.note_the_refused().unwrap();
-    assert_eq!(noted(), [event.meta.event_id]);
+    assert_eq!((noted(true), noted(false)), (vec![event.meta.event_id], vec![]), "this PC opened it");
 }
 
 /// The directory goes before a deletion, because it can name a new kit. A folder that refuses it does not stop the

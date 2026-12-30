@@ -228,9 +228,9 @@ pub trait Envelopes: Send + Sync {
     /// Keeps an envelope that opened under its name. Keeping one again changes nothing, and a
     /// Work Pack this PC shredded keeps nothing.
     fn keep_envelope(&self, workpack_id: WorkpackId, event_id: EventId, bytes: &[u8]) -> PortResult<()>;
-    /// Remembers that the recovery kit attested an event that this PC cannot open. The next kit signs the list of them
-    /// (ADR-0091).
-    fn note_attested(&self, event_id: EventId) -> PortResult<()>;
+    /// Remembers that the recovery kit attested an event that the store does not hold, and whether this PC `opened` it.
+    /// The next kit signs the list of them (ADR-0091).
+    fn note_attested(&self, event_id: EventId, opened: bool) -> PortResult<()>;
 }
 
 /// This PC's own history as the Work Pack showed it, kept where a restore of the data folder

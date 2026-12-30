@@ -1530,7 +1530,7 @@ impl Envelopes for KeepsNothing {
         Err(DISK_FULL)
     }
 
-    fn note_attested(&self, _: EventId) -> PortResult<()> {
+    fn note_attested(&self, _: EventId, _: bool) -> PortResult<()> {
         Err(DISK_FULL)
     }
 }

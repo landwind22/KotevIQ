@@ -63,9 +63,10 @@ you record its outcome under **Outcomes of tenders**, the screen says so and sho
   (`fr_88_a_deletion_leaves_no_sealed_key_of_the_tender_on_the_hosted_service`).
 - A PC that was away during the deletion and a later change of the recovery kit still deletes the tender at its next sync
   (`fr_88_a_pc_that_missed_an_early_deletion_and_a_change_of_the_kit_still_deletes`).
-- A PC that was restored from a backup older than the last change of the tender's key cannot read the deletion, and no
-  further sync changes that. It reports that it lacks a key. The Authority's PC and the PC that created the tender also
-  put sealed keys of the tender back
+- Sync a PC that was restored from a backup. It cannot read the deletion when the backup is older than the last change of
+  the tender's key and the PC's sealed key is gone from the Work Pack, because the PC had already deleted the tender once.
+  It then still reports after the sync that it lacks a key, and no further sync changes that. The Authority's PC and the
+  PC that created the tender also put sealed keys of the tender back
   ([ADR-0086](../adr/ADR-0086-a-deletion-takes-the-sealed-keys-out-of-the-work-pack-too.md)). Set that PC up again, as
   below.
 - A PC that was away all the time keeps the tender in these cases

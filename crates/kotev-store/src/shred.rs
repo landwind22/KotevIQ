@@ -228,7 +228,7 @@ impl Envelopes for Store {
         })
     }
 
-    fn note_attested(&self, event_id: EventId) -> PortResult<()> {
-        self.with_conn(|conn| note_attested(conn, event_id, false))
+    fn note_attested(&self, event_id: EventId, opened: bool) -> PortResult<()> {
+        self.with_conn(|conn| note_attested(conn, event_id, opened))
     }
 }

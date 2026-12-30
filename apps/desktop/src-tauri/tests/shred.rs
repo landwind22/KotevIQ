@@ -16,6 +16,7 @@ use kotev_crypto::directory::DeviceStatus;
 use kotev_crypto::enrolment::RePin;
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_crypto::recovery::{self, RecoveryKey};
+use kotev_crypto::{ContentKey, ContentKeyId, KeyVault as _};
 use kotev_desktop::app::ONLY_THE_CREATORS_PC_CONFIRMS;
 use kotev_desktop::reminders::{Addresses, Routes, WindowTick};
 use kotev_desktop::secrets::{SecretName, SecretStore as _};
@@ -299,9 +300,16 @@ fn fr_88_a_deletion_with_a_kit_that_no_other_pc_knows_yet_deletes_on_every_pc() 
 }
 
 /// A sync client can bring the deletion before the directory that names the new kit, and whoever can write to the folder
-/// can hold the directory back. The PC decides again once it knows the kit.
+/// can hold the directory back. The PC decides again once it knows the kit, also when a take-over put another key in the
+/// place of the one that opened the deletion.
 #[test]
 fn fr_88_a_pc_that_reads_the_deletion_before_the_new_kit_deletes_once_it_knows_the_kit() {
+    for another_key in [false, true] {
+        a_pc_reads_the_deletion_before_the_new_kit(another_key);
+    }
+}
+
+fn a_pc_reads_the_deletion_before_the_new_kit(another_key: bool) {
     let team = Team::enrolled();
     let workpack_id = open_tender(&team);
     team.authority.app().record_outcome_view(workpack_id, "withdrawn", "", 3650, 0).unwrap();
@@ -315,13 +323,18 @@ fn fr_88_a_pc_that_reads_the_deletion_before_the_new_kit_deletes_once_it_knows_t
     let away = team.hse_lead.app();
     away.sync().unwrap();
     assert!(away.holds_key(workpack_id, 1).unwrap(), "it cannot tell the new kit from one of a stranger");
+    if another_key {
+        let store = team.hse_lead.store();
+        store.delete(ContentKeyId { workpack_id, epoch: 1 }).unwrap();
+        store.store(&ContentKey::first(workpack_id, &SeededEntropy::new(710)).unwrap()).unwrap();
+    }
 
     for file in std::fs::read_dir(&held_back).unwrap().map(Result::unwrap) {
         std::fs::create_dir_all(&directories).unwrap();
         std::fs::copy(file.path(), directories.join(file.file_name())).unwrap();
     }
     away.sync().unwrap();
-    assert!(!away.holds_key(workpack_id, 1).unwrap());
+    assert!(!away.holds_key(workpack_id, 1).unwrap(), "another key took its place: {another_key}");
 }
 
 /// The new PC of the Authority never saw the deletion, not even its sealed event. The list that it was handed names it.

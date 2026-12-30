@@ -342,8 +342,8 @@ where
 ///
 /// An attestation the envelope carries is kept on the event only when the directory's recovery kit stands
 /// behind it ([`Offices::attested`]). A forged or missing one opens the event unattested, so a
-/// take-over or an early deletion it claims counts for nothing. This is the only place an
-/// event from another PC gains an attestation.
+/// take-over or an early deletion it claims counts for nothing. An event from another PC gains an
+/// attestation only here and in [`attest_held`].
 pub fn open<D, V>(
     bytes: &[u8],
     workpack_id: WorkpackId,
@@ -386,6 +386,19 @@ where
     listed_as_written(devices, &meta, &payload)?;
     let attestation = devices.attested(meta.event_id, attestation);
     Ok(RecordedEvent { meta, payload, attestation })
+}
+
+/// The same event with the word of the recovery kit that its envelope carries, when the directory's kit now stands behind
+/// it. It needs no key: this PC opened the event before, and an event's name stands for its content.
+pub fn attest_held<D>(held: RecordedEvent, bytes: &[u8], devices: &D) -> Option<RecordedEvent>
+where
+    D: Offices + ?Sized,
+{
+    let RecordedEvent { meta, payload, .. } = held;
+    let Signed { attestation, .. } = signed(bytes, meta.workpack_id, meta.event_id, devices).ok()?;
+    listed_as_written(devices, &meta, &payload).ok()?;
+    let attestation = devices.attested(meta.event_id, attestation)?;
+    Some(RecordedEvent { meta, payload, attestation: Some(attestation) })
 }
 
 /// An event that a PC of the Authority wrote and that this PC cannot open.

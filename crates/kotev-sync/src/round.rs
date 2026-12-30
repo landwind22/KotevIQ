@@ -270,8 +270,9 @@ pub struct WorkPackSync {
 pub struct Shared {
     /// See [`WorkPackSync::granting`].
     grants: Mutex<()>,
-    /// Attested events that this PC checked and that its store has not noted ([`WorkPackSync::note_the_refused`]).
-    unnoted: Mutex<BTreeSet<EventId>>,
+    /// Attested events that this PC checked and that its store has not noted, each with whether this PC opened it
+    /// ([`WorkPackSync::note_the_refused`]).
+    unnoted: Mutex<BTreeMap<EventId, bool>>,
 }
 
 impl WorkPackSync {
@@ -281,7 +282,7 @@ impl WorkPackSync {
         self.shared.grants.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn unnoted(&self) -> MutexGuard<'_, BTreeSet<EventId>> {
+    fn unnoted(&self) -> MutexGuard<'_, BTreeMap<EventId, bool>> {
         self.shared.unnoted.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -289,8 +290,8 @@ impl WorkPackSync {
     /// because an event that is missing there counts nowhere (ADR-0091).
     pub fn note_the_refused(&self) -> PortResult<()> {
         let mut unnoted = self.unnoted();
-        while let Some(event_id) = unnoted.first().copied() {
-            self.envelopes.note_attested(event_id)?;
+        while let Some((&event_id, &opened)) = unnoted.first_key_value() {
+            self.envelopes.note_attested(event_id, opened)?;
             unnoted.remove(&event_id);
         }
         Ok(())
@@ -299,7 +300,7 @@ impl WorkPackSync {
     /// Until [`Self::receive`] has stored an opened event, whatever stops this PC can lose it.
     fn keep_in_mind(&self, event: &RecordedEvent) {
         if event.attested() && event.is_the_kits_to_attest() {
-            self.unnoted().insert(event.meta.event_id);
+            self.unnoted().insert(event.meta.event_id, true);
         }
     }
 
@@ -1110,7 +1111,8 @@ impl WorkPackSync {
 
     /// The held take-overs and deletions that nobody had attested as far as this PC knew, and that the directory now
     /// says the kit attested. The event can arrive before the directory that names its kit, and a PC that joined under
-    /// an old directory learns of the list of earlier attestations later.
+    /// an old directory learns of the list of earlier attestations later. The key that opened the event can be gone by
+    /// then, because a take-over can put another key in its place.
     fn newly_attested(
         &self,
         workpack_id: WorkpackId,
@@ -1119,10 +1121,10 @@ impl WorkPackSync {
         let mut found = Vec::new();
         for event_type in ["TakeOver", "TenderShredRequested"] {
             let held = self.store.events_of_type(workpack_id, event_type)?;
-            for event_id in held.iter().filter(|event| !event.attested()).map(|event| event.meta.event_id) {
-                let Some(kept) = self.envelopes.envelope(workpack_id, event_id)? else { continue };
-                let opened = envelope::open(&kept, workpack_id, event_id, directory, self.vault.as_ref());
-                found.extend(opened.ok().filter(RecordedEvent::attested).inspect(|event| self.keep_in_mind(event)));
+            for event in held.into_iter().filter(|event| !event.attested()) {
+                let Some(kept) = self.envelopes.envelope(workpack_id, event.meta.event_id)? else { continue };
+                let attested = envelope::attest_held(event, &kept, directory);
+                found.extend(attested.inspect(|event| self.keep_in_mind(event)));
             }
         }
         Ok(found)
@@ -1164,8 +1166,8 @@ impl WorkPackSync {
                                 report.unread.insert(event_id, Some(unopened));
                                 if unopened.is_attested {
                                     // At once, whatever else of this pull fails.
-                                    self.envelopes.note_attested(event_id).inspect_err(|_| {
-                                        self.unnoted().insert(event_id);
+                                    self.envelopes.note_attested(event_id, false).inspect_err(|_| {
+                                        self.unnoted().entry(event_id).or_insert(false);
                                     })?;
                                 }
                             }
@@ -1686,7 +1688,7 @@ impl WorkPackSync {
         let names: Vec<EventId> = events.iter().map(|e| e.meta.event_id).collect();
         match self.service.receive(workpack_id, events) {
             Ok(received) => {
-                self.unnoted().retain(|event_id| !received.stored.contains(event_id));
+                self.unnoted().retain(|event_id, _| !received.stored.contains(event_id));
                 report.stored.extend(received.stored);
                 report.rejected.extend(received.rejected);
                 report.pending.extend(received.waiting);
