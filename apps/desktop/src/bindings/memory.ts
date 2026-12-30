@@ -136,6 +136,8 @@ export interface MemoryWorld {
   heritageCorpus: Record<Department, WireHeritageHit[]>;
   /** What the Bid Manager offers to the Authority, the latest first. */
   offers?: z.input<typeof OfferedPassages>["offers"];
+  /** Taken back. The same words get the same ID when they are offered again, because a suggestion can rest on them. */
+  withdrawnOffers?: z.input<typeof OfferedPassages>["offers"];
   /** The content of the file that an offer or a suggestion comes from, by the ID of either. */
   contentOf?: Record<string, string>;
   /** The shared folder is out of reach, so the Authority does not know of the last change. */
@@ -2063,7 +2065,7 @@ function handleOfferPassage(world: MemoryWorld, args: Record<string, unknown> | 
   const note = (args?.note ?? null) as string | null;
   const isSame = (had: (typeof offers)[number]) => had.req_id === clause.req_id && had.passage === hit.excerpt;
   const had = offers.find(isSame);
-  const offerId = had?.offer_id ?? id(1200 + nextSeq());
+  const offerId = (had ?? world.withdrawnOffers?.find(isSame))?.offer_id ?? id(1200 + nextSeq());
   world.contentOf = { ...world.contentOf, [offerId]: hit.content_hash };
   if (had) {
     const { title, page, doc_date } = hit;
@@ -3428,7 +3430,9 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
     withdraw_offer: (args) => {
       checkTenderId(world, args);
       if (world.session.role !== "bid_manager") throw refusal("not_allowed");
-      world.offers = world.offers?.filter((offer) => offer.offer_id !== args?.offerId) ?? [];
+      const isIt = (offer: { offer_id: string }) => offer.offer_id === args?.offerId;
+      world.withdrawnOffers = [...(world.offers ?? []).filter(isIt), ...(world.withdrawnOffers ?? [])];
+      world.offers = world.offers?.filter((offer) => !isIt(offer)) ?? [];
       return offersReply(world);
     },
     update_requirement_status: (args) => {

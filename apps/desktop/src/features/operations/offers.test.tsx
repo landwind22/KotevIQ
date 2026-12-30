@@ -477,6 +477,41 @@ describe("Passages that the Bid Manager offers", () => {
     expect(state()).toBe("offer_held_back");
   });
 
+  it("fr_16_the_sample_core_knows_an_offer_again_that_was_taken_back", async () => {
+    const world = asBidManager();
+    for (const section of Object.values(world.sections)) section.material = [];
+    world.finalPolish.suggestions = [];
+    const ledger = Object.values(world.heritageCorpus)
+      .flat()
+      .find((hit) => hit.title === LEDGER);
+    if (!ledger) throw new Error("fixture changed");
+    const copy = { ...ledger, hit_id: ids.org, content_hash: "ab".repeat(32) };
+    world.heritageCorpus.hse.push(copy);
+    // One core for both people, because each one counts its new IDs from the start.
+    const api = createApi(memoryCore(world).transport);
+    const tenderId = TenderId.parse(ids.tender);
+    const reqId = ReqId.parse(ids.req.ltiStats);
+    const offer = ({ content_hash, passage_hash }: typeof ledger) =>
+      api.offerPassage({ tenderId, reqId, contentHash: content_hash, passageHash: passage_hash, note: null });
+    const enter = () => api.setOrganisationNames({ names: ["Kestrel Marine Ltd"], clients: [] });
+    const state = () => world.finalPolish.suggestions[0]?.state;
+    const [first] = (await offer(ledger)).offers;
+    if (!first) throw new Error("nothing was offered");
+    asAuthority(world);
+    await enter();
+    await api.draftSuggestion({ tenderId, reqId });
+    ledger.flags = ["confidential"];
+    await enter();
+    expect(state()).toBe("offer_held_back");
+
+    asBidManager(world);
+    expect((await api.withdrawOffer({ tenderId, offerId: first.offer_id })).offers).toHaveLength(0);
+    expect((await offer(copy)).offers.map((one) => one.offer_id)).toEqual([first.offer_id]);
+    asAuthority(world);
+    await enter();
+    expect(state()).toBe("passed_checks");
+  });
+
   it("fr_16_the_sample_core_looks_for_a_client_in_the_words_that_were_offered", async () => {
     const world = asBidManager();
     for (const section of Object.values(world.sections)) section.material = [];
