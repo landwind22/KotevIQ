@@ -175,10 +175,7 @@ pub fn can_mean(name: &str, whole: &str) -> bool {
     let [name, whole] = [name, whole].map(|name| join_initials(&fold(name)));
     let (name, whole) = (spelled_out(&name), spelled_out(&whole));
     let is_short = |letters: &str, name: &str| matches!(name_key(letters).as_slice(), [letters] if is_short_for(letters, &split_all(name).collect::<Vec<_>>()));
-    same_name(name, whole)
-        || mentions(&name_words(whole), &name_key(name))
-        || is_short(name, whole)
-        || is_short(whole, name)
+    mentions(&name_words(whole), &name_key(name)) || is_short(name, whole) || is_short(whole, name)
 }
 
 /// `folded` without its short form at the end or the beginning: "National Energy Authority (NEA)".
@@ -359,6 +356,8 @@ mod tests {
             ("MOH", "Ministry of Health"),
             ("DGI", "Direction générale des impôts"),
             ("DD", "Direction des domaines"),
+            ("BCEAO", "Banque Centrale des États de l'Afrique de l'Ouest"),
+            ("LR", "Lloyd's Register"),
             ("NNPC", "Nigerian National Petroleum Corporation"),
             ("NNP", "Nigerian National Petroleum Corporation"),
             ("National Energy Authority", "NEA"),
@@ -372,6 +371,7 @@ mod tests {
         for (name, whole) in [
             ("Okpai Power", "National Energy Authority"),
             ("NE", "National Energy Authority"),
+            ("S", "Shell"),
             ("NEAT", "National Energy Authority"),
             ("National Energy Authority of Ghana", "National Energy Authority"),
             ("Shell Petroleum", "Shell"),
@@ -380,6 +380,16 @@ mod tests {
             ("", "National Energy Authority"),
         ] {
             assert!(!can_mean(name, whole), "{name} for {whole}");
+        }
+    }
+
+    #[test]
+    fn fr_106_two_spellings_of_a_name_are_the_same_name_and_a_longer_name_is_another() {
+        for (a, b) in [("Kestrel Marine", "KESTREL-MARINE Ltd"), ("Petro Nova", "Pétronova SA"), ("Ltd", "LTD")] {
+            assert!(same_name(a, b), "{a} and {b}");
+        }
+        for (a, b) in [("Kestrel", "Kestrel Marine"), ("Kestrel Marine", "Okpai Power"), ("Ltd", "SA")] {
+            assert!(!same_name(a, b), "{a} and {b}");
         }
     }
 
@@ -479,6 +489,7 @@ mod tests {
     fn fr_106_a_name_is_kept_once_and_as_it_was_entered() {
         let names = OrganisationNames::new(["  Société  Kestrel SARL ", "", "SOCIETE KESTREL", "BP"]).unwrap();
         assert_eq!(names.as_slice(), ["Société Kestrel SARL", "BP"]);
+        assert!(!names.is_empty());
         assert!(OrganisationNames::new(["", "  "]).unwrap().is_empty());
         let saved = serde_json::to_string(&names).unwrap();
         assert_eq!(serde_json::from_str::<OrganisationNames>(&saved).unwrap(), names);

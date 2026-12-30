@@ -70,16 +70,6 @@ crates/kotev-domain/src/gates.rs: replace && with || in is_list_mark
 crates/kotev-domain/src/gates.rs: replace && with || in shortens_number
 crates/kotev-domain/src/gates.rs: replace MandatoryComponents::is_empty -> bool with false
 crates/kotev-domain/src/ids.rs: replace | with ^ in from_hex
-crates/kotev-domain/src/names.rs: replace == with != in same_name
-crates/kotev-domain/src/names.rs: replace > with >= in name_key
-crates/kotev-domain/src/names.rs: replace OrganisationNames::is_empty -> bool with true
-crates/kotev-domain/src/names.rs: replace mentions -> bool with false
-crates/kotev-domain/src/names.rs: replace mentions -> bool with true
-crates/kotev-domain/src/names.rs: replace name_words -> Vec<String> with vec!["xyzzy".into()]
-crates/kotev-domain/src/names.rs: replace name_words -> Vec<String> with vec![String::new()]
-crates/kotev-domain/src/names.rs: replace name_words -> Vec<String> with vec![]
-crates/kotev-domain/src/names.rs: replace same_name -> bool with false
-crates/kotev-domain/src/names.rs: replace same_name -> bool with true
 crates/kotev-domain/src/notification.rs: replace ExternalPayload::for_tender -> Option<Self> with None
 crates/kotev-domain/src/org.rs: replace != with == in KeyRing::reassign
 crates/kotev-domain/src/org.rs: replace != with == in KeyRing::rebind

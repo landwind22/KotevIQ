@@ -1547,3 +1547,33 @@ fn c_10_a_change_by_hand_keeps_a_claim_that_its_author_had_from_either_pc_of_the
     let had = state.hand_changes[0].lead.draft;
     assert_eq!(had, Some(LeadDraft { version_id, status: Some(RequirementStatus::PartlyMet) }));
 }
+
+#[test]
+fn every_pc_that_ever_ordered_the_tender_had_charge_of_it_and_no_other() {
+    let mut w = Mini::new();
+    let (a1, a2, other, m) = (w.dev(Authority), w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m, &m));
+    let d = w.doc(1);
+    let e = w.ev(&other, &[c], None, d, 1);
+    assert_eq!(w.fold([c, e]).had_charge(), BTreeSet::from([a1.device_id]));
+    let h = w.seq(&a1, &[e], Some(c), hand_over(&a2), 2);
+    let after = w.fold([c, e, h]);
+    assert_eq!(after.sequencer, Some(a2.device_id));
+    assert_eq!(after.had_charge(), BTreeSet::from([a1.device_id, a2.device_id]), "the first one still counts");
+}
+
+#[test]
+fn the_kits_word_counts_on_a_take_over_and_a_request_to_delete_by_the_authority_and_on_nothing_else() {
+    let mut w = Mini::new();
+    let (a, b, m) = (w.dev(Authority), w.dev(BidManager), w.dev(DepartmentLead));
+    let c = w.create(&a, &a, (&m, &m));
+    let mut counts = |by: &Actor, body| {
+        let event = w.ev(by, &[c], None, body, 1);
+        w.event(event).is_the_kits_to_attest()
+    };
+    assert!(counts(&a, take_over(&a, None)));
+    assert!(counts(&a, shred(ShredReason::ClientRequested)));
+    assert!(!counts(&a, checkpoint()), "the Authority's other events need no kit");
+    assert!(!counts(&b, take_over(&a, None)), "only the Authority writes them");
+    assert!(!counts(&b, checkpoint()));
+}

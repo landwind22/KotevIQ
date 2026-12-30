@@ -133,7 +133,8 @@ fn separator_of(sheet: &str) -> char {
     [';', '\t', ','].into_iter().find(|separator| first.contains(*separator)).unwrap_or(',')
 }
 
-/// The cells of a CSV file (RFC 4180), line by line. A quoted cell can hold line breaks.
+/// The cells of a CSV file (RFC 4180), line by line. A quoted cell can hold line breaks. The quotes themselves are left
+/// out, also a doubled one that stands for a quote in the text: nobody reads that text again.
 fn cells_of(sheet: &str, separator: char) -> Vec<Vec<String>> {
     let mut lines = vec![vec![String::new()]];
     let mut is_quoted = false;
@@ -142,10 +143,6 @@ fn cells_of(sheet: &str, separator: char) -> Vec<Vec<String>> {
         let Some(line) = lines.last_mut() else { break };
         let Some(cell) = line.last_mut() else { break };
         match c {
-            '"' if is_quoted && rest.peek() == Some(&'"') => {
-                rest.next();
-                cell.push('"');
-            }
             '"' => is_quoted = !is_quoted,
             _ if is_quoted => cell.push(c),
             '\r' if rest.peek() == Some(&'\n') => {}
@@ -274,6 +271,8 @@ mod tests {
         assert_eq!(add_up(&criteria, &marks, true), Some(read_first));
         let read_second = BlindResult { original_bp: 6_000, polished_bp: 5_000, no_answer_found: 1 };
         assert_eq!(add_up(&criteria, &marks, false), Some(read_second));
+        let answered = BlindResult { original_bp: 5_000, polished_bp: 10_000, no_answer_found: 0 };
+        assert_eq!(add_up(&criteria[..1], &marks[..1].to_vec(), true), Some(answered));
         assert_eq!(add_up(&[], &Vec::new(), false), None);
     }
 }
