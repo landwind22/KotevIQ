@@ -329,6 +329,8 @@ fn fr_92_a_certificate_is_held_to_the_last_day_it_states() {
         "Certificate for ISO 9001\nValid up to and including 3 February 2027",
         "ISO 9001 certificate issued on 12 March 2026, valid until January 2027.",
         "ISO 9001 certificate issued on 12 March 2026, valid until 2027.",
+        "ISO 9001 certificate valid until December 2027 and will not expire before January 2027.",
+        "ISO 9001 certificate issued on 12 March 2026. It will not expire prior to 3 January 2027.",
         "Certificate for ISO 9001. Validity: 4 February 2024 - 3 February 2027.",
         "ISO 9001 certificate issued on 4 February 2026. The works for the port ran through March 2020.",
         "ISO 9001 certificate issued on 4 February 2026. The company has served the port for 30 years.",
@@ -395,6 +397,7 @@ fn fr_13_the_days_on_which_a_validity_ends_are_told_from_all_other_days() {
         ("The tax clearance expires before March 2028.", vec!["2028-02-29"]),
         ("The tax clearance expires prior to January 2028.", vec!["2027-12-31"]),
         ("The tax clearance expires on or before March 2028.", vec!["2028-03-31"]),
+        ("The tax clearance is valid until May 2028 and will not expire before March 2028.", vec!["2028-05-31"]),
         ("Tax clearance valid until 05/06/2028.", vec![]),
     ] {
         let found: Vec<_> = stated_dates(text, date(TODAY)).ends.into_iter().collect();

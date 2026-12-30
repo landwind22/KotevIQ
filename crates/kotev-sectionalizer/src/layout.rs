@@ -40,8 +40,10 @@ pub fn layout_rules(text: &str) -> Vec<LayoutRule> {
     for (at, block) in blocks.iter().enumerate() {
         // "The bid shall not exceed 40 pages. The annexes are not counted." The second can stand on a line of its own.
         let mut beside = [at.checked_sub(1), Some(at + 1)].into_iter().flatten().filter_map(|at| blocks.get(at));
-        let counts_all =
-            !has_any(&words(block), NOT_COUNTED) && !beside.any(|block| has_any(&words(block), CHANGES_A_LIMIT));
+        let w = words(block);
+        let counts_all = !has_any(&w, NOT_COUNTED)
+            && !has_any(&w, CHANGES_A_LIMIT)
+            && !beside.any(|block| has_any(&words(block), CHANGES_A_LIMIT));
         for sentence in sentences(block) {
             for asks in asks(sentence) {
                 let asks = match asks {
@@ -119,28 +121,9 @@ const PAGE_ADJECTIVES: &[&str] = &[
     "a4", "a3", "letter", "size", "sized", "single", "double", "sided", "side", "spaced", "printed", "typed",
     "numbered", "written", "standard", "full", "total", "text",
 ];
-/// A clause with one of these words leaves something out of its limit, or can.
-const NOT_COUNTED: &[&str] = &[
-    "exclude",
-    "excludes",
-    "excluded",
-    "excluding",
-    "exclusive",
-    "count",
-    "counted",
-    "counting",
-    "except",
-    "apart",
-    "besides",
-    "annex",
-    "annexes",
-    "appendix",
-    "appendices",
-    "attachments",
-    "cv",
-    "cvs",
-];
-/// A line with one of these can say what the limit on the line before or after it leaves out.
+/// What a limit can leave out. The clause that sets the limit names it then, and the lines beside it can name it too.
+const NOT_COUNTED: &[&str] = &["annex", "annexes", "appendix", "appendices", "attachments", "cv", "cvs"];
+/// The clause that sets a limit, or a line beside it, can say with one of these what the limit leaves out.
 const CHANGES_A_LIMIT: &[&str] = &[
     "exclude",
     "excludes",
@@ -391,10 +374,16 @@ const DEPENDS: &[&str] = &[
 ];
 
 fn forms(sentence: &str, w: &[String], binds: bool) -> Vec<Option<String>> {
-    if let Some(name) = required_form(sentence) {
+    if let Some(line) = required_form(sentence) {
         // "Form of Tender (Schedule A)": the draft has the name, and perhaps not the rest.
-        let name = name.split(['(', ',', ';']).next().and_then(|name| name.split(" and ").next()).map(str::trim);
-        return vec![name.filter(|name| !name.is_empty() && !has_any(w, DEPENDS)).map(str::to_owned)];
+        let ends = [line.find(['(', ',', ';', '&']), line.find(" and ")];
+        let (name, rest) = line.split_at(ends.into_iter().flatten().min().unwrap_or(line.len()));
+        let name = Some(name.trim()).filter(|name| !name.is_empty() && !has_any(w, DEPENDS)).map(str::to_owned);
+        // "Form A, Form B" or "Form A and B": a person reads which other forms the line names.
+        let mut others =
+            rest.split([' ', ',', ';', '&']).filter(|token| !token.is_empty() && *token != "and").peekable();
+        let is_one = !others.peek().is_some_and(|next| is_form_number(next)) && !others.any(is_form_word);
+        return if is_one || name.is_none() { vec![name] } else { vec![name, None] };
     }
     if !binds || !(has_any(w, SUBMIT_VERBS) || has_any(w, FORM_VERBS)) || has_any(w, NOT_FOR_THIS_BID) {
         return Vec::new();
@@ -463,7 +452,7 @@ fn form_name(tokens: &[&str]) -> Option<String> {
 }
 
 fn is_form_word(token: &str) -> bool {
-    matches!(bare(token), "Form" | "FORM" | "Forms" | "FORMS")
+    ["form", "forms"].contains(&bare(token).to_lowercase().as_str())
 }
 
 fn bare(token: &str) -> &str {
@@ -483,25 +472,43 @@ fn is_form_number(text: &str) -> bool {
 pub struct DraftWords {
     words: Vec<String>,
     places: HashMap<String, Vec<usize>>,
+    /// The words that begin a longer form number: the "4" of "Form 4.1" and the "A" of "Form A-1".
+    go_on: BTreeSet<usize>,
 }
 
 impl DraftWords {
     pub fn of<'a>(texts: impl IntoIterator<Item = &'a str>) -> Self {
-        // No word is empty, so no name goes on from one draft into the next.
-        let words: Vec<String> =
-            texts.into_iter().flat_map(|text| words(text).into_iter().chain([String::new()])).collect();
+        let (mut words, mut go_on) = (Vec::new(), BTreeSet::new());
+        for text in texts {
+            for token in text.split_whitespace() {
+                let mut parts = token.split(['-', '.', '\u{2010}', '\u{2011}']).peekable();
+                while let Some(part) = parts.next() {
+                    words.extend(self::words(part));
+                    let is_longer = parts.peek().is_some_and(|next| is_form_number(bare(next)));
+                    if is_longer && part.ends_with(char::is_alphanumeric) {
+                        go_on.insert(words.len() - 1);
+                    }
+                }
+            }
+            // No word is empty, so no name goes on from one draft into the next.
+            words.push(String::new());
+        }
         let mut places: HashMap<String, Vec<usize>> = HashMap::new();
         for (at, word) in words.iter().enumerate() {
             places.entry(word.clone()).or_default().push(at);
         }
-        Self { words, places }
+        Self { words, places, go_on }
     }
 
     /// Whether a draft holds the name of a form, however its words are set apart and in capitals or not.
     pub fn name_form(&self, form: &str) -> bool {
+        let is_numbered = form.split(' ').next_back().is_some_and(is_form_number);
         let form = words(form);
+        let holds = |at: usize| {
+            self.words[at..].starts_with(&form) && !(is_numbered && self.go_on.contains(&(at + form.len() - 1)))
+        };
         let places = form.first().and_then(|first| self.places.get(first));
-        places.is_some_and(|places| places.iter().any(|&at| self.words[at..].starts_with(&form)))
+        places.is_some_and(|places| places.iter().any(|&at| holds(at)))
     }
 }
 
@@ -541,6 +548,7 @@ mod tests {
         for text in [
             "The bid shall not exceed 40 pages excluding annexes and CVs.",
             "The bid shall not exceed 40 pages. The annexes are not counted.",
+            "The bid shall not exceed 40 pages. Certificates are not included.",
             "The bid shall not exceed 40 pages.\nThe annexes are not counted.",
             "9.1 The bid shall not exceed 40 pages.\n\n9.2 This limit does not apply to CVs.",
             "Certificates do not count.\nThe bid shall not exceed 40 pages.",
@@ -660,6 +668,13 @@ mod tests {
             ("The bidder shall sign the Form of Tender and Bid Security.", vec![form("Form of Tender")]),
             ("The bidder shall submit the FORM OF TENDER with the bid.", vec![form("Form of TENDER")]),
             ("Required form: Form of Tender (Schedule A)", vec![form("Form of Tender")]),
+            ("Required form: Form of Tender and Bid Security", vec![form("Form of Tender")]),
+            // One line can name more than one form.
+            ("Required form: Form A and Form B", vec![form("Form A"), Asks::Form(None)]),
+            ("Required form: Form A, Form B", vec![form("Form A"), Asks::Form(None)]),
+            ("Required form: Form A & B", vec![form("Form A"), Asks::Form(None)]),
+            ("Required form: Form of Tender (Schedule A), Form 4", vec![form("Form of Tender"), Asks::Form(None)]),
+            ("Required form: Form A, Form B if applicable", vec![Asks::Form(None)]),
             // Somebody has to read which form it is, or whether it is needed.
             ("THE BIDDER MUST SUBMIT THE FORM OF TENDER WITH THE BID.", vec![Asks::Form(None)]),
             ("A bidder that is a joint venture must submit Form 4, if it has one.", vec![Asks::Form(None)]),
@@ -686,6 +701,20 @@ mod tests {
         assert!(drafts.name_form("Form of Tender"));
         assert!(!drafts.name_form("Form 4"));
         assert!(!DraftWords::of([]).name_form("Form 4"));
+        // "Form 4.1" is another form than "Form 4". The end of a sentence or of a file name is no part of a number.
+        let numbered =
+            DraftWords::of(["Form A-1 and Form 4.1 (signed), Form TECH-3.docx, Form 7-signed. Form of Bond-2"]);
+        for (name, is_there) in [
+            ("Form A-1", true),
+            ("Form 4.1", true),
+            ("Form TECH-3", true),
+            ("Form 7", true),
+            ("Form of Bond", true),
+            ("Form A", false),
+            ("Form 4", false),
+        ] {
+            assert_eq!(numbered.name_form(name), is_there, "{name}");
+        }
         assert!(!DraftWords::of(["Fill this Form", "4 completed projects"]).name_form("Form 4"), "two drafts");
     }
 

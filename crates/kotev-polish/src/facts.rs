@@ -636,6 +636,15 @@ impl Passage<'_, '_> {
         (word(0) == Some("before") && word(1) != Some("or")) || (word(0), word(1)) == (Some("to"), Some("prior"))
     }
 
+    /// Whether a validity goes on at least until the date at `at`: "will not expire before January 2027".
+    fn goes_on_until(&self, at: usize, previous: Option<usize>) -> bool {
+        let before = self.words_before(at, previous);
+        let is = |word: Option<&String>, list: &[&str]| word.is_some_and(|word| list.contains(&word.as_str()));
+        let cue = before.iter().position(|word| EXPIRY_WORDS.contains(&word.as_str()));
+        (is(before.first(), &["before"]) || (is(before.first(), &["to"]) && is(before.get(1), &["prior"])))
+            && cue.is_some_and(|cue| (1..=2).any(|back| is(before.get(cue + back), &["not", "never", "cannot"])))
+    }
+
     /// The role of the date that starts at `at`. `previous` is the end of the date before it.
     fn role(&self, at: usize, previous: Option<usize>) -> Role {
         let sentence = self.sentence_of(at);
@@ -754,11 +763,13 @@ pub fn stated_dates(text: &str, today: PlainDate) -> StatedDates {
             FactKey::Date { year, month, .. } => end_of(year, Some(month), passage.is_over_before(first, previous)),
             _ => year_of(&tokens[first]).and_then(|year| end_of(year, None, passage.is_over_before(first, previous))),
         };
-        if role == Role::Ends {
+        let goes_on = passage.goes_on_until(first, previous);
+        if role == Role::Ends && !goes_on {
             stated.ends.extend(readable);
         }
         match (role, readable) {
             (Role::Ends, Some(day)) if day >= today => ends.push(first),
+            (Role::Ends, _) if goes_on => {}
             (Role::Ends, _) => {
                 let words = passage.text[tokens[first].start..tokens[end].end].to_owned();
                 stated.ended = stated.ended.or(Some(words));

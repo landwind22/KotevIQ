@@ -156,7 +156,7 @@ own in the registry for the first try, create a tender on one of them, and sync 
 
    When a thief deleted a Work Pack and the disk is well, put back that one and no other. The command above would take
    every newer event of the other Work Packs away, and one that only a lost PC still held is then gone for good. `$ID` is
-   the ID of that Work Pack. The first command of step 3 lists it, so run that one now:
+   the ID of that Work Pack. The two commands of step 3 show it, so run both now:
 
    ```bash
    docker run --rm -i -v koteviq_workpack_data:/data docker.io/library/nginx:1.30-alpine sh -c \
