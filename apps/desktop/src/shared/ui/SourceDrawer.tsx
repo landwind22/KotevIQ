@@ -100,9 +100,14 @@ export function SourceClauseButton({
                   <dt className="font-medium text-ink-2">{t("sourceViewer.readability")}</dt>
                   <dd>
                     {t("sourceViewer.readabilitySummary", {
-                      count: pageView.readability.pages_scanned,
-                      scanned: formatCount(pageView.readability.pages_scanned, lng),
-                      unreadable: formatCount(pageView.readability.pages_unreadable, lng),
+                      scanned: t("sourceViewer.readabilityScanned", {
+                        count: pageView.readability.pages_scanned,
+                        n: formatCount(pageView.readability.pages_scanned, lng),
+                      }),
+                      unreadable: t("sourceViewer.readabilityUnreadable", {
+                        count: pageView.readability.pages_unreadable,
+                        n: formatCount(pageView.readability.pages_unreadable, lng),
+                      }),
                     })}
                     {pageView.readability.ocr_confidence !== null &&
                       ` · ${t("sourceViewer.ocrConfidence", { pct: formatCount(pageView.readability.ocr_confidence, lng) })}`}

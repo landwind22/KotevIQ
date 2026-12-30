@@ -21,8 +21,12 @@ export function RecurringWeaknesses({
           className="flex flex-col gap-1 border-rule border-b py-2.5 text-sm first:pt-0 last:border-b-0 last:pb-0"
         >
           <p className="font-semibold">
-            {withDepartment && `${t(`department.${department}`)}: `}
-            {t(`learning.weakness.${weakness}.name`)}
+            {withDepartment
+              ? t("learning.quality.withDepartment", {
+                  department: t(`department.${department}`),
+                  name: t(`learning.weakness.${weakness}.name`),
+                })
+              : t(`learning.weakness.${weakness}.name`)}
           </p>
           <p className="text-ink-2">
             {t("learning.quality.often", { n: formatCount(submissions, lng), of: formatCount(of, lng) })}

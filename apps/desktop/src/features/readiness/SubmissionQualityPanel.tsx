@@ -25,9 +25,11 @@ export function SubmissionQualityPanel({ tenderId }: { tenderId: TenderId }) {
       {data && data.recurring.length > 0 && <RecurringWeaknesses found={data.recurring} withDepartment />}
       {data?.recurring.length === 0 && (
         <p className="text-sm">
-          {data.submissions < 2
-            ? t("learning.quality.tooFew", { count: data.submissions, n: formatCount(data.submissions, lng) })
-            : t("learning.quality.nothing", { n: formatCount(data.submissions, lng) })}
+          {data.submissions === 0
+            ? t("learning.quality.tooFewNone")
+            : data.submissions === 1
+              ? t("learning.quality.tooFewOne", { n: formatCount(data.submissions, lng) })
+              : t("learning.quality.nothing", { n: formatCount(data.submissions, lng) })}
         </p>
       )}
     </Panel>

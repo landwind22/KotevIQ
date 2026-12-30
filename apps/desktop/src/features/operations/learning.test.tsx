@@ -9,7 +9,12 @@ const READINESS = `/tenders/${ids.tender}/readiness`;
 
 const region = async (name: string) => within(await screen.findByRole("region", { name }, COLD));
 const history = () => region("Winning history: what won and lost bids have in common");
-const quality = () => region("Submission quality: what our bids were weak in");
+const quality = (language: "en" | "fr" = "en") =>
+  region(
+    language === "fr"
+      ? "Qualité des offres\u00a0: les points faibles qui reviennent"
+      : "Submission quality: what our bids were weak in",
+  );
 
 const asBidManager = (world: MemoryWorld): MemoryWorld => ({
   ...world,
@@ -197,17 +202,20 @@ describe("The two ways to learn", () => {
   });
 
   it("fr_108_says_from_when_on_it_compares", async () => {
-    for (const [submissions, words] of [
-      [0, "No other bid was released yet. This starts with the second one."],
-      [1, "1 other bid was released. This starts with the second one."],
-      [3, "Nothing came back in the last 3 bids."],
+    for (const [language, submissions, words] of [
+      ["en", 0, "No other bid was released yet. This starts with the second one."],
+      ["en", 1, "1 other bid was released. This starts with the second one."],
+      ["en", 3, "Nothing came back in the last 3 bids."],
+      ["fr", 0, "Aucune autre offre n’a encore été diffusée. L’analyse commence à la deuxième."],
+      ["fr", 1, "1 autre offre a été diffusée. L’analyse commence à la deuxième."],
     ] as const) {
       await renderApp({
         path: READINESS,
+        language,
         around: (transport) => async (command, args) =>
           command === "submission_quality" ? { submissions, recurring: [] } : transport(command, args),
       });
-      expect(await (await quality()).findByText(words)).toBeTruthy();
+      expect(await (await quality(language)).findByText(words)).toBeTruthy();
       cleanup();
     }
   });

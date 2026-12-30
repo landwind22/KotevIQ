@@ -334,7 +334,7 @@ describe("What the AI got wrong", () => {
     const row = (await table.findByText(CERTIFICATE)).closest("tr");
     if (!row) throw new Error("fixture changed");
     const place = within(row);
-    await user.click(place.getByRole("button", { name: /^Signaler une erreur : / }));
+    await user.click(place.getByRole("button", { name: /^Signaler une erreur\u00a0: / }));
     await user.selectOptions(place.getByLabelText("Qu’est-ce qui est faux ?"), "wrong_meaning");
     await user.type(place.getByLabelText("Que dit la source ?"), "Une seule année");
     await user.click(place.getByRole("button", { name: "Enregistrer le signalement" }));
