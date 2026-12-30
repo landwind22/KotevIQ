@@ -5,7 +5,7 @@
 
 mod common;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -17,7 +17,7 @@ use kotev_app::ports::{
 };
 use kotev_app::{AppError, Bus, Deps, TakeOverProposal, WorkPackService};
 use kotev_crypto::directory::{self, DeviceStatus, DirectoryEntry, VerifiedDirectory};
-use kotev_crypto::enrolment::{PinStore as _, RePin};
+use kotev_crypto::enrolment::{PinStore, Pinned, RePin};
 use kotev_crypto::entropy::SeededEntropy;
 use kotev_crypto::grant::{self, Grant, GrantTo};
 use kotev_crypto::recovery::RecoveryKey;
@@ -35,6 +35,7 @@ use kotev_domain::time::UtcMillis;
 use kotev_readiness::Rail;
 use kotev_store::Store;
 use kotev_sync::FolderTransport;
+use kotev_sync::directory::OrgDirectory;
 use kotev_sync::folder::{NO_ACCESS, NOT_PLAIN, OBJECT_TOO_LARGE};
 use kotev_sync::round::{EPOCH_CONTESTED, KEY_NOT_COMMITTED, Recovered, TAKE_OVER_UNSEALABLE};
 use kotev_testkit::fakes::{ManualClock, MemoryOwnHistory, SeqIds};
@@ -1653,4 +1654,73 @@ fn adr_0085_an_event_of_a_pc_that_an_unread_directory_can_list_saves_the_recover
     let own = s.transport.get(s.wp, &ObjectName::directory(current)).unwrap();
     s.transport.put(s.wp, &ObjectName::directory(current + 2), &own).unwrap();
     assert!(lacks(), "a copy of the directory that this PC has says nothing about the one that it could not read");
+}
+
+/// A PC whose disk is full takes no newer directory.
+struct PinsNothing(Arc<Store>);
+
+impl PinStore for PinsNothing {
+    fn pinned(&self) -> PortResult<Option<Pinned>> {
+        self.0.pinned()
+    }
+
+    fn pin(&self, _: &Pinned) -> PortResult<()> {
+        Err(DISK_FULL)
+    }
+
+    fn first_listed(&self) -> PortResult<BTreeMap<DeviceId, UtcMillis>> {
+        self.0.first_listed()
+    }
+
+    fn record_listed(&self, devices: &[DeviceId], at: UtcMillis) -> PortResult<()> {
+        self.0.record_listed(devices, at)
+    }
+}
+
+/// The folder gave the newer directory, which lists the PC that wrote the event, and this PC could not save it.
+#[test]
+fn adr_0085_an_event_of_a_pc_that_an_unsaved_directory_lists_saves_the_recovery_grant() {
+    let mut s = lost(Thief::default(), false);
+    let c = new_pc(&mut s.team, s.thief.device_id());
+    let other = s.team.new_pc(s.team.world.authority, id(404));
+    plant_unreadable_by(&s, &other, &c.successor.org.current().unwrap(), s.wp);
+    let bid_manager = s.team.world.bid_manager;
+    let pc = s.team.peers.get_mut(&bid_manager).unwrap();
+    let saving = pc.sync.directory.clone();
+    let (store, clock) = (pc.store.clone(), pc.clock.clone());
+    let full = OrgDirectory::new(Arc::new(PinsNothing(store.clone())), store, clock, pc.identity.public().unwrap());
+    pc.sync.directory = Arc::new(full);
+    let lacks = |s: &Scene| {
+        let pc = s.team.peer(bid_manager);
+        pc.sync.may_lack_a_rotation(s.wp, &pc.pull(s.wp)).unwrap()
+    };
+    assert!(!lacks(&s), "nobody lists that PC, and anybody could have written this");
+
+    let me = c.successor.device_id();
+    let with_other = |other_is: DeviceStatus, successor_is: DeviceStatus| {
+        let mut listed = s.team.listed.clone();
+        listed.serial += 1;
+        listed.devices.iter_mut().filter(|entry| entry.device.device_id == me).for_each(|e| e.status = successor_is);
+        listed.devices.push(DirectoryEntry {
+            device: other.identity.public().unwrap(),
+            key_id: s.team.world.authority,
+            role: Role::Authority,
+            status: other_is,
+        });
+        listed
+    };
+    let forged = with_other(DeviceStatus::Active, DeviceStatus::Inactive);
+    let forged = directory::sign(&forged, &other.identity, Package::Core).unwrap();
+    let listed = with_other(DeviceStatus::Inactive, DeviceStatus::Active);
+    let signed = directory::sign(&listed, &c.successor.identity, Package::Core).unwrap();
+    let newer = ObjectName::directory(listed.serial);
+    s.transport.put(s.wp, &newer, &forged).unwrap();
+    assert!(!lacks(&s), "whoever can write to the folder must not hold a tender up with this");
+    s.transport.set_aside(s.wp, &newer, &forged).unwrap();
+    s.transport.put(s.wp, &newer, &signed).unwrap();
+    assert!(lacks(&s));
+
+    s.team.peers.get_mut(&bid_manager).unwrap().sync.directory = saving;
+    s.team.peer(bid_manager).pull(s.wp);
+    assert_eq!(s.team.peer(bid_manager).org.current().unwrap().serial(), listed.serial, "the next sync takes it");
 }

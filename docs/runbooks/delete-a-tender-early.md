@@ -62,18 +62,27 @@ you record its outcome under **Outcomes of tenders**, the screen says so and sho
   takes the file out
   (`fr_88_a_deletion_leaves_no_sealed_key_of_the_tender_on_the_hosted_service`).
 - A PC that was away during the deletion and a later change of the recovery kit still deletes the tender at its next sync
-  (`fr_88_a_pc_that_missed_an_early_deletion_and_a_change_of_the_kit_still_deletes`). One case is left. With the hosted
-  service, a new Authority PC does not know of a tender that the lost one deleted before. If the kit is then changed, a PC
-  that was away all that time keeps the tender. Delete the local data of that PC and set it up again
+  (`fr_88_a_pc_that_missed_an_early_deletion_and_a_change_of_the_kit_still_deletes`). A PC keeps the tender in these cases,
+  if it was away all that time:
+  - With the hosted service, a new Authority PC does not know of a tender that the lost one deleted before, and the kit
+    was changed after that.
+  - The deletion is older than the last 500 take-overs and early deletions of your organisation, and the kit was changed
+    after that.
+  - The Authority's PC could not save the deletion that it read, the app started again before it reached the Work Pack, and
+    the kit was changed in between.
+
+  Then delete the local data of the PC that kept the tender, and set it up again
   ([ADR-0091](../adr/ADR-0091-a-new-recovery-kit-vouches-for-what-the-earlier-ones-attested.md)).
 
 ## Delete the copies that KotevIQ cannot reach
 
-Ask your IT team to delete the tender's folder from each of these, or to say when it runs out by itself:
+Ask your IT team to delete these copies, or to say when each runs out by itself:
 
-- the recycle bin and the version history of the shared folder, for example in SharePoint or OneDrive;
-- backups of the shared folder, or of the hosted service's store;
-- backups of each PC.
+- the tender's folder in the recycle bin and in the version history of the shared folder, for example in SharePoint or
+  OneDrive;
+- the tender's folder in backups of the shared folder, or of the hosted service's store;
+- each backup of a PC's `kotev.db`, the encrypted store of the app, that was made before the deletion. One tender cannot be
+  taken out of it, so delete the whole copy.
 
 Such a copy can hold a sealed key next to the encrypted files. Whoever also has a PC of the team from that time, or two
 sheets of the recovery kit, can open it

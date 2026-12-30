@@ -1071,7 +1071,7 @@ impl WorkPackSync {
         self.take_key_grants(workpack_id, &listed, &directory, &mut not_taken, &mut report)?;
         let (held, latest_epoch) = self.take_events(workpack_id, &listed, &directory, &mut not_taken, &mut report)?;
         if is_behind {
-            // The directory that this PC could not read can list the PC as one of the Authority.
+            // The directory that this PC does not hold can list the PC as one of the Authority.
             let unknown = not_taken.iter().filter(|(_, error)| **error == envelope::UNKNOWN_DEVICE);
             report.unread.extend(unknown.filter_map(|(name, _)| match name.kind() {
                 Some(ObjectKind::Event(event_id)) => Some((event_id, None)),
@@ -1472,7 +1472,7 @@ impl WorkPackSync {
     ///
     /// The name only says where to look. What counts is the serial the Authority signed.
     ///
-    /// Also says whether a newer one is there that this PC could not read.
+    /// Also says whether a newer one is there that this PC could not read or save.
     fn take_directories(
         &self,
         workpack_id: WorkpackId,
@@ -1488,20 +1488,29 @@ impl WorkPackSync {
             })
             .collect();
         newer.sort_unstable();
-        let mut unread = 0;
+        let mut not_held = 0;
         for serial in newer {
             let name = ObjectName::directory(serial);
-            let bytes = self.transport.get(workpack_id, &name);
-            if bytes.as_ref().is_err_and(|error| *error != OBJECT_TOO_LARGE) {
-                unread = serial;
-            }
-            match bytes.and_then(|bytes| self.directory.adopt(&bytes)) {
+            let taken = match self.transport.get(workpack_id, &name) {
+                Ok(bytes) => self.directory.adopt(&bytes).inspect_err(|_| {
+                    // The Authority signed it, so this PC's own store refused it.
+                    let signed = self.directory.pinned().and_then(|pin| directory::verify(&bytes, &pin.authority, 0));
+                    not_held = signed.map_or(not_held, |signed| not_held.max(signed.serial()));
+                }),
+                Err(error) => {
+                    if error != OBJECT_TOO_LARGE {
+                        not_held = serial;
+                    }
+                    Err(error)
+                }
+            };
+            match taken {
                 Ok(adopted) => current = adopted,
                 Err(error) => report.not_taken(name, error),
             }
         }
         self.keep_directory(workpack_id, listed, report)?;
-        let is_behind = unread > current.serial();
+        let is_behind = not_held > current.serial();
         Ok((current, is_behind))
     }
 
