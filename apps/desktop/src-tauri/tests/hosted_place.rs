@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use common::{Team, tender};
+use kotev_desktop::{CommandError, ErrorCode};
 use kotev_domain::ids::{DeviceId, WorkpackId};
 use kotev_testkit::fixtures::ts;
 use kotev_workpack_api::{App, MemoryStore, ObjectName, Store as _, router};
@@ -105,4 +106,37 @@ fn fr_88_a_deletion_leaves_no_sealed_key_of_the_tender_on_the_hosted_service() {
     team.authority.restart();
     team.authority.app().sync().unwrap();
     assert_eq!(service.sealed_keys(workpack_id), [], "a restore of the service brought a key back");
+}
+
+/// The service refuses a PC whose clock is too far off, so that PC gets no event of the others to compare its clock with.
+/// It says that the clock is the reason, and it does not count the round as a sync.
+#[test]
+fn n_19_a_pc_that_the_hosted_service_refuses_for_its_clock_is_told_so() {
+    let mut team = Team::enrolled();
+    let service = Service::of(&mut team);
+    service.set_clocks(&team, "2027-02-01T09:00:00Z");
+    let [authority, bid_manager, hse, finance] = team.pcs().map(|pc| pc.app().device_id());
+    let workpack_id = team.bid_manager.app().open_work_pack(tender(authority)).unwrap();
+    service.list(&team, workpack_id, &[bid_manager, hse, finance]);
+    team.sync_all();
+    team.finance_lead.app().join_work_pack(workpack_id).unwrap();
+    let last_synced_at = team.finance_lead.app().sync_status().unwrap().last_synced_at;
+    assert_eq!(last_synced_at, Some(ts("2027-02-01T09:00:00Z")));
+
+    for wrong in ["2027-02-01T11:00:00Z", "2027-02-01T08:54:59Z"] {
+        team.finance_lead.set_clock(ts(wrong));
+        let synced = team.finance_lead.app().sync_workpack_view().unwrap();
+        let pass = synced.sync.last_pass.unwrap();
+        assert!(pass.n_19 && !pass.n_17, "{wrong}: {pass:?}");
+        assert_eq!(pass.failure.unwrap().code, ErrorCode::ClockOff, "{wrong}");
+        assert!(!synced.offline && synced.sync.online, "{wrong}: the service answered");
+        assert_eq!(synced.sync.last_synced_at, last_synced_at, "{wrong}: nothing came in");
+    }
+    team.hse_lead.set_clock(ts("2027-02-01T11:00:00Z"));
+    let refused = team.hse_lead.app().join_work_pack(workpack_id).map_err(CommandError::from);
+    assert_eq!(refused.unwrap_err().code, ErrorCode::ClockOff);
+
+    team.finance_lead.set_clock(ts("2027-02-01T09:04:00Z"));
+    let pass = team.finance_lead.app().sync_workpack_view().unwrap().sync.last_pass.unwrap();
+    assert!(!pass.n_19 && pass.failure.is_none(), "{pass:?}");
 }

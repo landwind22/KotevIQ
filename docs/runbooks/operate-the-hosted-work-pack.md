@@ -265,8 +265,9 @@ at the next sync.
 - **Every request answers `502` and the server runs.** The server has a new address in the container network. Restart the
   gateway with `docker compose restart web`.
 - **The server does not start.** The log names the setting that is missing or the file that it cannot read.
-- **Every PC says that the server refused it.** Compare the server's clock with the real time. A request counts for five
-  minutes only.
-- **One PC says that the server refused it.** Look for its ID in `registry.json`, then at the clock of that PC.
+- **Every PC says that its clock is more than 5 minutes off.** The server's clock is wrong. Set it right. A request counts
+  for five minutes only.
+- **One PC says that its clock is more than 5 minutes off.** Set the clock of that PC right, then sync.
+- **One PC says "The last sync did not finish (denied)".** Look for its ID in `registry.json`.
 - **Somebody else may have had access to the server.** They have sealed data, and no key of a tender. Tell the client all
   the same: they saw the IDs of the PCs that work on each Work Pack, and when. Replace the token and the server.

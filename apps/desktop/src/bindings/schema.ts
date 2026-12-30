@@ -655,6 +655,7 @@ export const ErrorCode = z.enum([
   "file_type_not_read",
   "already_added",
   "held_back",
+  "clock_off",
 ]);
 export const CommandError = z.strictObject({ code: ErrorCode, message: z.string() });
 

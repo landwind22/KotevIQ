@@ -24,7 +24,7 @@ it.
 | [ADR-0011](ADR-0011-model-and-data-licences.md) | Record each model's and dataset's licence before it ships | accepted | lead, not reviewed |
 | [ADR-0012](ADR-0012-standards-baseline-november-2026.md) | Measure the repository against the standards current in November 2026 | accepted; extended for December 2026 by ADR-0055 | lead, not reviewed |
 | [ADR-0013](ADR-0013-key-hierarchy-and-key-delivery.md) | Use one content key per tender and epoch, deliver it in signed grants, and remove a PC in the event stream | accepted | lead, not reviewed |
-| [ADR-0014](ADR-0014-hosted-work-pack-api.md) | Authenticate the hosted Work Pack API with device signatures, and store ciphertext only | accepted; extended by ADR-0046 | lead, not reviewed |
+| [ADR-0014](ADR-0014-hosted-work-pack-api.md) | Authenticate the hosted Work Pack API with device signatures, and store ciphertext only | accepted; extended by ADR-0046 and ADR-0098 | lead, not reviewed |
 | [ADR-0015](ADR-0015-enrol-a-pc-by-fingerprint.md) | Pin the Authority's key on each PC by a code two people compare | accepted | delegated |
 | [ADR-0016](ADR-0016-distribute-the-device-directory-through-the-work-pack.md) | Send the signed device directory through the Work Pack, one immutable object per serial | accepted; amended by ADR-0046 | delegated |
 | [ADR-0017](ADR-0017-accept-slsa-build-level-1-for-the-pilot.md) | Accept SLSA Build Level 1 for the pilot, and keep release signatures off the public log | accepted; public-log restriction superseded by ADR-0058 | delegated |
@@ -108,6 +108,7 @@ it.
 | [ADR-0095](ADR-0095-a-short-code-chooses-which-passages-a-search-by-meaning-compares.md) | A one-bit code chooses the 500 passages whose whole vectors a search by meaning compares | accepted | AI agent; owner review pending |
 | [ADR-0096](ADR-0096-an-event-of-a-newer-version-asks-for-an-update-and-raises-no-alarm.md) | An event that a newer version of the app wrote asks for an update, and N-17 stays for what is wrong | accepted | AI agent; owner review pending |
 | [ADR-0097](ADR-0097-each-key-holder-chooses-the-folders-of-past-bids-where-they-work.md) | Each key holder chooses the folders of past bids where they work | accepted | AI agent; owner review pending |
+| [ADR-0098](ADR-0098-the-hosted-work-pack-names-a-wrong-clock-and-no-pc-corrects-it-by-itself.md) | The hosted Work Pack names a wrong clock, and no PC corrects it by itself | accepted | AI agent; owner review pending |
 
 ## Write a new record
 

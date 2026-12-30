@@ -55,6 +55,7 @@ use kotev_sectionalizer::{
 };
 use kotev_store::{InAppAlert, NewChunk, SourceFile, Store, SuccessLogEntry, TenderOutcome};
 use kotev_sync::hosted::HostedTransport;
+use kotev_sync::hosted::client::CLOCK_OFF;
 use kotev_sync::round::{EPOCH_CONTESTED, UNREACHABLE_AFTER_MS};
 use kotev_sync::{FolderTransport, OrgDirectory, PullReport, PushReport, Recovered, WorkPackSync};
 use kotev_worker_client::{WorkerClient, WorkerCommand};
@@ -373,10 +374,10 @@ impl SyncReport {
     /// N-17: something synced was refused for good or by the tender rules, a removed PC is
     /// still writing, the fold reports something new (a fork, a contested statement, a change
     /// of sequencer, a cut or an invalid order), a Work Pack's pull failed, or the Work Pack has
-    /// been out of reach for more than an hour.
+    /// been out of reach for more than an hour. A round that was refused for this PC's clock is N-19.
     pub fn raises_n_17(&self) -> bool {
-        self.unreachable_for_over_an_hour
-            || !self.failed.is_empty()
+        (self.unreachable_for_over_an_hour && !self.was_refused_for_the_clock())
+            || self.failed.values().any(|error| *error != AppError::Port(CLOCK_OFF))
             || !self.refused_for_good().is_empty()
             || self
                 .pull_reports()
@@ -393,10 +394,14 @@ impl SyncReport {
         self.pulled.values().chain(self.earlier_pulls.iter().map(|(_, report)| report))
     }
 
-    /// N-19: this PC's clock looks wrong against the PCs that wrote in the last day. It never
-    /// blocks a write.
+    /// N-19: this PC's clock looks wrong against the PCs that wrote in the last day, or the hosted Work Pack refused
+    /// this PC for it. It never blocks a write.
     pub fn raises_n_19(&self) -> bool {
-        self.clock_offset_ms.is_some_and(kotev_app::clock_looks_wrong)
+        self.clock_offset_ms.is_some_and(kotev_app::clock_looks_wrong) || self.was_refused_for_the_clock()
+    }
+
+    fn was_refused_for_the_clock(&self) -> bool {
+        self.pushed.stopped == Some(CLOCK_OFF) || self.failed.values().any(|error| *error == AppError::Port(CLOCK_OFF))
     }
 }
 
@@ -809,6 +814,7 @@ impl App {
         } else {
             discover(&self.place.dir()).into_iter().filter(|id| !remembered.contains(id)).collect()
         };
+        let mut has_read_one = false;
         let mut without_a_tender = self.lock_without_a_tender()?;
         let pinned = self.org.pinned().ok();
         if without_a_tender.pinned != pinned {
@@ -825,6 +831,7 @@ impl App {
             }
             let read_everything = match self.take_in(workpack_id) {
                 Ok(pulled) => {
+                    has_read_one = true;
                     let read = !pulled.waiting.iter().any(|(_, error)| error.kind == PortErrorKind::Unavailable);
                     report.pulled.insert(workpack_id, pulled);
                     read
@@ -849,6 +856,7 @@ impl App {
             }
         }
         drop(without_a_tender);
+        let was_refused_everywhere = !has_read_one && !report.failed.is_empty();
         self.move_tenders_to_the_kit(&report.pulled)?;
         let held: Vec<WorkpackId> = self.lock_local()?.workpacks.iter().copied().collect();
         report.clock_offset_ms = self.service.clock_offset(&held, self.device_id())?;
@@ -871,7 +879,7 @@ impl App {
         }
         report.earlier_pulls = std::mem::take(&mut *self.lock_earlier_pulls()?);
         let mut local = self.lock_local()?;
-        if report.offline || report.pushed.stopped.is_some() {
+        if report.offline || report.pushed.stopped.is_some() || was_refused_everywhere {
             let since = local.last_synced_at.unwrap_or(now);
             report.unreachable_for_over_an_hour = now.get().saturating_sub(since.get()) > UNREACHABLE_AFTER_MS;
         } else {

@@ -118,5 +118,9 @@
   {
     "code": "held_back",
     "message": "This file is held back until a person on this PC allows it."
+  },
+  {
+    "code": "clock_off",
+    "message": "The clock of this PC and the clock of the Work Pack server are too far apart."
   }
 ]

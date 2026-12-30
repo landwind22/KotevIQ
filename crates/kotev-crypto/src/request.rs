@@ -14,6 +14,10 @@ use crate::framing::Framed;
 /// The purpose tag of a request signature. A request signature never verifies as anything else.
 pub const REQUEST_TAG: &str = "kotev-api-v1";
 
+/// The `WWW-Authenticate` challenge of a `401` for a signing time too far from the server's clock. Any other `401`
+/// carries the scheme alone.
+pub const CLOCK_SKEW_CHALLENGE: &str = r#"KotevSignature error="clock_skew""#;
+
 /// The message a device signs for one API request.
 ///
 /// It is a [`Framed`] message under [`REQUEST_TAG`] with five fields, each the UTF-8 text

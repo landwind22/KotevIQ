@@ -346,6 +346,44 @@ describe("App shell", () => {
     expect(screen.queryByText(/^Synced:/)).toBeNull();
   });
 
+  it("n_19_a_pc_that_the_hosted_place_refuses_for_its_clock_is_told_to_set_it_right", async () => {
+    const user = userEvent.setup();
+    const world = sampleWorld();
+    world.sync.last_pass = {
+      at: Date.parse("2027-02-26T08:54:00Z"),
+      n_17: false,
+      n_19: true,
+      succession_unchecked: 0,
+      failure: { code: "clock_off", message: "" },
+      n_17_objects: [],
+      from_a_newer_app: 0,
+    };
+    Object.assign(world.alertsDelivery.sync_integrity, {
+      n_17: false,
+      n_19: true,
+      clock_offset_minutes: null,
+      last_pass_failure: "clock_off",
+    });
+    const { missingKeys } = await renderApp({ world, path: at("alerts") });
+    const alert = await screen.findByRole("alert", { name: "Sync and clock warnings" });
+    expect(alert.textContent).toMatch(/^The place where Work Packs are kept refuses this PC, .* 5 minutes apart\./);
+    expect(alert.textContent).not.toMatch(/clock_off|10 minutes/);
+    expect(await screen.findByText(/^More than 5 minutes from the clock of the Work Pack server/)).toBeTruthy();
+    expect(screen.queryByText("Everything passed its checks")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Sync Work Pack" }));
+    expect(await screen.findByText(/^The sync did not finish\. Set the clock of this PC right/)).toBeTruthy();
+    expect(missingKeys).toEqual([]);
+    await expectNoAxeViolations();
+  });
+
+  it("n_17_a_sync_that_did_not_finish_is_not_shown_as_one_that_passed_its_checks", async () => {
+    const world = sampleWorld();
+    Object.assign(world.alertsDelivery.sync_integrity, { n_17: false, last_pass_failure: "not_found" });
+    await renderApp({ world, path: at("alerts") });
+    expect(await screen.findByText("It did not finish (not_found)")).toBeTruthy();
+    expect(screen.queryByText("Everything passed its checks")).toBeNull();
+  });
+
   it("refuses a re-pin when the directory file is missing", async () => {
     const user = userEvent.setup();
     await renderApp({ path: at("desk") });

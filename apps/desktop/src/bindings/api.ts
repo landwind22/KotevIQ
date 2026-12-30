@@ -497,6 +497,9 @@ export class CoreRefusal extends Error {
 /** The app has locked, and the lock screen takes over, or the disk refused what the core wanted to write. */
 export const isDenied = (error: unknown) => error instanceof CoreRefusal && error.code === "denied";
 
+/** The hosted Work Pack refuses this PC, because the two clocks are too far apart (ADR-0098). */
+export const isClockOff = (error: unknown) => error instanceof CoreRefusal && error.code === "clock_off";
+
 async function call<S extends z.ZodType>(
   transport: Transport,
   schema: S,

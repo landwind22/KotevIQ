@@ -236,6 +236,22 @@ async fn a_timestamp_more_than_five_minutes_from_the_server_clock_is_refused() {
     }
 }
 
+/// The answer says that the clock is the reason, also to a device that nobody listed, so it tells nobody who is listed.
+#[tokio::test]
+async fn adr_0098_a_refusal_for_the_clock_says_so_and_does_not_tell_which_device_is_listed() {
+    let org = org();
+    let path = index_path(team_workpack());
+    let late = NOW - MAX_CLOCK_SKEW_MS - 1;
+    let mut nobody = signed(&org.hse_lead, Method::GET, &path, Vec::new(), late);
+    nobody.headers_mut().insert(DEVICE_HEADER, id::<DeviceId>(4_242).to_string().parse().unwrap());
+    for request in [signed(&org.hse_lead, Method::GET, &path, Vec::new(), late), nobody] {
+        let response = org.send(request).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.headers()[header::WWW_AUTHENTICATE], r#"KotevSignature error="clock_skew""#);
+        assert_eq!(bytes(response).await, br#"{"error":"clock_skew"}"#);
+    }
+}
+
 #[tokio::test]
 async fn a_replayed_request_with_an_altered_body_is_refused() {
     let org = org();

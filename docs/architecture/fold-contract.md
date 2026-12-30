@@ -172,7 +172,8 @@ backup or a modified client; the shell asks the device's owner before anyone act
   Authority device's lies outside minus one day to plus 10 minutes. An event written after the
   last time before its arrival that this PC took another PC's event counts as on time; one
   written before counts by how much earlier (ADR-0042). For an even count of devices the median
-  is the middle value nearer zero, and zero when the two lie on either side of it (ADR-0048).
+  is the middle value nearer zero, and zero when the two lie on either side of it (ADR-0048). It also
+  raises N-19 when the hosted Work Pack refuses it for its clock, five minutes either way (ADR-0098).
 - A team PC that synced before the loss proposes the take-over from its own clock: `keep` is the
   lost PC's last event written before the time the person gives for the loss that this PC first
   held before it, and the PCs to remove are the lost PC and every PC but the successor's that this

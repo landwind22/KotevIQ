@@ -18,13 +18,14 @@ use kotev_app::ports::{Digest as _, ObjectName, Transport};
 use kotev_crypto::directory::MAX_DIRECTORY_BYTES;
 use kotev_crypto::envelope::MAX_ENVELOPE_BYTES;
 use kotev_crypto::grant::MAX_GRANT_BYTES;
-use kotev_crypto::request::request_message;
+use kotev_crypto::request::{CLOCK_SKEW_CHALLENGE, request_message};
 use kotev_crypto::{DeviceIdentity, DevicePublic, Sha256Digest, Signature};
 use kotev_domain::ids::{DeviceId, WorkpackId};
 use kotev_domain::time::UtcMillis;
 use kotev_sync::hosted::HostedTransport;
 use kotev_sync::hosted::client::{
-    BAD_BASE_URL, BAD_INDEX, NOT_AUTHORISED, NOT_ON_SERVER, REFUSED, SERVER_CONFLICT, SERVER_UNAVAILABLE, TOO_LARGE,
+    BAD_BASE_URL, BAD_INDEX, CLOCK_OFF, NOT_AUTHORISED, NOT_ON_SERVER, REFUSED, SERVER_CONFLICT, SERVER_UNAVAILABLE,
+    TOO_LARGE,
 };
 use kotev_testkit::fakes::ManualClock;
 use kotev_testkit::fixtures::{event, id, ts, version, workpack};
@@ -314,6 +315,11 @@ fn status_codes_map_to_the_refusals_the_contract_names() {
         server.reply_always(status, Vec::new(), Vec::new());
         assert_eq!(client.put(workpack(50), &name, b"x"), Err(expected), "{status}");
     }
+    let challenge = |text: &str| vec![("WWW-Authenticate", text.to_owned())];
+    server.reply_always(401, challenge(CLOCK_SKEW_CHALLENGE), Vec::new());
+    assert_eq!(client.put(workpack(50), &name, b"x"), Err(CLOCK_OFF));
+    server.reply_always(401, challenge("KotevSignature"), Vec::new());
+    assert_eq!(client.put(workpack(50), &name, b"x"), Err(NOT_AUTHORISED), "another reason, or an older server");
     server.reply_always(404, Vec::new(), Vec::new());
     assert_eq!(client.get(workpack(50), &name), Err(NOT_ON_SERVER));
     server.reply_always(200, Vec::new(), b"{\"items\":[{\"name\":7}],\"next\":null}".to_vec());

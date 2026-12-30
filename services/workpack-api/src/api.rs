@@ -25,7 +25,7 @@ use http_body_util::BodyExt as _;
 use http_body_util::channel::Channel;
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::grant::GrantMeta;
-use kotev_crypto::request::request_message_for;
+use kotev_crypto::request::{CLOCK_SKEW_CHALLENGE, request_message_for};
 use kotev_crypto::{digest, directory, envelope, grant, names, object};
 use kotev_domain::ids::{DeviceId, EventId, WorkpackId};
 use kotev_domain::tender::Sha256Hex;
@@ -271,11 +271,14 @@ impl App {
     /// before anything about membership is revealed.
     fn authenticate(&self, registry: &Registry, parts: &Parts) -> Result<Caller, ApiError> {
         let claim = auth::claim(&parts.headers).ok_or_else(|| self.refused("missing or malformed credentials"))?;
-        let device = *registry.device(claim.device_id).ok_or_else(|| self.refused("unknown device"))?;
         let now = self.now();
+        // Before the device is looked up, so that this answer, which has a text of its own, tells nobody which device is
+        // listed.
         if now.abs_diff(claim.timestamp) > MAX_CLOCK_SKEW_MS {
-            return Err(self.refused("timestamp outside the allowed skew"));
+            let _ = self.refused("timestamp outside the allowed skew");
+            return Err(ApiError::ClockSkew);
         }
+        let device = *registry.device(claim.device_id).ok_or_else(|| self.refused("unknown device"))?;
         let path = parts.uri.path_and_query().map_or("", |path| path.as_str());
         let signed_at = i64::try_from(claim.timestamp)
             .ok()
@@ -451,6 +454,7 @@ pub fn router(app: App) -> Router {
 enum ApiError {
     BadRequest,
     Unauthenticated,
+    ClockSkew,
     Forbidden,
     NotFound,
     MethodNotAllowed,
@@ -470,6 +474,7 @@ impl IntoResponse for ApiError {
         let (status, code) = match self {
             Self::BadRequest => (StatusCode::BAD_REQUEST, "bad_request"),
             Self::Unauthenticated => (StatusCode::UNAUTHORIZED, "unauthenticated"),
+            Self::ClockSkew => (StatusCode::UNAUTHORIZED, "clock_skew"),
             Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
             Self::NotFound => (StatusCode::NOT_FOUND, "not_found"),
             Self::MethodNotAllowed => (StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed"),
@@ -489,6 +494,9 @@ impl IntoResponse for ApiError {
         match self {
             Self::Unauthenticated => {
                 headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("KotevSignature"));
+            }
+            Self::ClockSkew => {
+                headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static(CLOCK_SKEW_CHALLENGE));
             }
             Self::RateLimited | Self::Busy => {
                 headers.insert(header::RETRY_AFTER, HeaderValue::from_static("1"));

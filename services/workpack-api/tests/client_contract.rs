@@ -10,13 +10,18 @@ use std::time::Duration;
 use common::{Device, NOW, Org, team_workpack};
 use kotev_app::ports::{ObjectName, Transport};
 use kotev_domain::time::UtcMillis;
-use kotev_sync::hosted::client::{HostedTransport, NOT_AUTHORISED, NOT_ON_SERVER, REFUSED, SERVER_CONFLICT};
+use kotev_sync::hosted::client::{CLOCK_OFF, HostedTransport, NOT_AUTHORISED, NOT_ON_SERVER, REFUSED, SERVER_CONFLICT};
 use kotev_testkit::fakes::ManualClock;
 
 use kotev_workpack_api::MemoryStore;
+use kotev_workpack_api::auth::MAX_CLOCK_SKEW_MS;
 
 fn client(base_url: &str, device: &Device) -> HostedTransport {
-    let clock = Arc::new(ManualClock::at(UtcMillis::new(i64::try_from(NOW).unwrap()).unwrap()));
+    client_at(NOW, base_url, device)
+}
+
+fn client_at(now: u64, base_url: &str, device: &Device) -> HostedTransport {
+    let clock = Arc::new(ManualClock::at(UtcMillis::new(i64::try_from(now).unwrap()).unwrap()));
     HostedTransport::new(base_url, device.identity.clone(), clock, Duration::from_secs(10)).unwrap()
 }
 
@@ -68,6 +73,14 @@ async fn fr_103_the_desktop_clients_hosted_transport_speaks_this_servers_contrac
         let outsider = client(&base_url, &org.outsider);
         assert_eq!(outsider.list(wp), Err(NOT_AUTHORISED));
         assert_eq!(outsider.get(wp, &event_name), Err(NOT_AUTHORISED));
+
+        for off in [NOW - MAX_CLOCK_SKEW_MS - 1, NOW + MAX_CLOCK_SKEW_MS + 1] {
+            let with_a_wrong_clock = client_at(off, &base_url, &org.hse_lead);
+            assert_eq!(with_a_wrong_clock.list(wp), Err(CLOCK_OFF));
+            assert_eq!(with_a_wrong_clock.get(wp, &event_name), Err(CLOCK_OFF));
+            assert_eq!(with_a_wrong_clock.put(wp, &event_name, &sealed), Err(CLOCK_OFF));
+            assert_eq!(with_a_wrong_clock.set_aside(wp, &event_name, &sealed), Err(CLOCK_OFF));
+        }
     })
     .await
     .unwrap();

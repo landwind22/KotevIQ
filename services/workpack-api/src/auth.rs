@@ -10,7 +10,8 @@
 //! - `X-Kotev-Signature`: standard padded base64 of the 64-byte Ed25519 signature over
 //!   `kotev_crypto::request::request_message`, the one implementation the client signs with.
 //!
-//! The server refuses a timestamp more than [`MAX_CLOCK_SKEW_MS`] from its own clock. An
+//! The server refuses a timestamp more than [`MAX_CLOCK_SKEW_MS`] from its own clock, and says so in the challenge of
+//! that `401`: the clock of the PC is for its user to set right (ADR-0098). An
 //! exact replay inside that window is accepted, which is harmless because every request is
 //! idempotent: objects are immutable and deletion is final.
 

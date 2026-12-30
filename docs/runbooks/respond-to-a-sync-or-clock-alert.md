@@ -89,3 +89,9 @@ clock whenever the times the app shows for colleagues' work look hours late.
 3. Sync again. The alert clears when the next events arrive with times that agree.
 
 The alert never blocks a write.
+
+With the hosted Work Pack, a PC also raises N-19 when the server refuses it for its clock: the two clocks are more than five
+minutes apart. That PC gets no change of the others and sends none until its clock is right, and its changes wait meanwhile
+([ADR-0098](../adr/ADR-0098-the-hosted-work-pack-names-a-wrong-clock-and-no-pc-corrects-it-by-itself.md)). If this PC's clock
+is right, the clock of the server is wrong: tell the person who
+[runs the service](operate-the-hosted-work-pack.md#if-something-goes-wrong).

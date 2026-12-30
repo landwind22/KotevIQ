@@ -51,6 +51,7 @@ const OUTCOME_LOOK: Record<AlertsDelivery["deliveries"][number]["outcome"], Chip
 function ClockDriftLabel({ si, lng }: { si: AlertsDelivery["sync_integrity"]; lng: Language }) {
   const { t } = useTranslation();
   const offset = si.clock_offset_minutes;
+  if (si.last_pass_failure === "clock_off") return t("alerts.integrityClockRefused");
   if (si.n_19) {
     if (offset === null) return t("alerts.integrityClockSkewUnknown");
     const signed = `${offset >= 0 ? "+" : ""}${formatCount(offset, lng)}`;
@@ -63,6 +64,7 @@ function ClockDriftLabel({ si, lng }: { si: AlertsDelivery["sync_integrity"]; ln
 
 const LAST_SYNC_LOOK = {
   leftOut: { icon: AlertIcon, tile: "border-2 border-nogo bg-nogo-wash", text: "text-nogo" },
+  unfinished: { icon: AlertIcon, tile: "border-2 border-mid bg-mid-wash", text: "text-mid" },
   newerApp: { icon: AlertIcon, tile: "border-2 border-mid bg-mid-wash", text: "text-mid" },
   ok: { icon: GoIcon, tile: "border-rule bg-paper", text: "text-go" },
 };
@@ -70,17 +72,21 @@ const LAST_SYNC_LOOK = {
 function LastSyncTile({ si, lng }: { si: AlertsDelivery["sync_integrity"]; lng: Language }) {
   const { t } = useTranslation();
   const newer = si.from_a_newer_app;
-  const { icon: Icon, tile, text } = LAST_SYNC_LOOK[si.n_17 ? "leftOut" : newer > 0 ? "newerApp" : "ok"];
+  const failure = si.last_pass_failure;
+  const found = si.n_17 ? "leftOut" : failure !== null ? "unfinished" : newer > 0 ? "newerApp" : "ok";
+  const { icon: Icon, tile, text } = LAST_SYNC_LOOK[found];
   const leftOut =
     si.n_17_objects.length > 0
       ? t("alerts.integrityN17Named", { objects: si.n_17_objects.join(", ") })
-      : t("alerts.integrityN17Warn", { code: si.last_pass_failure ?? t("alerts.contestedFallback") });
+      : t("alerts.integrityN17Warn", { code: failure ?? t("alerts.contestedFallback") });
   return (
     <div className={`flex flex-col gap-1 border p-3 text-sm ${tile}`}>
       <dt className="font-medium text-ink-2 text-xs">{t("alerts.integrityN17")}</dt>
       <dd className={`flex items-center gap-1.5 font-semibold ${text}`}>
         <Icon />
-        {si.n_17 ? leftOut : newer === 0 && t("alerts.integrityN17Ok")}
+        {found === "leftOut" && leftOut}
+        {found === "unfinished" && t("alerts.integrityUnfinished", { code: failure })}
+        {found === "ok" && t("alerts.integrityN17Ok")}
         {newer > 0 && ` ${t("alerts.integrityNewerApp", { n: formatCount(newer, lng) })}`}
       </dd>
     </div>

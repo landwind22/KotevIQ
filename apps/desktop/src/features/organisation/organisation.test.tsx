@@ -102,6 +102,20 @@ describe("the organisation", () => {
     await waitFor(() => expect(history.location.pathname).toBe(`/tenders/${ids.tender}/desk`));
   });
 
+  it("n_19_a_tender_that_was_not_joined_for_the_clock_of_this_pc_names_the_clock", async () => {
+    const user = userEvent.setup();
+    await renderApp({
+      path: ORG,
+      around: (transport) => async (command, args) => {
+        if (command === "join_workpack") throw { code: "clock_off", message: "" };
+        return transport(command, args);
+      },
+    });
+    await user.type(await screen.findByLabelText("Tender ID"), ids.tender);
+    await user.click(screen.getByRole("button", { name: "Join this tender" }));
+    expect(await screen.findByText(/^The tender was not joined, because the clock of this PC/)).toBeTruthy();
+  });
+
   it("says so, with the whole ID to copy by hand, when the clipboard refuses", async () => {
     const user = userEvent.setup();
     vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new DOMException("no", "NotAllowedError"));

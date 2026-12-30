@@ -5,6 +5,7 @@ use kotev_app::ports::{PortError, PortErrorKind};
 use kotev_app::{AppError, NOT_SYNCED_BEFORE_THE_LOSS};
 use kotev_crypto::enrolment::NOT_ENROLLED;
 use kotev_domain::DomainError;
+use kotev_sync::hosted::client::CLOCK_OFF;
 use kotev_sync::round;
 use serde::Serialize;
 
@@ -70,6 +71,8 @@ pub enum ErrorCode {
     AlreadyAdded,
     /// The file has a privacy flag that nobody on this PC allowed yet (ADR-0092).
     HeldBack,
+    /// The hosted Work Pack refuses this PC, because the two clocks are too far apart (ADR-0098).
+    ClockOff,
 }
 
 /// A failed command, as the interface receives it.
@@ -128,12 +131,13 @@ impl CommandError {
             ErrorCode::FileTypeNotRead => "KotevIQ cannot read this type of file on this PC.",
             ErrorCode::AlreadyAdded => "This file was already added to the tender.",
             ErrorCode::HeldBack => "This file is held back until a person on this PC allows it.",
+            ErrorCode::ClockOff => "The clock of this PC and the clock of the Work Pack server are too far apart.",
         };
         Self { code, message }
     }
 }
 
-const REFUSALS: [(PortError, ErrorCode); 9] = [
+const REFUSALS: [(PortError, ErrorCode); 10] = [
     (NOT_ENROLLED, ErrorCode::NotEnrolled),
     (crate::app::NOT_LISTED, ErrorCode::NotListed),
     (NOT_SYNCED_BEFORE_THE_LOSS, ErrorCode::NotSyncedBeforeTheLoss),
@@ -143,6 +147,7 @@ const REFUSALS: [(PortError, ErrorCode); 9] = [
     (round::RECOVERY_PULL_FAILED, ErrorCode::RecoveryPullFailed),
     (kotev_worker_client::PASSWORD_PROTECTED, ErrorCode::FileNotOpened),
     (kotev_worker_client::UNSUPPORTED_FORMAT, ErrorCode::FileTypeNotRead),
+    (CLOCK_OFF, ErrorCode::ClockOff),
 ];
 
 impl From<PortError> for CommandError {

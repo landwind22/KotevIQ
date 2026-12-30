@@ -39,7 +39,7 @@ fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../src/bindings/fixtures").join(format!("{name}.json"))
 }
 
-const ERROR_CODES: [ErrorCode; 30] = [
+const ERROR_CODES: [ErrorCode; 31] = [
     ErrorCode::NotEnrolled,
     ErrorCode::NotAllowed,
     ErrorCode::NotFound,
@@ -70,6 +70,7 @@ const ERROR_CODES: [ErrorCode; 30] = [
     ErrorCode::FileTypeNotRead,
     ErrorCode::AlreadyAdded,
     ErrorCode::HeldBack,
+    ErrorCode::ClockOff,
 ];
 
 fn pretty(view: &impl Serialize) -> String {

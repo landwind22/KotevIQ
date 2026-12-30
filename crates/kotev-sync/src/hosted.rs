@@ -16,7 +16,8 @@
 //! | the index | `/v1/workpacks/{workpack_id}/index`, then `?after={cursor}` while `next` is not null |
 //!
 //! `PUT` answers 201 when stored, 200 when the same bytes were already there, 409 when other
-//! bytes are, 413 when too large, 400 when malformed and 401 or 403 when not authorised. `GET`
+//! bytes are, 413 when too large, 400 when malformed and 401 or 403 when not authorised. A 401 whose
+//! challenge is `kotev_crypto::request::CLOCK_SKEW_CHALLENGE` is about the clock of this PC alone. `GET`
 //! answers 200 with the bytes, or 404. `DELETE` answers 204 whether or not the grant was still
 //! there, and 403 for a grant that this device may not take out: a device may take out its own, and the
 //! Authority's device also that of the recovery kit and that of a device the Work Pack does not list.
@@ -45,10 +46,11 @@ pub mod client {
     use kotev_app::ports::{
         Clock, Digest as _, ObjectKind, ObjectName, PortError, PortErrorKind, PortResult, Transport,
     };
-    use kotev_crypto::request::request_message_for;
+    use kotev_crypto::request::{CLOCK_SKEW_CHALLENGE, request_message_for};
     use kotev_crypto::{DeviceIdentity, Sha256Digest};
     use kotev_domain::ids::WorkpackId;
     use reqwest::blocking::{Client, Response};
+    use reqwest::header::WWW_AUTHENTICATE;
     use reqwest::redirect::Policy;
     use reqwest::{Method, StatusCode, Url};
     use serde::Deserialize;
@@ -82,6 +84,10 @@ pub mod client {
     pub const REFUSED: PortError = PortError::new(PortErrorKind::Invalid, "work pack server refused the request");
     /// The server does not accept this device's signature (401 or 403).
     pub const NOT_AUTHORISED: PortError = PortError::new(PortErrorKind::Denied, "work pack server refused this device");
+    /// The signing time is too far from the server's clock (401 with its own challenge). Nothing else is known to be
+    /// wrong with this device.
+    pub const CLOCK_OFF: PortError =
+        PortError::new(PortErrorKind::Denied, "this pc's clock is too far from the work pack server's");
     /// The server holds nothing under this name (404).
     pub const NOT_ON_SERVER: PortError = PortError::new(PortErrorKind::NotFound, "object not on the work pack server");
     /// The index is not the JSON the contract describes, or it never ends.
@@ -196,7 +202,7 @@ pub mod client {
         fn get_bounded(&self, url: Url, limit: usize) -> PortResult<Vec<u8>> {
             let response = self.send(Method::GET, url, &[])?;
             if response.status() != StatusCode::OK {
-                return Err(status_error(response.status()));
+                return Err(refusal(&response));
             }
             let limit_u64 = u64::try_from(limit).unwrap_or(u64::MAX);
             if response.content_length().is_some_and(|length| length > limit_u64) {
@@ -213,7 +219,7 @@ pub mod client {
             let response = self.send(Method::PUT, self.object_url(workpack_id, name)?, bytes)?;
             match response.status() {
                 StatusCode::CREATED | StatusCode::OK => Ok(()),
-                status => Err(status_error(status)),
+                _ => Err(refusal(&response)),
             }
         }
 
@@ -246,10 +252,8 @@ pub mod client {
         fn set_aside(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()> {
             let mut url = self.object_url(workpack_id, name)?;
             url.query_pairs_mut().append_pair("seen", Sha256Digest.sha256(seen).as_str());
-            match self.send(Method::DELETE, url, &[])?.status() {
-                StatusCode::NO_CONTENT => Ok(()),
-                status => Err(status_error(status)),
-            }
+            let response = self.send(Method::DELETE, url, &[])?;
+            if response.status() == StatusCode::NO_CONTENT { Ok(()) } else { Err(refusal(&response)) }
         }
 
         /// The server keeps no copy of what it sets aside.
@@ -258,8 +262,11 @@ pub mod client {
         }
     }
 
-    fn status_error(status: StatusCode) -> PortError {
-        match status {
+    fn refusal(response: &Response) -> PortError {
+        let is_challenged_with =
+            |challenge: &str| response.headers().get(WWW_AUTHENTICATE).is_some_and(|value| value == challenge);
+        match response.status() {
+            StatusCode::UNAUTHORIZED if is_challenged_with(CLOCK_SKEW_CHALLENGE) => CLOCK_OFF,
             StatusCode::CONFLICT => SERVER_CONFLICT,
             StatusCode::PAYLOAD_TOO_LARGE => TOO_LARGE,
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => NOT_AUTHORISED,

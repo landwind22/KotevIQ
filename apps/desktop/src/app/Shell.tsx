@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-router";
 import { type FormEvent, type ReactNode, Suspense, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ContractError, CoreRefusal, isDenied } from "../bindings/api";
+import { ContractError, CoreRefusal, isClockOff, isDenied } from "../bindings/api";
 import type { PersonaId, ScenarioId } from "../bindings/sample-scenarios";
 import { CodeSymbols, type TenderId } from "../bindings/schema";
 import { ScreenLoading, useArrival } from "../shared/arrival";
@@ -42,8 +42,9 @@ function SyncIndicator() {
     mutationFn: () => api.syncWorkpack(),
     onSuccess: async (result) => {
       // The upload of this PC, or the changes of one tender, can stop although the place can be reached.
-      const isCutShort = !result.offline && Boolean(result.sync.last_pass?.failure);
-      setSyncError(isCutShort ? t("header.syncFailed") : null);
+      const failure = result.sync.last_pass?.failure;
+      const isCutShort = !result.offline && Boolean(failure);
+      setSyncError(isCutShort ? t(failure?.code === "clock_off" ? "header.syncClockOff" : "header.syncFailed") : null);
       await showReply(queryClient, ["sync"], result.sync);
       // A pull can change any screen, so every reply but this one is read again.
       void queryClient.invalidateQueries({ predicate: (query) => query.queryKey[0] !== "sync" });
@@ -59,9 +60,9 @@ function SyncIndicator() {
               }),
       );
     },
-    onError: () => {
+    onError: (error) => {
       setSyncNotice(null);
-      setSyncError(t("header.syncFailed"));
+      setSyncError(t(isClockOff(error) ? "header.syncClockOff" : "header.syncFailed"));
     },
   });
   const lng = asLanguage(i18n.language);
@@ -116,7 +117,9 @@ function SyncIntegrityBanner() {
   const pass = data?.last_pass;
   if (!pass) return null;
   const alerts: string[] = [];
-  if (pass.n_19) alerts.push(t("header.syncAlert.n19"));
+  const isRefusedForTheClock = pass.failure?.code === "clock_off";
+  if (isRefusedForTheClock) alerts.push(t("header.syncAlert.clockOff"));
+  else if (pass.n_19) alerts.push(t("header.syncAlert.n19"));
   if (pass.n_17) {
     alerts.push(
       pass.n_17_objects.length > 0
@@ -130,7 +133,7 @@ function SyncIntegrityBanner() {
   if (pass.succession_unchecked > 0) {
     alerts.push(t("header.syncAlert.succession", { n: formatCount(pass.succession_unchecked, lng) }));
   }
-  if (pass.failure !== null) {
+  if (pass.failure !== null && !isRefusedForTheClock) {
     alerts.push(t("header.syncAlert.failure", { code: pass.failure.code }));
   }
   if (alerts.length === 0) return null;

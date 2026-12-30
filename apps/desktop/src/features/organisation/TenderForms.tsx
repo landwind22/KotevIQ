@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { type FormEvent, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { isClockOff } from "../../bindings/api";
 import { TenderId } from "../../bindings/schema";
 import { useApi } from "../../shared/core";
 import { chosenOwners, type OwnerChoices, OwnerFields } from "../../shared/section-owners";
@@ -103,7 +104,7 @@ export function JoinTenderForm({ home }: { home: string }) {
   const join = useMutation({
     mutationFn: (tenderId: TenderId) => api.joinWorkpack({ tenderId }),
     onSuccess: (summary) => openTender(summary.tender_id, home),
-    onError: () => setErrorMsg(t("workpack.joinFailed")),
+    onError: (error) => setErrorMsg(t(isClockOff(error) ? "workpack.joinClockOff" : "workpack.joinFailed")),
   });
   const submit = (event: FormEvent) => {
     event.preventDefault();
