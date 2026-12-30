@@ -1730,6 +1730,7 @@
     "title": "Reference Library",
     "body": "Public standards and laws that a search on this PC shows beside your past bids. The vendor signs each library file. Every PC has its own copy, so install the file on each PC that searches.",
     "none": "No library is installed on this PC.",
+    "unread": "KotevIQ could not read which library is installed on this PC.",
     "version": "Version {{version}} is installed on this PC.",
     "sources": "Sources of the library",
     "anyCountry": "International",

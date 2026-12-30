@@ -385,6 +385,34 @@ fn fr_92_the_end_of_past_work_is_no_last_day() {
     }
 }
 
+/// "Will not expire before May" is a promise until the first day of May, and says nothing about an end.
+#[test]
+fn fr_92_a_validity_that_goes_on_at_least_until_a_day_has_no_end() {
+    let on = |text: &str, day: &str| stated_dates(text, date(day));
+    for (text, until) in [
+        ("ISO 9001 certificate issued on 12 March 2024 and will not expire before January 2027.", "2027-01-01"),
+        ("ISO 9001 certificate issued on 12 March 2024 and will not expire before 1 January 2027.", "2027-01-01"),
+        ("ISO 9001 certificate issued on 12 March 2024, doesn't expire before January 2027.", "2027-01-01"),
+        ("ISO 9001 certificate issued on 12 March 2024, won\u{2019}t expire before 2027.", "2027-01-01"),
+        ("ISO 9001 certificate issued on 12 March 2024, has no expiry before January 2027.", "2027-01-01"),
+        ("ISO 9001 certificate issued on 12 March 2024, no expiry date before January 2027.", "2027-01-01"),
+    ] {
+        let last = on(text, until);
+        assert_eq!((last.holds_until, last.ends.len(), &last.ended), (Some(date(until)), 0, &None), "{text}");
+        assert_eq!(last.current.len(), 1, "it holds on the last day of the promise: {text}");
+        let later = on(text, "2027-01-10");
+        assert_eq!((later.current.len(), later.ended), (0, None), "nobody knows if it ended: {text}");
+    }
+    for text in [
+        "ISO 9001 certificate No. 7, expiry before January 2027.",
+        "ISO 9001 certificate No. 7 expires before January 2027.",
+        "ISO 9001 certificate, plan T, expires before January 2027.",
+    ] {
+        let stated = on(text, "2027-01-10");
+        assert_eq!((stated.holds_until, stated.ends), (None, [date("2026-12-31")].into()), "{text}");
+    }
+}
+
 /// A search shows these days next to the passage, so a day that something was issued or finished is not one of them.
 #[test]
 fn fr_13_the_days_on_which_a_validity_ends_are_told_from_all_other_days() {
@@ -405,7 +433,9 @@ fn fr_13_the_days_on_which_a_validity_ends_are_told_from_all_other_days() {
         ("The tax clearance expires on or prior to March 2028.", vec!["2028-03-31"]),
         ("The tax clearance is valid until May 2028 and will not expire before March 2028.", vec!["2028-05-31"]),
         ("The tax clearance is valid until May 2028 and will not be expiring before March 2028.", vec!["2028-05-31"]),
-        ("The tax clearance was not renewed, expired before March 2026.", vec!["2026-03-01"]),
+        ("The tax clearance was not renewed, expired before March 2026.", vec!["2026-02-28"]),
+        ("The tax clearance expired in March 2026.", vec!["2026-03-01"]),
+        ("The tax clearance doesn't expire before March 2028.", vec![]),
         ("Tax clearance valid until 05/06/2028.", vec![]),
     ] {
         let found: Vec<_> = stated_dates(text, date(TODAY)).ends.into_iter().collect();

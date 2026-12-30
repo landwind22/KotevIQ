@@ -90,6 +90,24 @@ describe("the Reference Library of this PC", () => {
     await expectNoAxeViolations();
   });
 
+  it("fr_94_a_library_that_cannot_be_read_says_so_and_can_be_asked_for_again", async () => {
+    const user = userEvent.setup();
+    let isDown = true;
+    await renderApp({
+      path: ORG,
+      around: (transport) => async (command, args) => {
+        if (command === "installed_library" && isDown) throw { code: "unavailable", message: "" };
+        return transport(command, args);
+      },
+    });
+    const panel = await library(user);
+    expect(await panel.findByText("KotevIQ could not read which library is installed on this PC.")).toBeTruthy();
+    isDown = false;
+    await user.click(panel.getByRole("button", { name: "Try again" }));
+    expect(await panel.findByText("No library is installed on this PC.")).toBeTruthy();
+    expect(panel.getByRole("button", { name: "Choose a library file" })).toBeTruthy();
+  });
+
   it("fr_94_a_refused_library_file_says_why_and_a_closed_dialog_says_nothing", async () => {
     const user = userEvent.setup();
     let answers: (ErrorCode | null)[] = ["invalid", "conflict", "no_vendor_key", "unavailable", null];

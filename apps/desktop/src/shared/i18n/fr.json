@@ -1730,6 +1730,7 @@
     "title": "Bibliothèque de référence",
     "body": "Normes et lois publiques qu’une recherche sur ce PC montre à côté de vos offres passées. L’éditeur signe chaque fichier de bibliothèque. Chaque PC a sa propre copie : installez le fichier sur chaque PC qui sert aux recherches.",
     "none": "Aucune bibliothèque n’est installée sur ce PC.",
+    "unread": "KotevIQ n’a pas pu lire quelle bibliothèque est installée sur ce PC.",
     "version": "La version {{version}} est installée sur ce PC.",
     "sources": "Sources de la bibliothèque",
     "anyCountry": "International",

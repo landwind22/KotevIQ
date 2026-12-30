@@ -204,6 +204,9 @@ fn fr_93_the_layout_check_calls_broken_what_the_drafts_settle_and_lists_the_rest
     let other = team.authority.app().layout_check_view(wp).unwrap();
     assert!(!other.has_every_file);
     assert!(other.rules.iter().any(|rule| rule.quote.contains("Form of Bid Security")), "{other:?}");
+    // A line beside the limit can say what does not count, and this PC does not have that line.
+    let limit = other.rules.iter().find(|rule| rule.quote.contains("The bid shall not exceed 1 pages")).unwrap();
+    assert_eq!((&limit.asks, limit.is_broken), (&LayoutAsk::PageLimit { at_most: None }, false));
 }
 
 /// A tender can come from anybody, and a list of a million rules would stop the window.

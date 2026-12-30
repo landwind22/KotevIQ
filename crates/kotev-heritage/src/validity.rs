@@ -58,6 +58,7 @@ fn expired_certificate(f: &Facts<'_>) -> bool {
     let past_expiry = f.file.expires_on.is_some_and(|expires_on| expires_on < f.today);
     let undated_and_old = f.file.doc_type == DocType::Certificate
         && f.file.expires_on.is_none()
+        && !f.file.still_holds
         && f.policy.freshness_days.is_stale(DatedFact::Certificates, f.file.doc_date, f.today);
     past_expiry || undated_and_old
 }

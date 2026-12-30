@@ -111,6 +111,7 @@ fn file(n: u64, ownership: Ownership, proven: bool) -> SourceFile {
         doc_type: DocType::Other,
         doc_date: Some(date("2026-06-01")),
         expires_on: None,
+        still_holds: false,
         ownership,
         proven,
         privacy: BTreeSet::new(),

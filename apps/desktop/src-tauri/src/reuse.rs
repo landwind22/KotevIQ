@@ -101,6 +101,7 @@ pub(crate) fn judge(passages: &mut Passages, policy: &OrgPolicy, today: PlainDat
                 doc_type: DocType::named_by(&chunk.file_name),
                 doc_date: chunk.doc_date.or(dates.written),
                 expires_on: dates.ends.first().copied(),
+                still_holds: dates.holds_until.is_some_and(|day| day >= today),
                 ownership: passages.whose.of(chunk.file_id),
                 proven: false,
                 privacy: passages.checks.get(&chunk.chunk_rowid).map_or_default(|check| check.warnings.flags.clone()),

@@ -68,6 +68,14 @@ fn fr_13_a_search_says_what_has_run_out_by_the_dates_that_the_passage_states() {
             ("ended.txt", "Fire training record, valid until 31 December 2026."),
             ("current.txt", "Fire training record, valid until 31 December 2027."),
             ("Fire certificate.txt", "Fire training record of the yard."),
+            (
+                "Yard certificate.txt",
+                "Fire training record, issued on 12 March 2024, will not expire before March 2027.",
+            ),
+            (
+                "Gate certificate.txt",
+                "Fire training record, issued on 12 March 2024, will not expire before March 2026.",
+            ),
             ("prices.txt", "Fire training costs USD 400 for each person."),
             ("plan.txt", "Fire training takes place in the yard. The last one was finished on 4 March 2021."),
             ("unreadable.txt", "Fire training record, valid until 05/06/2028."),
@@ -83,6 +91,8 @@ fn fr_13_a_search_says_what_has_run_out_by_the_dates_that_the_passage_states() {
     assert_eq!(told("ended.txt"), (vec!["expired"], Some("2026-12-31".to_owned())));
     assert_eq!(told("current.txt"), (vec![], Some("2027-12-31".to_owned())));
     assert_eq!(told("Fire certificate.txt"), (vec!["old_certificate"], None), "it states no date");
+    assert_eq!(told("Yard certificate.txt"), (vec![], None), "it holds, and nobody knows when it ends");
+    assert_eq!(told("Gate certificate.txt"), (vec!["old_certificate"], None), "what it promised is over");
     assert_eq!(told("prices.txt"), (vec!["old_price"], None));
     assert_eq!(told("plan.txt"), (vec![], None), "a plan does not run out");
     assert_eq!(told("unreadable.txt"), (vec![], None), "nobody knows which month it is");

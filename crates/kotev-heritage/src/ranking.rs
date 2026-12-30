@@ -65,6 +65,8 @@ pub struct SourceFile {
     pub doc_type: DocType,
     pub doc_date: Option<PlainDate>,
     pub expires_on: Option<PlainDate>,
+    /// The text says that its validity goes on at least until today, and not when it ends.
+    pub still_holds: bool,
     pub ownership: Ownership,
     /// Starred into the Proven Set (FR-14).
     pub proven: bool,

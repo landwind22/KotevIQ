@@ -107,8 +107,8 @@ struct Rules<'a> {
 
 impl Rules<'_> {
     /// `replaced` holds the requirements of this document that an addendum changed or took out.
-    fn add(&mut self, text: &str, found_in: &FoundIn, replaced: &Replaced) {
-        for LayoutRule { asks, quote } in layout_rules(text) {
+    fn add(&mut self, found: Vec<LayoutRule>, found_in: &FoundIn, replaced: &Replaced) {
+        for LayoutRule { asks, quote } in found {
             if replaced.hold(&quote) {
                 continue;
             }
@@ -133,6 +133,17 @@ impl Rules<'_> {
             }
         }
     }
+}
+
+/// The rules of a requirement that came without the lines beside it. One of those can say what a page limit leaves out, so
+/// a person reads the limit.
+fn without_limits(mut rules: Vec<LayoutRule>) -> Vec<LayoutRule> {
+    for rule in &mut rules {
+        if let Asks::Pages { at_most } = &mut rule.asks {
+            *at_most = None;
+        }
+    }
+    rules
 }
 
 /// The quotes of one document that count, and those that an addendum replaced or withdrew. The page still has all of them.
@@ -189,13 +200,14 @@ impl App {
             if let Some(pages) = held.get(&document.doc_id) {
                 let replaced = Replaced::of(&state, document.doc_id);
                 for (page, text) in pages {
-                    rules.add(text, &place(*page), &replaced);
+                    rules.add(layout_rules(text), &place(*page), &replaced);
                 }
             } else {
                 // Another PC read this file. Its requirements came with the Work Pack, word for word.
                 let live = state.requirements.values().filter(|r| r.is_live() && r.doc_id == document.doc_id);
                 for requirement in live {
-                    rules.add(requirement.quote.as_str(), &place(requirement.page), &Replaced::default());
+                    let found = without_limits(layout_rules(requirement.quote.as_str()));
+                    rules.add(found, &place(requirement.page), &Replaced::default());
                 }
             }
         }
@@ -214,7 +226,7 @@ impl App {
                 }
                 _ => {
                     let text = self.store.library_text(&source.name)?;
-                    rules.add(&text, &FoundIn::Library { source: source.name }, &Replaced::default());
+                    rules.add(layout_rules(&text), &FoundIn::Library { source: source.name }, &Replaced::default());
                 }
             }
         }

@@ -20,7 +20,7 @@ export function ReferenceLibrary() {
   const api = useApi();
   const queryClient = useQueryClient();
   const queryKey = ["installed-library"];
-  const { data: library } = useQuery({ queryKey, queryFn: () => api.installedLibrary() });
+  const { data: library, isError, refetch } = useQuery({ queryKey, queryFn: () => api.installedLibrary() });
   const install = useMutation({
     mutationFn: () => api.installLibraryFile(),
     onSuccess: (installed) => {
@@ -30,7 +30,16 @@ export function ReferenceLibrary() {
       void queryClient.invalidateQueries({ queryKey: ["heritage-search"] });
     },
   });
-  if (!library) return null;
+  if (!library) {
+    return (
+      isError && (
+        <div className="flex flex-col gap-3">
+          <InlineAlert message={t("library.unread")} />
+          <Button onClick={() => void refetch()}>{t("error.retry")}</Button>
+        </div>
+      )
+    );
+  }
   return (
     <div className="flex flex-col gap-3">
       <p className="max-w-[var(--prose-measure)] text-sm">{t("library.body")}</p>

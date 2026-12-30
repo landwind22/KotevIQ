@@ -512,6 +512,9 @@ pub struct StatedDates {
     /// Each day on which the passage says that a validity ends or ended. For a month or a year alone it is the last day,
     /// because "valid until June 2027" holds all of June.
     pub ends: BTreeSet<PlainDate>,
+    /// The earliest day until which the passage says that a validity goes on at least: "will not expire before 3 May 2028".
+    /// Nobody knows from it when the validity ends.
+    pub holds_until: Option<PlainDate>,
 }
 
 const EXPIRY_WORDS: &[&str] =
@@ -644,13 +647,21 @@ impl Passage<'_, '_> {
     /// belong to the expiry: "not renewed, expired before March 2026" is over.
     fn goes_on_until(&self, at: usize, previous: Option<usize>) -> bool {
         let before = self.words_before(at, previous);
-        let is = |word: Option<&String>, list: &[&str]| word.is_some_and(|word| list.contains(&word.as_str()));
-        let cue = before.iter().position(|word| EXPIRY_WORDS.contains(&word.as_str()));
-        (is(before.first(), &["before"]) || (is(before.first(), &["to"]) && is(before.get(1), &["prior"])))
-            && cue.is_some_and(|cue| {
-                let back = if is(before.get(cue + 1), &["be", "yet", "now"]) { 2 } else { 1 };
-                is(before.get(cue + back), &["not", "never", "cannot"])
-            })
+        let word = |at: usize| before.get(at).map_or("", String::as_str);
+        let Some(cue) = before.iter().position(|word| EXPIRY_WORDS.contains(&word.as_str())) else { return false };
+        let negation = if ["be", "yet", "now"].contains(&word(cue + 1)) { cue + 2 } else { cue + 1 };
+        let is_negated = match word(negation) {
+            "not" | "never" | "cannot" => true,
+            // "doesn't" is three tokens.
+            "t" => ["won", "doesn", "don", "isn", "aren", "can", "wouldn"].contains(&word(negation + 1)),
+            // "No expiry before", and not "Certificate No. 7, expiry before".
+            "no" => self.tokens[..at]
+                .windows(2)
+                .rfind(|pair| lower(&pair[1]) == word(cue))
+                .is_some_and(|pair| ["expiry", "expiration"].contains(&word(cue)) && lower(&pair[0]) == "no"),
+            _ => false,
+        };
+        is_negated && (word(0) == "before" || (word(0) == "to" && word(1) == "prior"))
     }
 
     /// The role of the date that starts at `at`. `previous` is the end of the date before it.
@@ -765,14 +776,19 @@ pub fn stated_dates(text: &str, today: PlainDate) -> StatedDates {
         let is_date = matches!(fact.key, FactKey::Date { .. });
         let end = unreadable_to.unwrap_or(last);
         let role = passage.role(first, previous);
-        let readable = match fact.key {
-            _ if role != Role::Ends || readable.is_none() || passage.has_passed(first, previous) => readable,
-            FactKey::Date { day: Some(_), .. } => readable,
-            FactKey::Date { year, month, .. } => end_of(year, Some(month), passage.is_over_before(first, previous)),
-            _ => year_of(&tokens[first]).and_then(|year| end_of(year, None, passage.is_over_before(first, previous))),
-        };
         let goes_on = passage.goes_on_until(first, previous);
-        if role == Role::Ends && !goes_on {
+        let is_over_before = passage.is_over_before(first, previous);
+        // "Will not expire before May" promises nothing of May, and "expired in May" leaves nothing of it.
+        let is_first_day = goes_on || (!is_over_before && passage.has_passed(first, previous));
+        let readable = match fact.key {
+            _ if role != Role::Ends || readable.is_none() || is_first_day => readable,
+            FactKey::Date { day: Some(_), .. } => readable,
+            FactKey::Date { year, month, .. } => end_of(year, Some(month), is_over_before),
+            _ => year_of(&tokens[first]).and_then(|year| end_of(year, None, is_over_before)),
+        };
+        if role == Role::Ends && goes_on {
+            stated.holds_until = stated.holds_until.into_iter().chain(readable).min();
+        } else if role == Role::Ends {
             stated.ends.extend(readable);
         }
         match (role, readable) {

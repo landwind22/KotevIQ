@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::candidates::{SUBMIT_VERBS, clause_prefix, has_cells, list_marker, strength_of};
+use crate::candidates::{SUBMIT_VERBS, Strength, clause_prefix, has_cells, list_marker, strength_of};
 use crate::text::{canonical, has_any, has_phrase, sentences, words};
 
 /// One format instruction.
@@ -87,11 +87,12 @@ fn asks(sentence: &str) -> Vec<Asks> {
         let text = clause_prefix(sentence).map_or(sentence, |(_, text)| text);
         asks.push(Asks::Pages { at_most: limit_of_the_bid(&words(text)) });
     }
-    let binds = strength_of(&w).is_some();
+    let strength = strength_of(&w);
+    let binds = strength.is_some();
     if names_files(&w, binds) {
         asks.push(Asks::FileName);
     }
-    asks.extend(forms(sentence, &w, binds).into_iter().map(Asks::Form));
+    asks.extend(forms(sentence, &w, strength).into_iter().map(Asks::Form));
     if binds && has_any(&w, ORDERS) && !has_any(&w, &["precedence", "priority"]) {
         asks.push(Asks::Order);
     }
@@ -373,7 +374,7 @@ const DEPENDS: &[&str] = &[
     "amended",
 ];
 
-fn forms(sentence: &str, w: &[String], binds: bool) -> Vec<Option<String>> {
+fn forms(sentence: &str, w: &[String], strength: Option<Strength>) -> Vec<Option<String>> {
     if let Some(line) = required_form(sentence) {
         // "Form of Tender (Schedule A)": the draft has the name, and perhaps not the rest.
         let ends = [line.find(['(', ',', ';', '&']), line.find(" and "), line.find(" / ")];
@@ -385,29 +386,55 @@ fn forms(sentence: &str, w: &[String], binds: bool) -> Vec<Option<String>> {
         let is_one = !others.peek().is_some_and(|next| is_form_number(next)) && !others.any(is_form_word);
         return if is_one || name.is_none() { vec![name] } else { vec![name, None] };
     }
-    if !binds || !(has_any(w, SUBMIT_VERBS) || has_any(w, FORM_VERBS)) || has_any(w, NOT_FOR_THIS_BID) {
+    if strength.is_none() || !(has_any(w, SUBMIT_VERBS) || has_any(w, FORM_VERBS)) {
         return Vec::new();
     }
+    let named = named_forms(sentence);
+    if has_any(w, NOT_FOR_THIS_BID) {
+        // "Submit Form 4, and do not submit Form 5": a person reads which one the bid needs.
+        return if named.len() > 1 && tells_to_hand_in(w) { vec![None] } else { Vec::new() };
+    }
     // In a sentence of capitals nothing shows where the name ends.
-    let is_clear = !has_any(w, DEPENDS) && sentence.contains(char::is_lowercase);
+    let is_clear = strength > Some(Strength::Optional) && !has_any(w, DEPENDS) && sentence.contains(char::is_lowercase);
+    if is_clear || named.is_empty() { named } else { vec![None] }
+}
+
+/// Whether a verb of the sentence stands without a "not": "submit", and not "not submit" or "not be submitted".
+fn tells_to_hand_in(w: &[String]) -> bool {
+    let is_verb = |word: &String| [SUBMIT_VERBS, FORM_VERBS].iter().any(|verbs| verbs.contains(&word.as_str()));
+    let is_negated = |before: &[String]| match before {
+        [.., not, be] if be == "be" => not == "not",
+        [.., not] => not == "not",
+        [] => false,
+    };
+    w.iter().enumerate().any(|(at, word)| is_verb(word) && !is_negated(&w[..at]))
+}
+
+/// The forms that a sentence names, each one once. None stands for those that a person has to read.
+fn named_forms(sentence: &str) -> Vec<Option<String>> {
     let tokens: Vec<&str> = sentence.split(' ').collect();
     let mut found = Vec::new();
     let mut seen = BTreeSet::new();
     for (at, token) in tokens.iter().enumerate() {
-        let form = match token.trim_start_matches(['(', '"', '\u{201C}']) {
-            "Form" | "FORM" => form_name(&tokens[at..]).map(Some),
-            "Forms" | "FORMS" if tokens.get(at + 1).is_some_and(|next| is_form_number(bare(next))) => Some(None),
-            _ => None,
+        let after = &tokens[at + 1..];
+        let is_numbered = after.first().is_some_and(|next| is_form_number(bare(next)));
+        let named = match token.trim_start_matches(['(', '"', '\u{201C}']) {
+            "Form" | "FORM" | "Forms" | "FORMS" if after.first().is_some_and(|next| is_range(next)) => vec![None],
+            // "Form A and B": a person reads which other forms the list names.
+            "Form" | "FORM" if is_numbered && lists_more(after) => vec![form_name(&tokens[at..]), None],
+            "Form" | "FORM" => form_name(&tokens[at..]).map(Some).into_iter().collect(),
+            "Forms" | "FORMS" if is_numbered => vec![None],
+            _ => Vec::new(),
         };
-        if let Some(form) = form
-            && !form.as_deref().is_some_and(|name| AFTER_AWARD.contains(&name.to_lowercase().as_str()))
-        {
-            let form = form.filter(|_| is_clear);
+        for form in named {
+            if form.as_deref().is_some_and(|name| AFTER_AWARD.contains(&name.to_lowercase().as_str())) {
+                continue;
+            }
             if seen.insert(form.as_deref().map(str::to_lowercase)) {
                 if found.len() == MOST_RULES_IN_A_SENTENCE {
                     // A person reads which other forms the sentence names.
                     found.push(None);
-                    break;
+                    return found;
                 }
                 found.push(form);
             }
@@ -416,8 +443,23 @@ fn forms(sentence: &str, w: &[String], binds: bool) -> Vec<Option<String>> {
     found
 }
 
-/// The name on a line such as "Required form: Form of Tender".
+/// Whether more numbers follow the first one of `after`: "A and B", "4, 5".
+fn lists_more(after: &[&str]) -> bool {
+    let joins = |token: &str| matches!(token, "and" | "or" | "&" | "/" | "to" | "plus");
+    let Some((number, rest)) = after.split_first() else { return false };
+    let is_joined = number.ends_with([',', '&', '/']) || rest.first().is_some_and(|next| joins(next));
+    is_joined && rest.iter().find(|token| !joins(token)).is_some_and(|next| is_form_number(bare(next)))
+}
+
+/// "1–5", with the dash of a range.
+fn is_range(token: &str) -> bool {
+    bare(token).split_once(['\u{2013}', '\u{2014}']).is_some_and(|(first, _)| is_form_number(first))
+}
+
+/// The name on a line such as "Required form: Form of Tender" or "9.1 (a) Required form: Form of Tender".
 fn required_form(line: &str) -> Option<&str> {
+    let line = clause_prefix(line).map_or(line, |(_, text)| text);
+    let line = list_marker(line).map_or(line, |(_, text)| text);
     let (label, name) = line.split_once(':')?;
     let name = name.trim().trim_end_matches('.');
     (words(label) == ["required", "form"] && !name.is_empty()).then_some(name)
@@ -472,7 +514,7 @@ fn is_form_number(text: &str) -> bool {
 pub struct DraftWords {
     words: Vec<String>,
     places: HashMap<String, Vec<usize>>,
-    /// The words that begin a longer form number: the "4" of "Form 4.1" and the "A" of "Form A-1".
+    /// The words that begin a longer form number: the "4" of "Form 4.1" or "Form 4/A", and the "A" of "Form A-1".
     go_on: BTreeSet<usize>,
 }
 
@@ -481,7 +523,7 @@ impl DraftWords {
         let (mut words, mut go_on) = (Vec::new(), BTreeSet::new());
         for text in texts {
             for token in text.split_whitespace() {
-                let mut parts = token.split(['-', '.', '\u{2010}', '\u{2011}']).peekable();
+                let mut parts = token.split(['-', '.', '/', '\u{2010}', '\u{2011}']).peekable();
                 while let Some(part) = parts.next() {
                     words.extend(self::words(part));
                     let is_longer = parts.peek().is_some_and(|next| is_form_number(bare(next)));
@@ -678,11 +720,24 @@ mod tests {
             ("Required form: Form 4/A", vec![form("Form 4/A")]),
             ("Required form: Form of Tender (Schedule A), Form 4", vec![form("Form of Tender"), Asks::Form(None)]),
             ("Required form: Form A, Form B if applicable", vec![Asks::Form(None)]),
+            ("9.1 Required form: Form of Tender", vec![form("Form of Tender")]),
+            ("(a) Required form: Form of Tender", vec![form("Form of Tender")]),
+            ("9.1 (a) Required form: Form of Tender", vec![form("Form of Tender")]),
+            ("Bidders must submit Form A and B.", vec![form("Form A"), Asks::Form(None)]),
+            ("Bidders must submit Form 4, 5 and 6.", vec![form("Form 4"), Asks::Form(None)]),
+            ("Bidders must submit Form A, with the seal of the bidder.", vec![form("Form A")]),
+            ("Bidders must submit Forms 1\u{2013}5.", vec![Asks::Form(None)]),
+            ("Bidders must submit Form 1\u{2013}5.", vec![Asks::Form(None)]),
             // Somebody has to read which form it is, or whether it is needed.
             ("THE BIDDER MUST SUBMIT THE FORM OF TENDER WITH THE BID.", vec![Asks::Form(None)]),
             ("A bidder that is a joint venture must submit Form 4, if it has one.", vec![Asks::Form(None)]),
             ("The bidder must submit Form A or Form B.", vec![Asks::Form(None)]),
             ("Bidders should submit Form 7.", vec![Asks::Form(None)]),
+            ("Bidders are encouraged to submit Form 4.", vec![Asks::Form(None)]),
+            // One form belongs to this bid and the other does not.
+            ("The bidder shall submit Form A but must not submit Form B.", vec![Asks::Form(None)]),
+            ("Form A shall be submitted and Form B shall not be submitted.", vec![Asks::Form(None)]),
+            ("Bidders shall submit Form 4, and the winner shall sign Form 5.", vec![Asks::Form(None)]),
             ("Required form: Form of Bond, if applicable", vec![Asks::Form(None)]),
             ("The bidder shall submit Form 4 provided that it is a joint venture.", vec![Asks::Form(None)]),
             ("In the event of a joint venture, the bidder shall submit Form 4.", vec![Asks::Form(None)]),
@@ -692,6 +747,8 @@ mod tests {
             ("Clause 7.1 is replaced with: The bidder shall submit Form 5.", vec![Asks::Form(None)]),
             // Not with this bid.
             ("Bidders shall not submit Form 4 with the bid.", vec![]),
+            ("Bidders shall not submit Form 4 or Form 5 with the bid.", vec![]),
+            ("Form 4 and Form 5 shall not be submitted with the bid.", vec![]),
             ("The successful bidder shall sign the Form of Performance Bond.", vec![]),
             ("The winner shall sign the Form of Agreement.", vec![]),
             ("The form of the pipe shall be round when the contractor provides it.", vec![]),
@@ -705,8 +762,9 @@ mod tests {
         assert!(!drafts.name_form("Form 4"));
         assert!(!DraftWords::of([]).name_form("Form 4"));
         // "Form 4.1" is another form than "Form 4". The end of a sentence or of a file name is no part of a number.
-        let numbered =
-            DraftWords::of(["Form A-1 and Form 4.1 (signed), Form TECH-3.docx, Form 7-signed. Form of Bond-2"]);
+        let numbered = DraftWords::of([
+            "Form A-1 and Form 4.1 (signed), Form TECH-3.docx, Form 7-signed. Form of Bond-2, Form 9/A",
+        ]);
         for (name, is_there) in [
             ("Form A-1", true),
             ("Form 4.1", true),
@@ -715,6 +773,8 @@ mod tests {
             ("Form of Bond", true),
             ("Form A", false),
             ("Form 4", false),
+            ("Form 9/A", true),
+            ("Form 9", false),
         ] {
             assert_eq!(numbered.name_form(name), is_there, "{name}");
         }
