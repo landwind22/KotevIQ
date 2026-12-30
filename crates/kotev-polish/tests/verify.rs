@@ -331,6 +331,8 @@ fn fr_92_a_certificate_is_held_to_the_last_day_it_states() {
         "ISO 9001 certificate issued on 12 March 2026, valid until 2027.",
         "ISO 9001 certificate valid until December 2027 and will not expire before January 2027.",
         "ISO 9001 certificate issued on 12 March 2026. It will not expire prior to 3 January 2027.",
+        "ISO 9001 certificate issued on 12 March 2026. It does not now expire before January 2027.",
+        "ISO 9001 certificate issued on 12 March 2024. It expires on or prior to January 2027.",
         "Certificate for ISO 9001. Validity: 4 February 2024 - 3 February 2027.",
         "ISO 9001 certificate issued on 4 February 2026. The works for the port ran through March 2020.",
         "ISO 9001 certificate issued on 4 February 2026. The company has served the port for 30 years.",
@@ -358,6 +360,7 @@ fn fr_92_a_certificate_is_held_to_the_last_day_it_states() {
         "ISO 9001 certificate issued on 12 March 2024, valid until before January 2027.",
         "ISO 9001 certificate issued on 12 March 2023. It was not renewed, expired before March 2026.",
         "ISO 9001 certificate, not current, expires before January 2027.",
+        "ISO 9001 certificate issued on 12 March 2026. The certificate, not renewable, expires before December 2026.",
         "We hold ISO 9001 until 3 August 2026.",
     ] {
         let verdict = check("We hold ISO 9001 certification.", &[from_the_index(past)], "", &OrgPolicy::default());
@@ -399,6 +402,7 @@ fn fr_13_the_days_on_which_a_validity_ends_are_told_from_all_other_days() {
         ("The tax clearance expires before March 2028.", vec!["2028-02-29"]),
         ("The tax clearance expires prior to January 2028.", vec!["2027-12-31"]),
         ("The tax clearance expires on or before March 2028.", vec!["2028-03-31"]),
+        ("The tax clearance expires on or prior to March 2028.", vec!["2028-03-31"]),
         ("The tax clearance is valid until May 2028 and will not expire before March 2028.", vec!["2028-05-31"]),
         ("The tax clearance is valid until May 2028 and will not be expiring before March 2028.", vec!["2028-05-31"]),
         ("The tax clearance was not renewed, expired before March 2026.", vec!["2026-03-01"]),

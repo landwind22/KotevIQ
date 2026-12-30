@@ -633,7 +633,11 @@ impl Passage<'_, '_> {
     fn is_over_before(&self, at: usize, previous: Option<usize>) -> bool {
         let before = self.words_before(at, previous);
         let word = |at: usize| before.get(at).map(String::as_str);
-        (word(0) == Some("before") && word(1) != Some("or")) || (word(0), word(1)) == (Some("to"), Some("prior"))
+        match (word(0), word(1)) {
+            (Some("before"), or) => or != Some("or"),
+            (Some("to"), Some("prior")) => word(2) != Some("or"),
+            _ => false,
+        }
     }
 
     /// Whether a validity goes on at least until the date at `at`: "will not expire before January 2027". The "not" has to
@@ -644,7 +648,7 @@ impl Passage<'_, '_> {
         let cue = before.iter().position(|word| EXPIRY_WORDS.contains(&word.as_str()));
         (is(before.first(), &["before"]) || (is(before.first(), &["to"]) && is(before.get(1), &["prior"])))
             && cue.is_some_and(|cue| {
-                let back = if is(before.get(cue + 1), &["be", "yet"]) { 2 } else { 1 };
+                let back = if is(before.get(cue + 1), &["be", "yet", "now"]) { 2 } else { 1 };
                 is(before.get(cue + back), &["not", "never", "cannot"])
             })
     }

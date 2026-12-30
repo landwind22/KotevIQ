@@ -376,12 +376,12 @@ const DEPENDS: &[&str] = &[
 fn forms(sentence: &str, w: &[String], binds: bool) -> Vec<Option<String>> {
     if let Some(line) = required_form(sentence) {
         // "Form of Tender (Schedule A)": the draft has the name, and perhaps not the rest.
-        let ends = [line.find(['(', ',', ';', '&']), line.find(" and ")];
+        let ends = [line.find(['(', ',', ';', '&']), line.find(" and "), line.find(" / ")];
         let (name, rest) = line.split_at(ends.into_iter().flatten().min().unwrap_or(line.len()));
         let name = Some(name.trim()).filter(|name| !name.is_empty() && !has_any(w, DEPENDS)).map(str::to_owned);
         // "Form A, Form B" or "Form A and B": a person reads which other forms the line names.
-        let mut others =
-            rest.split([' ', ',', ';', '&']).filter(|token| !token.is_empty() && *token != "and").peekable();
+        let joins = |token: &&str| matches!(*token, "" | "/" | "and");
+        let mut others = rest.split([' ', ',', ';', '&']).filter(|token| !joins(token)).peekable();
         let is_one = !others.peek().is_some_and(|next| is_form_number(next)) && !others.any(is_form_word);
         return if is_one || name.is_none() { vec![name] } else { vec![name, None] };
     }
@@ -673,6 +673,9 @@ mod tests {
             ("Required form: Form A and Form B", vec![form("Form A"), Asks::Form(None)]),
             ("Required form: Form A, Form B", vec![form("Form A"), Asks::Form(None)]),
             ("Required form: Form A & B", vec![form("Form A"), Asks::Form(None)]),
+            ("Required form: Form of Tender / Form of Bid Security", vec![form("Form of Tender"), Asks::Form(None)]),
+            ("Required form: Form of Tender / Bid Security", vec![form("Form of Tender")]),
+            ("Required form: Form 4/A", vec![form("Form 4/A")]),
             ("Required form: Form of Tender (Schedule A), Form 4", vec![form("Form of Tender"), Asks::Form(None)]),
             ("Required form: Form A, Form B if applicable", vec![Asks::Form(None)]),
             // Somebody has to read which form it is, or whether it is needed.
