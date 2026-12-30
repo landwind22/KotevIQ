@@ -7,7 +7,7 @@ mod common;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
-use common::{KEY, raw, service, temp_store};
+use common::{KEY, audit_entry, raw, service, temp_store};
 use kotev_app::ports::{AuditLog as _, PortErrorKind, ReadinessCalculator as _, WorkPackStore as _};
 use kotev_domain::audit::AuditEntry;
 use kotev_domain::event::{
@@ -24,16 +24,6 @@ use kotev_store::{
 use kotev_testkit::fakes::FakeDigest;
 use kotev_testkit::fixtures::{date, evidence, id, sha, text, ts};
 use kotev_testkit::{ReqSpec, World};
-
-fn audit_entry(n: u8) -> AuditEntry {
-    AuditEntry {
-        ts: ts("2027-02-01T10:00:00Z"),
-        actor_key_id: id(1),
-        event_type: text(&format!("Event{n}")),
-        object_id: Some(format!("obj-{n}")),
-        payload_hash: sha(n),
-    }
-}
 
 fn change() -> AuditEntry {
     AuditEntry {

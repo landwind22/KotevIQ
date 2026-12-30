@@ -1262,9 +1262,13 @@ const hasUsableSuggestion = (world: MemoryWorld, reqId: string) =>
 const heldOffersFor = (world: MemoryWorld, reqId: string) =>
   (world.offers ?? [])
     .filter((one) => {
-      const file = world.contentOf?.[one.offer_id];
-      const isItsPassage = (hit: WireHeritageHit) => hit.content_hash === file && hit.excerpt === one.passage;
-      return one.req_id === reqId && one.may_prove && isHeld(world, (hit) => isItsPassage(hit) && !hit.is_file_held);
+      const content = world.contentOf?.[one.offer_id];
+      return (
+        one.req_id === reqId &&
+        one.may_prove &&
+        !isFileHeld(world, content) &&
+        namesOtherClient(world, content, one.passage)
+      );
     })
     .map((one) => one.title);
 
@@ -1425,14 +1429,36 @@ function handleDecideSuggestion(world: MemoryWorld, args: Record<string, unknown
 
 const sampleApproval = (round: number) => id(900 + round);
 
-const plainText = (text: string) => text.replace(/[™℠]/g, " ").normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+/** The letters that Unicode does not take apart, as `kotev_domain::names::fold` writes them. */
+const PLAIN_LETTERS: Record<string, string> = {
+  ø: "o",
+  đ: "d",
+  ð: "d",
+  ħ: "h",
+  ı: "i",
+  ł: "l",
+  ŧ: "t",
+  æ: "ae",
+  œ: "oe",
+  ß: "ss",
+};
+
+const plainText = (text: string) =>
+  text
+    .replace(/[™℠]/g, " ")
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[øđðħıłŧæœß]/g, (letter) => PLAIN_LETTERS[letter] ?? letter);
 
 /** The words of a plain text that names are compared on. What a French word leaves before an apostrophe keeps it: "d'". */
-const wordsAsWritten = (plain: string) =>
-  (
-    plain.replace(/[\u2018\u2019\u02bc]/g, "'").match(/(?<![\p{L}\d])(?:[cdjlmnst]|qu)'(?=[\p{L}\d])|[\p{L}\d]+/gu) ??
-    []
-  ).filter((word) => !["and", "et", "of", "the"].includes(word));
+const everyWord = (plain: string) =>
+  plain.replace(/[\u2018\u2019\u02bc]/g, "'").match(/(?<![\p{L}\d])(?:[cdjlmnst]|qu)'(?=[\p{L}\d])|[\p{L}\d]+/gu) ?? [];
+
+/** Words that say nothing in a name. */
+const IGNORED = new Set(["and", "et", "of", "the"]);
+
+const wordsAsWritten = (plain: string) => everyWord(plain).filter((word) => !IGNORED.has(word));
 
 const nameWords = (plain: string) => wordsAsWritten(plain).map((word) => word.replace("'", ""));
 
@@ -1486,12 +1512,13 @@ function areInitials(letters: string, words: readonly string[]): boolean {
   const [word, ...rest] = words;
   if (word === undefined) return letters === "";
   if (letters.startsWith(word.charAt(0)) && areInitials(letters.slice(1), rest)) return true;
-  return (PARTICLES.has(word) || LEGAL_ENDINGS.has(word)) && areInitials(letters, rest);
+  const isSmall = word.endsWith("'") || [IGNORED, PARTICLES, LEGAL_ENDINGS].some((small) => small.has(word));
+  return isSmall && areInitials(letters, rest);
 }
 
 function isShortFor(short: string, name: string): boolean {
   const letters = nameKey(short)?.replace("'", "") ?? "";
-  const words = nameWords(plainText(name));
+  const words = everyWord(plainText(name));
   return letters.length > 1 && words.length <= 16 && areInitials(letters, words);
 }
 
@@ -1579,10 +1606,26 @@ const isHeld = (world: MemoryWorld, isIt: (hit: WireHeritageHit) => boolean) =>
     .flat()
     .some((hit) => isIt(hit) && hit.is_held);
 
+const isFileHeld = (world: MemoryWorld, content: string | undefined) =>
+  isHeld(world, (hit) => hit.content_hash === content && hit.is_file_held);
+
+/**
+ * Whether these words of a file name a client that nobody allowed for it. The words were kept, and a search of today can
+ * show others of the same file.
+ */
+function namesOtherClient(world: MemoryWorld, content: string | undefined, passage: string | null): boolean {
+  if (content === undefined) return false;
+  const told = world.reuseAllowed?.[content]?.clients ?? [];
+  const isNew = (name: string) => !told.some((had) => sameName(had, name));
+  const isShownAsHeld = (hit: WireHeritageHit) =>
+    hit.content_hash === content && hit.excerpt === passage && !hit.is_file_held;
+  return clientsIn(world, passage ?? "").some(isNew) || isHeld(world, isShownAsHeld);
+}
+
 /** Whether the passage behind an offer or a suggestion is held back, or its whole file. Another file can hold the same words. */
 function isPassageHeld(world: MemoryWorld, itemId: string, passage: string | null): boolean {
   const content = world.contentOf?.[itemId];
-  return isHeld(world, (hit) => hit.content_hash === content && (hit.is_file_held || hit.excerpt === passage));
+  return isFileHeld(world, content) || namesOtherClient(world, content, passage);
 }
 
 /** Puts out the next round on every PC of the sample world. */

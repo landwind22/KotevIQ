@@ -74,6 +74,9 @@ pub struct Store {
     digest: Arc<dyn Digest>,
 }
 
+/// More events of this PC wait for the Work Pack than the person who destroys its data was told.
+pub const MORE_WAIT: PortError = PortError::new(PortErrorKind::Conflict, "more events wait than were told");
+
 impl fmt::Debug for Store {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Store").finish_non_exhaustive()
@@ -110,13 +113,35 @@ impl Store {
         }
         let mut guard =
             self.conn.lock().map_err(|_| PortError::new(PortErrorKind::Unavailable, "the store lock is poisoned"))?;
+        self.seal(&mut guard)
+    }
+
+    fn seal(&self, writer: &mut Option<Connection>) -> PortResult<()> {
         let mut read_guard = self
             .read_conn
             .lock()
             .map_err(|_| PortError::new(PortErrorKind::Unavailable, "the store read lock is poisoned"))?;
         *read_guard = None;
-        *guard = None;
+        *writer = None;
         Ok(())
+    }
+
+    /// Wipes the index of past bids and closes the store, before its file is deleted. It refuses while more events of this
+    /// PC wait for the Work Pack than `told`, the number that a person knows to be lost. No write comes between the count
+    /// and the end. With `None` the person was told that nobody can count them. A store that an earlier try closed holds
+    /// nothing up.
+    pub fn close_for_good(&self, told: Option<u32>) -> PortResult<()> {
+        let mut guard =
+            self.conn.lock().map_err(|_| PortError::new(PortErrorKind::Unavailable, "the store lock is poisoned"))?;
+        if let Some(conn) = guard.as_mut() {
+            match (work_pack::unsent_in(conn), told) {
+                (Ok(unsent), _) if unsent > told.unwrap_or(0) => return Err(MORE_WAIT),
+                (Err(error), Some(_)) => return Err(error),
+                _ => {}
+            }
+            let _ = self.wipe_index(conn);
+        }
+        if self.path.is_none() { Ok(()) } else { self.seal(&mut guard) }
     }
 
     pub fn reopen_connection(&self, key: &[u8; 32]) -> PortResult<()> {

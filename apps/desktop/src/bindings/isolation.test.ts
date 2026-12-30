@@ -477,6 +477,7 @@ describe("the isolation hook", () => {
       { cmd: "reassign_key", payload: { keyId: docId, successor: "Successor" } },
       { cmd: "rename_key", payload: { keyId: docId, person: "Amina HSE" } },
       { cmd: "destroy_local_data", payload: { confirm: "DESTROY", told: 0 } },
+      { cmd: "destroy_local_data", payload: { confirm: "DESTROY", told: null } },
       { cmd: "install_licence_file", payload: {} },
       { cmd: "licence", payload: {} },
       { cmd: "diagnostic_log", payload: {} },

@@ -551,22 +551,23 @@ impl Store {
     /// Deletes this PC's heritage index, and the passages of it that suggestions keep. Tender events stay. A
     /// departing key holder uses this so a later search on this PC finds nothing (threat model, index wipe).
     pub fn wipe_heritage_index(&self) -> PortResult<()> {
-        self.with_conn(|conn| {
-            let tx = conn
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(db("wipe the heritage index"))?;
-            tx.execute_batch(
-                "UPDATE suggestion_source SET title = NULL, passage = NULL, content = NULL WHERE offered_by IS NULL;
-                 DELETE FROM match;
-                 DELETE FROM match_rating;
-                 DELETE FROM reuse_allowed;
-                 DELETE FROM source_file;
-                 INSERT INTO chunk_fts(chunk_fts) VALUES ('rebuild');",
-            )
-            .map_err(db("wipe the heritage index"))?;
-            tx.commit().map_err(db("wipe the heritage index"))?;
-            self.empty_the_log_quiesced(conn)
-        })
+        self.with_conn(|conn| self.wipe_index(conn))
+    }
+
+    pub(crate) fn wipe_index(&self, conn: &mut rusqlite::Connection) -> PortResult<()> {
+        let tx =
+            conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("wipe the heritage index"))?;
+        tx.execute_batch(
+            "UPDATE suggestion_source SET title = NULL, passage = NULL, content = NULL WHERE offered_by IS NULL;
+             DELETE FROM match;
+             DELETE FROM match_rating;
+             DELETE FROM reuse_allowed;
+             DELETE FROM source_file;
+             INSERT INTO chunk_fts(chunk_fts) VALUES ('rebuild');",
+        )
+        .map_err(db("wipe the heritage index"))?;
+        tx.commit().map_err(db("wipe the heritage index"))?;
+        self.empty_the_log_quiesced(conn)
     }
 
     /// Replaces the stored matches of one requirement after a file change (E-08).

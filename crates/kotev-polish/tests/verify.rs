@@ -350,6 +350,8 @@ fn fr_92_a_certificate_is_held_to_the_last_day_it_states() {
         "ISO 9001 certificate. Issue date: 12 March 2026. Valid until 30.06.2026.",
         "ISO 9001 certificate issued on 12 March 2026, valid until 2026.",
         "ISO 9001 certificate issued on 12 March 2026, valid until December 2026.",
+        "ISO 9001 certificate issued on 12 March 2024. It expired in January 2027.",
+        "ISO 9001 certificate issued on 12 March 2024. It lapsed in 2027.",
         "We hold ISO 9001 until 3 August 2026.",
     ] {
         let verdict = check("We hold ISO 9001 certification.", &[from_the_index(past)], "", &OrgPolicy::default());

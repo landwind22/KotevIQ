@@ -1086,12 +1086,25 @@ impl App {
             self.accepted_texts(tender_id, &state)?;
         }
         released?;
+        self.tell_of_the_release(tender_id, &state, tender.title.as_str(), round, change_count, now);
+        self.final_polish(tender_id)
+    }
+
+    fn tell_of_the_release(
+        &self,
+        tender_id: WorkpackId,
+        state: &TenderState,
+        title: &str,
+        round: u32,
+        change_count: u32,
+        now: UtcMillis,
+    ) {
         let alert = InAppAlert {
             alert_id: self.ids.next(),
             tender_id: Some(tender_id),
             code: "N-10".to_owned(),
             recipient_key: None,
-            summary: format!("Release approved for {} (round {round}, {change_count} insertions)", tender.title),
+            summary: format!("Release approved for {title} (round {round}, {change_count} insertions)"),
             created_at: now,
             acknowledged_at: None,
             dedupe_key: format!("N-10/{tender_id}/{round}"),
@@ -1103,14 +1116,13 @@ impl App {
                 tender_id: Some(tender_id),
                 code: "N-11".to_owned(),
                 recipient_key: Some(section.owner_key_id),
-                summary: format!("Review the approved release for {}", tender.title),
+                summary: format!("Review the approved release for {title}"),
                 created_at: now,
                 acknowledged_at: None,
                 dedupe_key: review_alert_key(tender_id, round, section.section_id),
             };
             let _ = self.store.record_in_app_alert(&review);
         }
-        self.final_polish(tender_id)
     }
 
     fn persisted_alerts_and_deliveries(

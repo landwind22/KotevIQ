@@ -285,6 +285,24 @@ describe("App shell", () => {
     expect(missingKeys).toEqual([]);
   });
 
+  it("uc_13_a_person_who_destroys_the_local_data_is_told_when_nobody_can_count_what_is_lost", async () => {
+    const user = userEvent.setup();
+    const { core, missingKeys } = await renderApp({
+      path: at("desk"),
+      around: (transport) => async (command, args) => {
+        if (command === "sync_status") throw { code: "corrupt", message: "" };
+        return transport(command, args);
+      },
+    });
+    await user.click(screen.getByText("Destroy local data on this PC"));
+    expect(await screen.findByText(/^KotevIQ cannot read how many changes only this PC has/)).toBeTruthy();
+    await user.type(screen.getByLabelText("Type DESTROY to confirm"), "DESTROY");
+    await user.click(screen.getByRole("button", { name: "Destroy local data" }));
+    expect(await screen.findByText("Local data on this PC was destroyed. Close KotevIQ.")).toBeTruthy();
+    expect(core.calls.find((call) => call.command === "destroy_local_data")?.args?.told).toBeNull();
+    expect(missingKeys).toEqual([]);
+  });
+
   it("n_17_an_upload_that_stopped_is_not_shown_as_a_finished_sync", async () => {
     const user = userEvent.setup();
     const world = sampleWorld();

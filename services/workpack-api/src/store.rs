@@ -176,7 +176,7 @@ pub trait Store: Send + Sync {
     fn set_aside(&self, workpack_id: WorkpackId, name: ObjectName, seen: &[u8]) -> Result<(), StoreError>;
     /// Removes every object of the Work Pack and refuses new ones from then on.
     fn delete(&self, workpack_id: WorkpackId) -> Result<(), StoreError>;
-    /// Fails while the store could not take an upload.
+    /// Fails while the store is known not to take an upload.
     fn ready(&self) -> Result<(), StoreError> {
         Ok(())
     }

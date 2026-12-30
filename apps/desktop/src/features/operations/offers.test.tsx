@@ -467,6 +467,32 @@ describe("Passages that the Bid Manager offers", () => {
     expect(state()).toBe("offer_held_back");
   });
 
+  it("fr_16_the_sample_core_looks_for_a_client_in_the_words_that_were_offered", async () => {
+    const world = asBidManager();
+    for (const section of Object.values(world.sections)) section.material = [];
+    world.finalPolish.suggestions = [];
+    const hit = Object.values(world.heritageCorpus)
+      .flat()
+      .find((one) => one.title === LEDGER);
+    if (!hit) throw new Error("fixture changed");
+    hit.excerpt = "Safety work for Strasse and for MOH.";
+    const tenderId = TenderId.parse(ids.tender);
+    const reqId = ReqId.parse(ids.req.ltiStats);
+    const { content_hash: contentHash, passage_hash: passageHash } = hit;
+    const theirs = createApi(memoryCore(world).transport);
+    await theirs.offerPassage({ tenderId, reqId, contentHash, passageHash, note: null });
+    hit.excerpt = "Another passage of the same file.";
+    world.desk.tender.buyer = "Ministry of Health";
+    const api = createApi(memoryCore(asAuthority(world)).transport);
+    const enter = (...clients: string[]) => api.setOrganisationNames({ names: ["Kestrel Marine Ltd"], clients });
+    const offered = async () => (await api.offeredPassages({ tenderId })).offers.length;
+    await enter("MOH");
+    expect(await offered(), "a short form of the buyer").toBe(1);
+    await enter("Straße GmbH");
+    expect(await offered()).toBe(0);
+    expect((await api.draftSuggestion({ tenderId, reqId })).held_offers).toEqual([LEDGER]);
+  });
+
   it("fr_16_the_offers_are_read_again_once_the_authority_entered_a_client", async () => {
     const user = userEvent.setup();
     const world = asBidManager();

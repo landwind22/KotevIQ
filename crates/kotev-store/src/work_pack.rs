@@ -200,9 +200,7 @@ impl Indexed {
 impl Store {
     /// How many events of this PC have not reached the Work Pack. Nobody else has them.
     pub fn unsent_events(&self) -> PortResult<u32> {
-        self.with_read_conn(|conn| {
-            conn.query_row("SELECT COUNT(*) FROM outbox", [], |row| row.get(0)).map_err(db("count the outbox"))
-        })
+        self.with_read_conn(unsent_in)
     }
 
     fn events_where(&self, by: Indexed, workpack_id: WorkpackId, value: &str) -> PortResult<Vec<RecordedEvent>> {
@@ -218,6 +216,10 @@ impl Store {
             rows.map(|json| parse_event(&json.map_err(db("read an event"))?)).collect()
         })
     }
+}
+
+pub(crate) fn unsent_in(conn: &Connection) -> PortResult<u32> {
+    conn.query_row("SELECT COUNT(*) FROM outbox", [], |row| row.get(0)).map_err(db("count the outbox"))
 }
 
 /// Stores an event unless its Work Pack holds it already. Returns whether it was new. An

@@ -544,8 +544,8 @@ function DestroyLocalData() {
   const { t, i18n } = useTranslation();
   const api = useApi();
   const queryClient = useQueryClient();
-  const { data: sync } = useQuery({ queryKey: ["sync"], queryFn: () => api.syncStatus() });
-  const unsent = sync?.unsent ?? 0;
+  const { data: sync, isError } = useQuery({ queryKey: ["sync"], queryFn: () => api.syncStatus() });
+  const unsent = isError ? null : (sync?.unsent ?? null);
   const [confirm, setConfirm] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -564,10 +564,14 @@ function DestroyLocalData() {
   });
   return (
     <Maintenance title={t("header.destroyTitle")}>
-      {unsent > 0 && (
+      {(isError || (unsent ?? 0) > 0) && (
         <p className="flex max-w-[var(--prose-measure)] items-start gap-1.5 font-medium text-nogo text-sm">
           <AlertIcon />
-          <span>{t("header.destroyLoses", { n: formatCount(unsent, asLanguage(i18n.language)) })}</span>
+          <span>
+            {unsent === null
+              ? t("header.destroyUnknown")
+              : t("header.destroyLoses", { n: formatCount(unsent, asLanguage(i18n.language)) })}
+          </span>
         </p>
       )}
       <form

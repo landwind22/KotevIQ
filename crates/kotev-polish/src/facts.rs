@@ -514,7 +514,10 @@ pub struct StatedDates {
     pub ends: BTreeSet<PlainDate>,
 }
 
-const EXPIRY_WORDS: &[&str] = &["expire", "expires", "expired", "expiry", "expiration", "expiring", "lapse", "lapses"];
+const EXPIRY_WORDS: &[&str] =
+    &["expire", "expires", "expired", "expiry", "expiration", "expiring", "lapse", "lapses", "lapsed"];
+/// They say that the end has passed: "expired in June 2027" leaves nothing of June.
+const PASSED_WORDS: &[&str] = &["expired", "lapsed"];
 const VALIDITY_WORDS: &[&str] = &["valid", "validity"];
 /// They end a validity only in a sentence about something that runs out: "works ran through March 2020" does not.
 const UNTIL_WORDS: &[&str] = &["until", "till", "through", "thru"];
@@ -613,11 +616,23 @@ impl Passage<'_, '_> {
         self.words(range).any(|word| lists.iter().any(|list| list.contains(&word.as_str())))
     }
 
+    /// The words near the date that starts at `at`, the closest first. `previous` is the end of the date before it.
+    fn words_before(&self, at: usize, previous: Option<usize>) -> Vec<String> {
+        let start = self.sentence_of(at).start;
+        self.words(previous.map_or(start, |p| start.max(p + 1))..at).rev().take(CUE_REACH).collect()
+    }
+
+    /// Whether the end of a validity at `at` is told as one that has passed.
+    fn has_passed(&self, at: usize, previous: Option<usize>) -> bool {
+        let is_cue = |word: &str| [EXPIRY_WORDS, VALIDITY_WORDS, UNTIL_WORDS].iter().any(|list| list.contains(&word));
+        let cue = self.words_before(at, previous).into_iter().find(|word| is_cue(word));
+        cue.is_some_and(|word| PASSED_WORDS.contains(&word.as_str()))
+    }
+
     /// The role of the date that starts at `at`. `previous` is the end of the date before it.
     fn role(&self, at: usize, previous: Option<usize>) -> Role {
         let sentence = self.sentence_of(at);
-        let from = previous.map_or(sentence.start, |p| sentence.start.max(p + 1));
-        let before: Vec<String> = self.words(from..at).rev().take(CUE_REACH).collect();
+        let before = self.words_before(at, previous);
         let near = |list: &[&str]| before.iter().position(|word| list.contains(&word.as_str()));
         let begins = near(BEGIN_WORDS).unwrap_or(usize::MAX);
         let leads = |list: &[&str]| near(list).is_some_and(|cue| cue < begins);
@@ -683,7 +698,7 @@ fn last_day(year: i16, month: i8) -> Option<PlainDate> {
 }
 
 /// Reads the dates of a passage. A month without a day counts from its first day, and a year from its first
-/// month: the older reading. A validity ends with the last day of either.
+/// month: the older reading. A validity ends with the last day of either, unless the passage says that it has ended.
 pub fn stated_dates(text: &str, today: PlainDate) -> StatedDates {
     let tokens = tokenize(text);
     let passage = Passage { text, tokens: &tokens };
@@ -716,7 +731,7 @@ pub fn stated_dates(text: &str, today: PlainDate) -> StatedDates {
         let end = unreadable_to.unwrap_or(last);
         let role = passage.role(first, previous);
         let readable = match fact.key {
-            _ if role != Role::Ends || readable.is_none() => readable,
+            _ if role != Role::Ends || readable.is_none() || passage.has_passed(first, previous) => readable,
             FactKey::Date { day: Some(_), .. } => readable,
             FactKey::Date { year, month, .. } => last_day(year, month),
             _ => year_of(&tokens[first]).and_then(|year| last_day(year, 12)),

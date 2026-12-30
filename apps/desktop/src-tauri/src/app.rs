@@ -220,6 +220,9 @@ pub struct Platform {
     pub time_zone: TzName,
 }
 
+const NOT_ENCRYPTED: PortError =
+    PortError::new(PortErrorKind::Denied, "operating-system disk encryption is required (FR-101)");
+
 /// Why the app did not start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum StartError {
@@ -528,10 +531,7 @@ impl App {
         let worker_command = settings.as_ref().and_then(Settings::worker).or_else(discover_bundled_worker);
         let require_disk_encryption = settings.and_then(|s| s.require_disk_encryption).unwrap_or(false);
         if require_disk_encryption && !check_disk_encryption(&config.data_dir, true).encrypted {
-            return Err(StartError::Port(PortError::new(
-                PortErrorKind::Denied,
-                "operating-system disk encryption is required (FR-101)",
-            )));
+            return Err(NOT_ENCRYPTED.into());
         }
         let sync = WorkPackSync {
             service: service.clone(),

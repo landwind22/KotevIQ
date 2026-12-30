@@ -85,7 +85,8 @@ does the work.
 
 1. On their own screen, the outgoing holder lists the files that matter under **Files for your
    successor** and selects **Hand the list over** (UC-16). Each PC of the team gets a sealed copy with
-   its next sync.
+   its next sync. Then they select **Sync Work Pack**, until the top of the screen no longer shows
+   **Changes that wait on this PC**. What has not arrived before step 4 counts for nothing afterwards.
 2. On the Organisation screen, find the outgoing holder under **People and their PCs** and select
    **Change this person**. Type the successor's name and select **Hand over the key**. Check both
    names in the question and select **Hand over the key** again. The hand-over marks the old PC inactive.
@@ -100,8 +101,9 @@ does the work.
    team** (`fr_96_a_successor_who_joins_later_reads_what_the_holder_before_them_handed_over`).
 6. On the old PC, go to **This PC** at the foot of any screen. Open **Wipe this PC's index
    of past bids**, type `WIPE`, and select **Wipe this PC's index of past bids**. Then open
-   **Destroy local data on this PC**. If it names changes that only this PC has, sync first. Then type
-   `DESTROY`, and select **Destroy local data**.
+   **Destroy local data on this PC**. If it names changes that only this PC has, stop. They came
+   after the rotation, so a sync does not save them, also when the number goes away. Write them again
+   on the successor's PC first. Then type `DESTROY`, and select **Destroy local data**.
    Then uninstall KotevIQ. If the old PC is not available, the organisation's offboarding
    policy must wipe it.
 

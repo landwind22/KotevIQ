@@ -634,7 +634,8 @@ impl<C: SiaBlobClient> Store for SiaStore<C> {
         size.map(from_sql_u64).transpose()
     }
 
-    /// The index answers. The gateway is not asked, because a monitor may call this every few seconds.
+    /// The index answers. That it could take one more upload is not checked. The gateway is not asked, because a monitor
+    /// may call this every few seconds.
     fn ready(&self) -> Result<(), StoreError> {
         self.pending_unpins_count().map(drop)
     }

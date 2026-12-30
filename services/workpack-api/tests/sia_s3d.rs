@@ -148,6 +148,29 @@ async fn adr_0056_sia_s3d_store_roundtrips_restarts_detects_tampering_and_unpins
     .unwrap();
 }
 
+/// The operator has to know that a PC is out before anybody uses it again.
+#[tokio::test]
+async fn adr_0090_a_request_without_a_signature_makes_the_server_read_a_changed_registry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("registry.json");
+    std::fs::write(&path, br#"{"devices":[],"workpacks":[]}"#).unwrap();
+    let store = Arc::new(kotev_workpack_api::MemoryStore::default());
+    let service = router(App::with_registry_file(path.clone(), store, Arc::new(|| 1_700_000_000_000)).unwrap());
+    let get = async |uri: &str| {
+        let request = axum::http::Request::builder().uri(uri).body(axum::body::Body::empty()).unwrap();
+        let response = service.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = http_body_util::BodyExt::collect(response.into_body()).await.unwrap().to_bytes();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    };
+    std::fs::write(&path, br#"{"devices":["#).unwrap();
+    let errors = "kotev_workpack_registry_reload_errors_total";
+    assert!(get("/metrics").await.1.contains(&format!("{errors} 0\n")), "nobody asked for a Work Pack yet");
+    let (status, _) = get(&format!("/v1/workpacks/{}/index", "0".repeat(64))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(get("/metrics").await.1.contains(&format!("{errors} 1\n")));
+}
+
 #[tokio::test]
 async fn registry_hot_reloads_on_disk_change_and_metrics_exposes_counters() {
     let dir = tempfile::tempdir().unwrap();

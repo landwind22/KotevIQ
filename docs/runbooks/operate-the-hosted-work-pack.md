@@ -77,7 +77,8 @@ Agree with the client in writing on these numbers. The third one limits how long
    curl -s -o /dev/null -w '%{http_code}\n' https://workpack.example.org/readyz
    ```
 
-   `/healthz` says that the program runs. `/readyz` says that an upload would be stored now.
+   `/healthz` says that the program runs. `/readyz` says that an upload would be stored now. With the `sia-s3d` store it
+   says only that the index can be read.
 
 ## When a PC joins or leaves
 
@@ -90,9 +91,19 @@ The client's Authority tells you about each change. The server does not read the
   the old one in `former_device_ids`. Leave the old entry in `devices`. Do this at once: until then the lost PC can delete
   the client's Work Packs from the server.
 
-The server reads a changed registry by itself. It refuses a file with an ID that `devices` does not have, and goes on with
-the one before. So look at its log after each change (`docker compose logs --since 5m workpack-api`), and ask the new PC to
-sync.
+The server reads a changed registry at the next request for a Work Pack, and not before. It refuses a file that is no valid
+JSON or that has an ID that `devices` does not have, and goes on with the one before. So make that request yourself after
+each change, and then look at the log
+(`adr_0090_a_request_without_a_signature_makes_the_server_read_a_changed_registry`):
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' "https://workpack.example.org/v1/workpacks/$(printf '%064d' 0)/index"
+docker compose logs --since 1m workpack-api | grep 'registry'
+```
+
+The first command prints `401`, because the request is not signed. When the second one prints nothing, the new file is in
+force. When it prints `registry hot-reload failed`, a PC that you removed still gets in: correct the file at once, and do
+this again. Only then tell the Authority that the PC is out, or ask the new PC to sync.
 
 ## Back it up
 
@@ -117,7 +128,10 @@ of the tenders that the client deleted after it, so this number of days is a pro
 
 ## Restore it
 
-Do this when the disk is lost or damaged. Try it once before the first client uses the service, and then twice a year.
+Do this when the disk is lost or damaged, or when a thief deleted a Work Pack. Try it once before the first client uses the
+service, and then twice a year. A new service has no events, and a backup without events is refused. So put two PCs of your
+own in the registry for the first try, create a tender on one of them, and sync both. When the try is over, take it out:
+`docker compose down`, `docker volume rm koteviq_workpack_data`, and then start with the registry of the client.
 
 1. Stop the service, and check the backup:
 
@@ -133,17 +147,34 @@ Do this when the disk is lost or damaged. Try it once before the first client us
      sh -c 'rm -rf /data/workpacks && tar -C /data -xf - && chown -R 65532:65532 /data' < workpacks-20270105T010000Z.tar
    ```
 
-3. Put `registry.json` back if it is lost too. The copy is as old as the backup, so make each change of
+3. A deletion leaves a marker, and at its start the service takes out each Work Pack that has one. List the deletions that
+   came after the backup:
+
+   ```bash
+   docker run --rm -v koteviq_workpack_data:/data:ro docker.io/library/nginx:1.30-alpine ls /data/deleted | sort > now.txt
+   tar -tf workpacks-20270105T010000Z.tar | sed -n 's|^deleted/\(..*\)$|\1|p' | sort | comm -13 - now.txt
+   ```
+
+   The list is empty when the whole disk was lost. Ask the Authority about each ID on it, and leave the marker of each
+   deletion that they wanted. If somebody else deleted the Work Pack, for example with a stolen PC,
+   [take that PC out of the registry](#when-a-pc-joins-or-leaves) first. Then remove the marker of that Work Pack, and no
+   other:
+
+   ```bash
+   docker run --rm -v koteviq_workpack_data:/data docker.io/library/nginx:1.30-alpine \
+     rm "/data/deleted/$ID"   # one ID of the list
+   ```
+4. Put `registry.json` back if it is lost too. The copy is as old as the backup, so make each change of
    [the PCs](#when-a-pc-joins-or-leaves) again that the client asked for since then: the PCs that joined, those that left,
    and a new Authority's PC. Move the ID of a PC that left, and do not only add it to `former_device_ids`. The server does
    not start while an ID is in both lists. Then check that `former_device_ids` names every PC that left since the first
    event of a Work Pack. Without that, the server refuses the events of those PCs.
-4. Start the service with `docker compose up -d`, and check that `/readyz` answers `200`.
-5. Ask the client to close KotevIQ on every PC, start it again and sync, the Authority's PC first. Each PC puts back what
+5. Start the service with `docker compose up -d`, and check that `/readyz` answers `200`.
+6. Ask the client to close KotevIQ on every PC, start it again and sync, the Authority's PC first. Each PC puts back what
    the backup lacks and it still holds
    (`adr_0090_after_a_restore_one_sync_brings_back_what_the_backup_lacks_also_from_a_pc_that_is_gone`). It also takes out
    the sealed keys of the tenders that were deleted since the backup. It looks for those once after each start.
-6. List the tenders that have a sealed key on the server, and ask the Authority whether they still have each of them. The
+7. List the tenders that have a sealed key on the server, and ask the Authority whether they still have each of them. The
    app shows the ID of a tender under **Copy the tender ID**:
 
    ```bash
@@ -153,12 +184,12 @@ Do this when the disk is lost or damaged. Try it once before the first client us
 
    A tender that the Authority deleted is on the list while a PC of its team has not synced yet. Until that PC does, the
    deletion is not finished.
-7. Ask the Authority to join every other tender of that list that their PC does not show, under **Join a tender by its
+8. Ask the Authority to join every other tender of that list that their PC does not show, under **Join a tender by its
    ID**. With the hosted service a PC knows only the tenders that it joined, and the next step checks no others.
-8. Then ask the Authority to open **Operations**, **Keys and recovery**, **Change the recovery kit**, and to select
+9. Then ask the Authority to open **Operations**, **Keys and recovery**, **Change the recovery kit**, and to select
    **Check the kit in use**. If the kit was changed after the backup, the keys on the server are sealed for the old kit
    again, and only this step moves them. No PC reports it.
-9. Ask the client whether a PC was lost since the backup, before it synced with another PC. What only that PC held is
+10. Ask the client whether a PC was lost since the backup, before it synced with another PC. What only that PC held is
    gone.
 
 ## Watch it
@@ -187,8 +218,11 @@ Look at these once a week:
 | `kotev_workpack_auth_failed_total` | A PC with a wrong clock, a PC that left, or somebody trying keys |
 | `kotev_workpack_concurrency_rejected_total`, `kotev_workpack_request_timeouts_total` | More PCs or slower links than the server has room for |
 
-The log of the server has the method, the status and the time of each request, and no path. The log of the gateway does
-have the path, with the IDs of the Work Pack and the object. Each log keeps 50 MB at most.
+The log of the server has the method, the status and the time of each request. For an upload, a sealed key that is taken out
+and a deletion, it also has the IDs of the Work Pack and of the PC, and the name of the object. The log of the gateway has
+the path of each request, with the IDs of the Work Pack and the object. Neither has a word of a tender, but together they
+tell who worked on which Work Pack, and when. So keep them as long as you agreed with the client, and let only the people
+who run the service read them. Each log keeps 50 MB at most.
 
 ## Update it
 

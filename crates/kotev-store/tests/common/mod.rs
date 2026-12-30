@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use kotev_app::ports::ReadinessCalculator;
 use kotev_app::{Bus, Deps, WorkPackService};
+use kotev_domain::audit::AuditEntry;
 use kotev_domain::event::{
     CriticalFlagSet, EventBody, MilestoneSet, MissingItemOpened, MissingItemRequested, MissingItemResolved,
     MissingItemWaived, OutcomeRecorded, RequirementOverridden, RequirementReassigned, RequirementsExtracted,
@@ -23,7 +24,7 @@ use kotev_domain::tender::{
 use kotev_domain::time::{Deadline, UtcMillis};
 use kotev_store::Store;
 use kotev_testkit::fakes::{FakeDigest, FakeNames, ManualClock, MemoryPolicy, SeqIds};
-use kotev_testkit::fixtures::{date, evidence, sha, text, ts, tz};
+use kotev_testkit::fixtures::{date, evidence, id, sha, text, ts, tz};
 use kotev_testkit::{ReqSpec, World};
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -59,6 +60,16 @@ pub(crate) fn temp_store() -> TempStore {
     let path = dir.path().join("kotev.db");
     let store = Arc::new(Store::open(&path, &KEY, Arc::new(FakeDigest)).unwrap());
     TempStore { dir, path, store }
+}
+
+pub(crate) fn audit_entry(n: u8) -> AuditEntry {
+    AuditEntry {
+        ts: ts("2027-02-01T10:00:00Z"),
+        actor_key_id: id(1),
+        event_type: text(&format!("Event{n}")),
+        object_id: Some(format!("obj-{n}")),
+        payload_hash: sha(n),
+    }
 }
 
 /// A second connection to the same file, as someone with the key and a SQLite shell would have.

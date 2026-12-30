@@ -173,6 +173,11 @@ fn fr_16_a_notice_whose_owner_stands_in_the_next_passage_is_read_to_its_end() {
             "the consent of Shell Petroleum. Delta Pipeline Services keeps the records",
         ),
         ("© 2024 Shell Petroleum. It may not be reproduced without", "the consent of Delta Pipeline Services"),
+        // The sentence is over, and it names nobody.
+        ("It may not be reproduced without prior written permission.", "Delta Pipeline Services keeps the records"),
+        ("“It may not be reproduced in any form.”", "Delta Pipeline Services keeps the records"),
+        ("It may not be reproduced", "in any form. Delta Pipeline Services keeps the records"),
+        ("It may not be reproduced", "without written consent; Delta Pipeline Services keeps the records"),
         ("All rights", "reserved by Shell Petroleum. Delta Pipeline Services keeps the records"),
     ] {
         assert_eq!(found(&format!("{} {rest}", filled(begun))), (2, theirs.clone()), "{begun}");

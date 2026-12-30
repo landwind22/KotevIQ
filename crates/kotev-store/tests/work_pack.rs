@@ -4,17 +4,23 @@
 mod common;
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use common::{Rail, count, dump, raw, scripted_tender, service, temp_store};
-use kotev_app::ports::{Commit, PortError, PortErrorKind, ReadinessCalculator, SectionFiles as _, WorkPackStore};
+use kotev_app::ports::{
+    Commit, Digest, PortError, PortErrorKind, ReadinessCalculator, SectionFiles as _, WorkPackStore,
+};
 use kotev_domain::audit::AuditEntry;
 use kotev_domain::event::{
     EventBody, ImportedForPolish, OutcomeRecorded, RecordedEvent, RequirementsExtracted, SectionReassigned,
     ShredReason, Superseded, TenderCreated, TenderShredRequested,
 };
 use kotev_domain::fold::Fold;
-use kotev_domain::tender::{DocKind, Outcome, RequirementStatus, Supersession};
+use kotev_domain::tender::{DocKind, Outcome, RequirementStatus, Sha256Hex, Supersession};
 use kotev_domain::time::UtcMillis;
+use kotev_store::{MORE_WAIT, Store};
+use kotev_testkit::fakes::FakeDigest;
 use kotev_testkit::fixtures::{event, evidence, sha, text, ts, workpack};
 use kotev_testkit::{ReqSpec, World};
 
@@ -24,6 +30,17 @@ fn now() -> UtcMillis {
 
 /// Commits `new` on top of `held`, as the service would after folding both.
 fn commit_after(store: &dyn WorkPackStore, world: &World, held: &[RecordedEvent], new: &[RecordedEvent], upload: bool) {
+    commit_with_audit(store, world, held, new, upload, &[]);
+}
+
+fn commit_with_audit(
+    store: &dyn WorkPackStore,
+    world: &World,
+    held: &[RecordedEvent],
+    new: &[RecordedEvent],
+    upload: bool,
+    audit: &[AuditEntry],
+) {
     let fold = Fold::of(held.iter().chain(new));
     let readiness = Rail.compute(&fold.state, now());
     store
@@ -34,11 +51,63 @@ fn commit_after(store: &dyn WorkPackStore, world: &World, held: &[RecordedEvent]
             fold: &fold,
             readiness: &readiness,
             change: None,
-            audit: &[],
+            audit,
             held_at: now(),
             pages: None,
         })
         .unwrap();
+}
+
+/// Stops in the middle of a write, where the audit log is sealed, until the test lets it go on.
+struct StopsOnce {
+    here: mpsc::Sender<()>,
+    go_on: Mutex<Option<mpsc::Receiver<()>>>,
+}
+
+impl Digest for StopsOnce {
+    fn sha256(&self, bytes: &[u8]) -> Sha256Hex {
+        let go_on = self.go_on.lock().unwrap().take();
+        if let Some(go_on) = go_on {
+            self.here.send(()).unwrap();
+            go_on.recv().unwrap();
+        }
+        FakeDigest.sha256(bytes)
+    }
+}
+
+/// The person was told that nothing waits, and a command of the other window writes at that moment.
+#[test]
+fn uc_13_a_store_that_is_closed_for_good_counts_the_write_that_was_under_way() {
+    let world = scripted_tender();
+    let dir = tempfile::tempdir().unwrap();
+    let (here, stopped) = mpsc::channel();
+    let (go, go_on) = mpsc::channel();
+    let digest = Arc::new(StopsOnce { here, go_on: Mutex::new(Some(go_on)) });
+    let store = Store::open(&dir.path().join("kotev.db"), &common::KEY, digest).unwrap();
+    let audit = [common::audit_entry(1)];
+    std::thread::scope(|threads| {
+        threads.spawn(|| commit_with_audit(&store, &world, &[], &world.events[..1], true, &audit));
+        stopped.recv().unwrap();
+        let closing = threads.spawn(|| store.close_for_good(Some(0)));
+        std::thread::sleep(Duration::from_millis(200));
+        go.send(()).unwrap();
+        assert_eq!(closing.join().unwrap(), Err(MORE_WAIT));
+    });
+    assert_eq!(store.events(world.workpack_id).unwrap().len(), 1, "the store is still open");
+    store.close_for_good(Some(1)).unwrap();
+    assert!(store.is_sealed());
+    store.close_for_good(Some(0)).unwrap();
+}
+
+/// A damaged store must not keep its data for ever.
+#[test]
+fn uc_13_a_store_that_cannot_count_what_waits_is_closed_only_for_a_person_who_knows_that() {
+    let t = temp_store();
+    raw(&t.path).execute_batch("DROP TABLE outbox").unwrap();
+    assert!(t.store.close_for_good(Some(0)).is_err());
+    assert!(!t.store.is_sealed());
+    t.store.close_for_good(None).unwrap();
+    assert!(t.store.is_sealed());
 }
 
 #[test]

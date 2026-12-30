@@ -52,6 +52,7 @@
     "destroyNotice": "Local data on this PC was destroyed. Close KotevIQ.",
     "destroyFailed": "Local data was not destroyed.",
     "destroyLoses": "Changes that only this PC has: {{n}}. They have not reached the Work Pack, and they are lost for good with the local data. Sync first.",
+    "destroyUnknown": "KotevIQ cannot read how many changes only this PC has. All of them are lost for good with the local data.",
     "destroyMore": "Local data was not destroyed. More changes wait on this PC than this screen showed. Read the number again.",
     "thisPc": "This PC"
   },
