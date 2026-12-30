@@ -20,7 +20,7 @@ built through `rusqlite` 0.43 with the `bundled-sqlcipher-vendored-openssl` feat
 | `foreign_keys` | `ON` | |
 | `journal_mode` | `WAL` | |
 | `secure_delete` | `ON`, checked | A deleted row is overwritten with zeros in its page. A shredded content key, or a row the purge deletes, would otherwise stay in the page's free space. `Store::open` refuses with `Denied` if the setting does not take. It does not reach the words in `chunk_fts`, which `tidy_word_index` merges away (ADR-0084). |
-| `cache_size` | `-1048576` (1 GiB) on the writer and the reader | SQLCipher's default 2 MiB cache made every 200,000-chunk vector query decrypt the same pages again. Proved by `search_p95_over_200_000_vector_chunks_stays_under_one_second`. |
+| `cache_size` | `-65536` (64 MiB) on the writer and the reader | A search by meaning in 200,000 passages reads 28 MiB of codes (ADR-0095). SQLCipher's default of 2 MiB would drop them while the same search still needs them. Proved by `search_p95_over_200_000_vector_chunks_stays_under_one_second`. |
 | Extensions | sqlite-vec, registered on the store's own connection only | `vec.rs` holds the crate's only `unsafe` call. |
 
 `Store::open_in_memory` gives the same schema in memory for tests. Nothing reaches a disk, so
@@ -68,6 +68,7 @@ file at a whole version. A file with a higher version than the app knows is refu
 | 31 | `0031_what_a_search_warns_of.sql` | `reuse_allowed`, the flagged files that a person on this PC allowed to be used again; adds `organisation_names.clients`, the names of other clients; clears `source_file.privacy_flags`, which now keeps what the rules found in a file; adds `chunk.goes_on`, whether the next passage goes on with the same paragraph; adds `offered_passages.held`, the IDs of the offers that the Authority does not get, and `suggestion_source.content`, the hash that finds a source again after it was moved (ADR-0092) |
 | 32 | `0032_the_library_is_searched.sql` | Drops `reference_library_source`; adds `library_source` and the word index `library_passage`, so a search can find the texts of the Reference Library (ADR-0093) |
 | 33 | `0033_the_blind_test.sql` | Drops `evaluator_scorecard`; adds `blind_pack` and `blind_score`, the blind test of a released bid (ADR-0094) |
+| 34 | `0034_a_short_code_finds_a_vector.sql` | Replaces `chunk_vec` with `chunk_vector` and `chunk_code`, and moves each vector (ADR-0095) |
 
 A released migration is never edited. A schema change is a new file at the end of the list.
 Nothing is released yet, so version 1 was edited once: `removed_key` became `removed_device`
@@ -166,7 +167,8 @@ Nothing in these tables is synced.
 | `job` | `job_id` | The resumable job queue |
 | `source_file`, `chunk` | `file_id`; `chunk_rowid` | The PC's own files and their chunks. Paths stay here. A file read again with the same path and bytes keeps its `file_id`, because suggestions cite it. |
 | `chunk_fts` | rowid = `chunk_rowid` | FTS5 over `chunk.text` and `chunk.heading_path`, external content |
-| `chunk_vec` | rowid = `chunk_rowid` | sqlite-vec `vec0`, `float[1024] distance_metric=cosine` (migration 0013, ADR-0057) |
+| `chunk_vector` | `chunk_rowid` | The embedding of a passage: 1,024 little-endian `float32` (ADR-0057). A passage that was read while no model ran has none yet |
+| `chunk_code` | `chunk_rowid` | One bit for each number of the vector, 1 where it is above zero. A search by meaning reads these, and then the vectors of the closest passages only (ADR-0095) |
 | `match` | `match_id` | Requirement matches and their ratings |
 
 ## How a commit writes
@@ -217,7 +219,7 @@ A row never moves from one tender to another.
 | T-02 | `t02_audit_chain` | `INSERT` on `audit_event` | Aborts unless `seq` is the last `seq` plus 1 and `prev_hash` is the last row's `hash`. |
 | C-07 | `c07_audit_no_update`, `c07_audit_no_delete` | `UPDATE` or `DELETE` on `audit_event` | Aborts. |
 | T-04 | `t04_open_needs_deadline` | `UPDATE OF status` on `tender` | Aborts if the new status is `open` and `deadline_at`, `tz_name`, `submission_method` or `confirmed_at` is null. |
-| T-05 | `t05_chunk_ai`, `t05_chunk_au`, `t05_chunk_ad` | `INSERT`, `UPDATE` or `DELETE` on `chunk` | Keeps `chunk_fts` in step. The delete trigger also deletes the `chunk_vec` row. |
+| T-05 | `t05_chunk_ai`, `t05_chunk_au`, `t05_chunk_ad` | `INSERT`, `UPDATE` or `DELETE` on `chunk` | Keeps `chunk_fts` in step. `chunk_vector` and `chunk_code` go with their passage by foreign key. |
 | T-06 | `t06_requirement_status`, `t06_missing_item_status` | `UPDATE OF status` on `requirement` or `missing_item` | Inserts or replaces a `readiness_recompute` row for that tender. The fold deletes the row after it writes the new snapshots. |
 | T-07 | `t07_superseded_readonly` | `UPDATE` on `requirement` | Aborts if the old row is superseded, whether `replaced` or `withdrawn`. |
 | T-08 | `t08_accept_needs_source` | `UPDATE OF decision` on `suggestion` | Aborts if the new decision is `accepted` and the checks failed or no source row exists. |
@@ -280,7 +282,8 @@ the database uses the same words as the events.
 ## Keyword and vector index
 
 `Store::index_file` writes a file and its chunks in one transaction. It first deletes any file
-with the same `file_id` or `path`, and T-05 removes the old chunks from both indexes.
+with the same `file_id` or `path`. T-05 removes the old chunks from the word index, and their vectors and codes go with
+them.
 `Store::remove_file` drops a file and its chunks.
 
 `keyword_search` keeps only the runs of letters and digits in the query, at most 32 of them.
@@ -290,7 +293,8 @@ letters or digits returns no hits.
 
 `vector_search` and `index_file` refuse an embedding that is not `EMBEDDING_DIM` (1024) values,
 holds a value that is not finite, or is the all-zero vector, with `Invalid`. A vector search
-returns at most 4096 hits, the limit of sqlite-vec.
+returns at most 4096 hits. It compares the whole vectors of the 500 passages with the closest codes, or of twice as many
+as were asked for when that is more (ADR-0095).
 
 ## Job queue
 

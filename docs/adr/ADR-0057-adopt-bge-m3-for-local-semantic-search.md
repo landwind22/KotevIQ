@@ -86,6 +86,8 @@ Chosen option: adopt `BAAI/bge-m3` (`ggml-org/bge-m3-Q8_0-GGUF` rev
   budgets while preserving full BGE-M3 accuracy, though brute-force `sqlite-vec` scan latency over
   `781.25 MiB` inside encrypted SQLCipher needs a 1 GiB page cache so a warm scan stays under
   the 1-second p95 budget.
+  [ADR-0095](ADR-0095-a-short-code-chooses-which-passages-a-search-by-meaning-compares.md) ended the full scan and
+  that cache on 30 December 2026.
 - Bad, because `llama-server` exposes only BGE-M3's dense vector head (not its sparse or ColBERT
   heads); exact lexical retrieval continues to rely on SQLite FTS5 + RRF.
 - Revisit if the remaining 8 GB and 32 GB reference laptops uncover indexing CPU or memory limits.

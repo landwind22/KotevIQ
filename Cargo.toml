@@ -83,8 +83,7 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
-# The 200,000-chunk vector scan runs in these C libraries. Debug -O0 left warm
-# queries at 0.94-0.97s, inside the noise of the 1s gate.
+# A search in 200,000 passages runs in these C libraries, and a test holds it to one second in a debug build too.
 [profile.dev.package.sqlite-vec]
 opt-level = 3
 

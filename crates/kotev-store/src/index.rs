@@ -16,11 +16,15 @@ use serde::de::DeserializeOwned;
 
 use crate::{Store, audit, db, encoding_error};
 
-/// The embedding width `chunk_vec` stores: native 1,024-dimensional dense vectors from
+/// The embedding width `chunk_vector` stores: native 1,024-dimensional dense vectors from
 /// `BAAI/bge-m3` (ADR-0057).
 pub const EMBEDDING_DIM: usize = 1024;
-/// sqlite-vec refuses a k-nearest query for more rows than this.
 const MAX_VECTOR_HITS: u32 = 4096;
+/// How many passages with the closest codes are compared by their whole vectors, for each one that is asked for. The code
+/// of a passage says roughly how close it is (ADR-0095).
+const CANDIDATES_FOR_A_HIT: u32 = 2;
+/// The fewest that are compared so. In a smaller archive every passage is.
+const FEWEST_CANDIDATES: u32 = 500;
 /// A longer query adds little recall and costs a full index scan per term.
 const MAX_KEYWORD_TERMS: usize = 32;
 
@@ -498,11 +502,7 @@ fn insert_one_file(tx: &Transaction<'_>, file: &SourceFile<'_>, chunks: &[NewChu
         .map_err(db("index a chunk"))?;
         let rowid = tx.last_insert_rowid();
         if let Some(embedding) = chunk.embedding {
-            tx.execute(
-                "INSERT INTO chunk_vec (rowid, embedding) VALUES (?1, ?2)",
-                rusqlite::params![rowid, vector_blob(embedding)],
-            )
-            .map_err(db("index an embedding"))?;
+            insert_vector(tx, rowid, embedding)?;
         }
         rowids.push(rowid);
     }
@@ -532,11 +532,19 @@ impl ChunkIndex for Store {
         }
         self.with_read_conn(|conn| {
             let mut stmt = conn
-                .prepare_cached("SELECT rowid FROM chunk_vec WHERE embedding MATCH ?1 AND k = ?2 ORDER BY distance")
+                .prepare_cached(
+                    "WITH near AS MATERIALIZED (
+                         SELECT chunk_rowid FROM chunk_code
+                         ORDER BY vec_distance_hamming(vec_bit(code), vec_quantize_binary(vec_f32(?1))) LIMIT ?2
+                     )
+                     SELECT chunk_rowid FROM near JOIN chunk_vector USING (chunk_rowid)
+                     ORDER BY vec_distance_cosine(embedding, ?1), chunk_rowid LIMIT ?3",
+                )
                 .map_err(db("search vectors"))?;
-            let k = limit.min(MAX_VECTOR_HITS);
+            let limit = limit.min(MAX_VECTOR_HITS);
+            let candidates = (limit * CANDIDATES_FOR_A_HIT).max(FEWEST_CANDIDATES);
             let rows = stmt
-                .query_map(rusqlite::params![vector_blob(embedding), k], |row| row.get(0))
+                .query_map(rusqlite::params![vector_blob(embedding), candidates, limit], |row| row.get(0))
                 .map_err(db("search vectors"))?;
             Ok(ranked(rows.collect::<Result<_, _>>().map_err(db("search vectors"))?))
         })
@@ -591,12 +599,10 @@ impl Store {
     /// Chunks that only a word search finds, because no local model ran when their file was read.
     pub fn chunks_without_vectors(&self, limit: u32) -> PortResult<Vec<(i64, String)>> {
         self.with_read_conn(|conn| {
-            // sqlite-vec keeps its row IDs in this ordinary table. Asking `chunk_vec` itself
-            // would load every stored vector.
             let mut stmt = conn
                 .prepare_cached(
                     "SELECT chunk_rowid, text FROM chunk
-                     WHERE chunk_rowid NOT IN (SELECT rowid FROM chunk_vec_rowids) ORDER BY chunk_rowid LIMIT ?1",
+                     WHERE chunk_rowid NOT IN (SELECT chunk_rowid FROM chunk_code) ORDER BY chunk_rowid LIMIT ?1",
                 )
                 .map_err(db("find chunks without vectors"))?;
             let rows = stmt
@@ -615,13 +621,16 @@ impl Store {
         self.with_conn(|conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("add chunk vectors"))?;
             for (chunk_rowid, embedding) in vectors {
-                tx.execute(
-                    "INSERT INTO chunk_vec (rowid, embedding)
-                     SELECT chunk_rowid, ?2 FROM chunk WHERE chunk_rowid = ?1
-                       AND chunk_rowid NOT IN (SELECT rowid FROM chunk_vec_rowids)",
-                    rusqlite::params![chunk_rowid, vector_blob(embedding)],
-                )
-                .map_err(db("add chunk vectors"))?;
+                let waits: bool = tx
+                    .prepare_cached(
+                        "SELECT EXISTS (SELECT 1 FROM chunk WHERE chunk_rowid = ?1)
+                            AND NOT EXISTS (SELECT 1 FROM chunk_code WHERE chunk_rowid = ?1)",
+                    )
+                    .and_then(|mut stmt| stmt.query_row([chunk_rowid], |row| row.get(0)))
+                    .map_err(db("add chunk vectors"))?;
+                if waits {
+                    insert_vector(&tx, *chunk_rowid, embedding)?;
+                }
             }
             tx.commit().map_err(db("add chunk vectors"))
         })
@@ -667,15 +676,15 @@ fn vector_blob(embedding: &[f32]) -> Vec<u8> {
     embedding.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
-/// Runs one nearest-neighbour scan so the reader cache holds the vector pages before the first search.
-pub(crate) fn warm_vector_cache(conn: &rusqlite::Connection) -> PortResult<()> {
-    let mut probe = vec![0.0_f32; EMBEDDING_DIM];
-    probe[0] = 1.0;
-    let mut stmt = conn
-        .prepare("SELECT rowid FROM chunk_vec WHERE embedding MATCH ?1 AND k = 1")
-        .map_err(db("warm the vector cache"))?;
-    let mut rows = stmt.query(rusqlite::params![vector_blob(&probe)]).map_err(db("warm the vector cache"))?;
-    let _ = rows.next().map_err(db("warm the vector cache"))?;
+fn insert_vector(tx: &Transaction<'_>, chunk_rowid: i64, embedding: &[f32]) -> PortResult<()> {
+    for sql in [
+        "INSERT INTO chunk_vector (chunk_rowid, embedding) VALUES (?1, ?2)",
+        "INSERT INTO chunk_code (chunk_rowid, code) VALUES (?1, vec_quantize_binary(vec_f32(?2)))",
+    ] {
+        tx.prepare_cached(sql)
+            .and_then(|mut stmt| stmt.execute(rusqlite::params![chunk_rowid, vector_blob(embedding)]))
+            .map_err(db("index an embedding"))?;
+    }
     Ok(())
 }
 

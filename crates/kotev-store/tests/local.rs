@@ -193,14 +193,9 @@ fn a_file_that_leaves_the_index_leaves_no_word_and_no_vector_of_it_behind() {
     t.store.wipe_heritage_index().unwrap();
     assert!(!word_index_holds(&t, "zanzibar") && !word_index_holds(&t, "certificate"));
     assert_eq!(common::wal_len(&t.path), 0, "the log still holds the pages as they were");
-    let vectors: Vec<Vec<u8>> = raw(&t.path)
-        .prepare("SELECT vectors FROM chunk_vec_vector_chunks00")
-        .unwrap()
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .map(Result::unwrap)
-        .collect();
-    assert!(vectors.iter().flatten().all(|byte| *byte == 0), "a vector of a removed file is still in the store");
+    let vectors = "SELECT (SELECT count(*) FROM chunk_vector) + (SELECT count(*) FROM chunk_code)";
+    let left: i64 = raw(&t.path).query_row(vectors, [], |row| row.get(0)).unwrap();
+    assert_eq!(left, 0, "a vector of a removed file is still in the store");
 }
 
 #[test]
@@ -395,13 +390,14 @@ fn alone() -> RwLockWriteGuard<'static, ()> {
     INDEXES.write().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Of 100 searches, 95 take less than a second. The first one fills the page cache and is always slow, so
-/// among only 20 searches a single pause of the computer would decide the result.
+/// Of 100 searches, 95 take less than a second. The app records each search, and SQLite then empties the page cache of
+/// the reader, so a search is timed after such a write.
 #[allow(clippy::print_stderr, reason = "a measurement, shown with --nocapture")]
-fn assert_p95_under_one_second(name: &str, search: impl Fn() -> usize) {
+fn assert_p95_under_one_second(name: &str, store: &Store, search: impl Fn() -> usize) {
     let _alone = alone();
     let mut samples: Vec<_> = (0..100)
-        .map(|_| {
+        .map(|n| {
+            store.append(entry(n)).unwrap();
             let started = std::time::Instant::now();
             assert_ne!(search(), 0);
             started.elapsed()
@@ -464,7 +460,7 @@ fn search_p95_over_200_000_keyword_chunks_stays_under_one_second() {
         t.store.index_files_batch(&files).unwrap();
     }
     drop(building);
-    assert_p95_under_one_second("keyword", || t.store.keyword_search("ISO 9001 yard", 20).unwrap().len());
+    assert_p95_under_one_second("keyword", &t.store, || t.store.keyword_search("ISO 9001 yard", 20).unwrap().len());
 }
 
 fn index_200_000_vector_chunks(store: &Store) {
@@ -518,12 +514,64 @@ fn index_200_000_vector_chunks(store: &Store) {
     }
 }
 
+/// The short codes choose which passages are compared in full, so a bad choice would hide the right one (ADR-0095).
+#[test]
+fn fr_13_a_search_by_meaning_finds_what_a_comparison_with_every_passage_finds() {
+    // Forty subjects with 75 passages each. A passage stands near its subject, and so does a question.
+    let mut seed = 7_u64;
+    let mut noise = |size: f32| -> Vec<f32> {
+        let mut next = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            f32::from(i16::from_ne_bytes([seed.to_be_bytes()[0], seed.to_be_bytes()[1]])) / 32_768.0 * size
+        };
+        (0..EMBEDDING_DIM).map(|_| next()).collect()
+    };
+    let near =
+        |subject: &[f32], noise: Vec<f32>| -> Vec<f32> { subject.iter().zip(noise).map(|(a, b)| a + b).collect() };
+    let subjects: Vec<Vec<f32>> = (0..40).map(|_| noise(1.0)).collect();
+    let vectors: Vec<Vec<f32>> = (0..3_000).map(|n| near(&subjects[n % 40], noise(1.5))).collect();
+    let chunks: Vec<NewChunk<'_>> = vectors
+        .iter()
+        .map(|vector| NewChunk {
+            page: None,
+            heading_path: &[],
+            text: "A passage.",
+            goes_on: false,
+            embedding: Some(vector),
+        })
+        .collect();
+    let t = temp_store();
+    let file = SourceFile {
+        file_id: uuid7(7),
+        folder_id: uuid7(900),
+        path: Path::new("/records/all.md"),
+        sha256: &sha(1),
+        size: 64,
+        modified_at: ts("2026-11-01T09:00:00Z"),
+        margins: "",
+    };
+    let stored = t.store.index_file(&file, &chunks).unwrap();
+    let cosine = |a: &[f32], b: &[f32]| {
+        let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| f64::from(*a) * f64::from(*b)).sum::<f64>();
+        dot(a, b) / (dot(a, a) * dot(b, b)).sqrt()
+    };
+    for (subject, limit) in subjects.iter().step_by(8).zip([1, 20, 20, 70, 70]) {
+        let question = near(subject, noise(1.5));
+        let mut all: Vec<(f64, i64)> =
+            vectors.iter().zip(&stored).map(|(vector, rowid)| (cosine(&question, vector), *rowid)).collect();
+        all.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let closest: Vec<i64> = all.iter().take(limit).map(|(_, rowid)| *rowid).collect();
+        let found = t.store.vector_search(&question, u32::try_from(limit).unwrap()).unwrap();
+        assert_eq!(rowids(&found), closest);
+    }
+}
+
 #[test]
 fn search_p95_over_200_000_vector_chunks_stays_under_one_second() {
     let t = temp_store();
     index_200_000_vector_chunks(&t.store);
     let query = axis(0);
-    assert_p95_under_one_second("vector", || t.store.vector_search(&query, 20).unwrap().len());
+    assert_p95_under_one_second("vector", &t.store, || t.store.vector_search(&query, 20).unwrap().len());
 }
 
 #[test]
@@ -540,7 +588,7 @@ fn search_reopened_vector_index_answers_the_first_query_under_one_second() {
     let started = std::time::Instant::now();
     let hits = store.vector_search(&axis(0), 20).unwrap();
     let elapsed = started.elapsed();
-    eprintln!("reopen with vector warm: {open_elapsed:?}; first vector query after reopen: {elapsed:?}");
+    eprintln!("reopen: {open_elapsed:?}; first vector query after it: {elapsed:?}");
     assert_ne!(hits.len(), 0);
     assert!(elapsed < std::time::Duration::from_secs(1), "first query {elapsed:?}");
     drop(dir);

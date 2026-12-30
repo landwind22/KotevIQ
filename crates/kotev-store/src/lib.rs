@@ -192,7 +192,6 @@ impl Store {
         set_page_cache(&conn)?;
         conn.set_prepared_statement_cache_capacity(128);
         vec::register(&conn)?;
-        index::warm_vector_cache(&conn)?;
         Ok(conn)
     }
 
@@ -258,9 +257,9 @@ impl Store {
     }
 }
 
-/// SQLCipher's default page cache is 2 MiB. A 200,000-chunk vector scan then decrypts the
-/// same pages on every query. One gibibyte holds that scan's working set after the first read.
-const PAGE_CACHE_KIB: i64 = -1_048_576;
+/// The most memory that each connection keeps for decrypted pages. A search in 200,000 passages reads 28 MiB of codes
+/// (ADR-0095). SQLCipher's default of 2 MiB would drop them while the same search still needs them.
+const PAGE_CACHE_KIB: i64 = -65_536;
 
 fn set_page_cache(conn: &Connection) -> PortResult<()> {
     conn.pragma_update(None, "cache_size", PAGE_CACHE_KIB).map_err(db("set the store page cache"))

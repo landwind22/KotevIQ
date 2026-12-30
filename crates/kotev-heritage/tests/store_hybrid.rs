@@ -41,7 +41,9 @@ fn uc_04_hybrid_search_runs_over_the_real_1024_dim_cosine_store_and_fuses_keywor
     let store = Store::open_in_memory(Arc::new(FakeDigest)).unwrap();
     let v0 = basis(0);
     let v1 = basis(1);
-    let v2 = basis(2);
+    // Closer to the question than passage 0 is, so the order of the three does not rest on a tie.
+    let mut v2 = basis(2);
+    v2[1] = 0.2;
     let headings = vec!["Section 4".to_owned(), "Certificates".to_owned()];
     let chunks = [
         NewChunk {
@@ -85,8 +87,7 @@ fn uc_04_hybrid_search_runs_over_the_real_1024_dim_cosine_store_and_fuses_keywor
     assert_eq!(semantic_only[0].keyword_rank, None);
     assert_eq!(semantic_only[0].vector_rank, Some(1));
 
-    // Query matching keyword on chunk 0 and chunk 1 ("ISO") while vector points at chunk 1:
-    // RRF ranks chunk 1 first with both retrievers contributing.
+    // The words find chunks 0 and 1, in this order. The vector finds chunk 1 first and chunk 0 last, so chunk 1 wins.
     let fused = hybrid_search(&store, Some(&FixedEmbedder(v1)), "ISO", 3).unwrap();
     assert_eq!(fused[0].chunk_rowid, rowids[1]);
     assert!(fused[0].keyword_rank.is_some());

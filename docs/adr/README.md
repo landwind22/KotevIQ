@@ -105,6 +105,7 @@ it.
 | [ADR-0092](ADR-0092-a-search-warns-of-a-file-before-its-words-are-used-again-and-a-person-lifts-the-warning.md) | A search warns of a file before its words are used again, and a person lifts the warning | accepted | AI agent; owner review pending |
 | [ADR-0093](ADR-0093-the-reference-library-is-one-signed-file-that-is-searched-apart-and-never-counts-as-proof.md) | The Reference Library is one signed file that is searched apart and never counts as proof | accepted | AI agent; owner review pending |
 | [ADR-0094](ADR-0094-two-people-score-a-released-bid-without-knowing-which-version-they-read.md) | Two people score a released bid without knowing which version they read | accepted | AI agent; owner review pending |
+| [ADR-0095](ADR-0095-a-short-code-chooses-which-passages-a-search-by-meaning-compares.md) | A one-bit code chooses the 500 passages whose whole vectors a search by meaning compares | accepted | AI agent; owner review pending |
 
 ## Write a new record
 

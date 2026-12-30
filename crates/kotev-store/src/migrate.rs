@@ -41,6 +41,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0031_what_a_search_warns_of.sql"),
     include_str!("../migrations/0032_the_library_is_searched.sql"),
     include_str!("../migrations/0033_the_blind_test.sql"),
+    include_str!("../migrations/0034_a_short_code_finds_a_vector.sql"),
 ];
 
 pub(crate) fn to_latest(conn: &mut Connection) -> PortResult<()> {
@@ -197,6 +198,40 @@ mod tests {
             .query_row("SELECT count(*) FROM chunk_fts WHERE chunk_fts MATCH '\"legacy\"'", [], |row| row.get(0))
             .unwrap();
         assert_eq!((remaining_chunks, remaining_fts), (0, 0));
+    }
+
+    #[test]
+    fn migration_0034_keeps_each_vector_and_writes_its_signs_as_a_code() {
+        let mut conn = connection();
+        to_version(&mut conn, 33).unwrap();
+        conn.execute_batch(
+            "INSERT INTO source_file (file_id, folder_id, path, sha256, size, modified_at)
+             VALUES ('f1', 'd1', '/docs/f1', '00', 10, 1);
+             INSERT INTO chunk (file_id, page, text) VALUES ('f1', 1, 'first'), ('f1', 2, 'read before the model ran'),
+                                                            ('f1', 3, 'third');",
+        )
+        .unwrap();
+        // The signs of the first vector are +, -, +, - and so on, and those of the third are all +.
+        let blob = |other: f32| -> Vec<u8> {
+            (0..1024).flat_map(|n| if n % 2 == 0 { 0.5_f32 } else { other }.to_le_bytes()).collect()
+        };
+        for (rowid, vector) in [(1_i64, blob(-0.5)), (3, blob(0.5))] {
+            conn.execute("INSERT INTO chunk_vec (rowid, embedding) VALUES (?1, ?2)", rusqlite::params![rowid, vector])
+                .unwrap();
+        }
+        to_latest(&mut conn).unwrap();
+        let sql =
+            "SELECT chunk_rowid, embedding, code FROM chunk_vector JOIN chunk_code USING (chunk_rowid) ORDER BY 1";
+        let mut kept = conn.prepare(sql).unwrap();
+        let kept: Vec<(i64, Vec<u8>, Vec<u8>)> = kept
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(kept, [(1, blob(-0.5), vec![0b0101_0101; 128]), (3, blob(0.5), vec![0xFF; 128])]);
+        conn.execute("DELETE FROM source_file", []).unwrap();
+        let left = "SELECT (SELECT count(*) FROM chunk_vector) + (SELECT count(*) FROM chunk_code)";
+        assert_eq!(conn.query_row(left, [], |row| row.get::<_, i64>(0)).unwrap(), 0);
     }
 
     #[test]

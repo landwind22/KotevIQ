@@ -248,17 +248,12 @@ the older shipped args on side A:
   temperature `85.0°C` median (range `79.0–93.0°C`). Batch embedding is CPU-compute-bound rather
   than DRAM-bandwidth-bound.
 - **End-to-end search latency caveat:** Query embedding uses `~64 ms` of the 1-second p95 search
-  latency budget (200,000 chunks). On this PC, `search_p95_over_200_000_vector_chunks_stays_under_one_second`
-  measured vector-scan p95 `397 ms` in release (one run) and a debug median of `400 ms` (range
-  `383 to 423 ms`, five runs) after the store page cache rose to 1 GiB. Before the reader warmed
-  the vector table at open, the first query after reopen was `2.04 s` in debug (one run). After
-  that warm, `search_reopened_vector_index_answers_the_first_query_under_one_second` measured
-  reopen at `2.03 s` and the first query at `251 ms` in debug (one run). Keyword p95 over
-  200,000 chunks was `243 ms` in debug (one run). These numbers are the store scan only. They
-  do not include query embedding. **They hold only while nothing is written between two searches.** The app
-  records each search, which empties the reader's page cache. With one audit entry written before each search,
-  8 vector scans took `3.3` to `3.9 s` in debug, so the app misses the target at this size (G-29 in
-  [the production gaps](production-gaps.md)).
+  latency budget (200,000 chunks). The store scan takes a p95 of `256 ms` and a median of `124 ms` in debug
+  (100 searches, one run, 30 December 2026), with an audit entry written before each search as the app does. The
+  first search after the store opens took `223 ms`. Keyword p95 over 200,000 chunks was `253 ms`. These numbers do
+  not include query embedding. A search compares the whole vectors of the 500 passages with the closest one-bit codes
+  ([ADR-0095](adr/ADR-0095-a-short-code-chooses-which-passages-a-search-by-meaning-compares.md)). Before that change
+  it compared every vector, and took `3.3` to `3.9 s`.
 - **Dense chunk batch limit and live retrieval check:** Under bare `--embeddings` (`512`-token
   default micro-batch), a dense 1,200-character EPC chunk (`640` tokens) failed with HTTP `400`;
   shipped `--embeddings --ubatch-size 2048 --batch-size 2048` returned HTTP `200` (`1,024` dims,
