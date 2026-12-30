@@ -36,7 +36,7 @@ function BucketEntryRow({ entry, tender, lng, onWaived, onOutcome }: { entry: Bu
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <p className="font-medium">{entry.kind === "missing_document" ? entry.item.brief : entry.requirement.quote}</p>
         {entry.scoreImpactBp > 0 && (
-          <span className="shrink-0 rounded-sm border border-rule-strong bg-paper px-1.5 py-0.5 font-mono font-semibold text-ink text-xs">
+          <span className="rounded-sm border border-rule-strong bg-paper px-1.5 py-0.5 font-mono font-semibold text-ink text-xs">
             {t("bucket.scoreImpact", { pct: formatPercent(entry.scoreImpactBp, lng) })}
           </span>
         )}
