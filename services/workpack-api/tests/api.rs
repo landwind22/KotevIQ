@@ -18,12 +18,12 @@ use kotev_domain::ids::{DeviceId, EventId, WorkpackId};
 use kotev_domain::tender::Sha256Hex;
 use kotev_testkit::fixtures::{self, id};
 use kotev_workpack_api::api::{
-    IDLE_TIMEOUT, MAX_CONCURRENT_REQUESTS, REQUEST_TIMEOUT, REQUESTS_PER_DEVICE, ROOM_TIMEOUT, SLOWEST_LINK,
+    IDLE_TIMEOUT, INDEX_PAGE, MAX_CONCURRENT_REQUESTS, REQUEST_TIMEOUT, REQUESTS_PER_DEVICE, ROOM_TIMEOUT, SLOWEST_LINK,
 };
 use kotev_workpack_api::auth::{
     CONTENT_SHA256_HEADER, DEVICE_HEADER, MAX_CLOCK_SKEW_MS, SIGNATURE_HEADER, TIMESTAMP_HEADER,
 };
-use kotev_workpack_api::{App, FsStore, IndexEntry, MemoryStore, ObjectName, Put, Registry, Store, StoreError, router};
+use kotev_workpack_api::{App, IndexEntry, MemoryStore, ObjectName, Put, Registry, Store, StoreError, router};
 use tokio::task::JoinHandle;
 use tower::ServiceExt as _;
 
@@ -964,6 +964,28 @@ async fn a_reply_that_nobody_reads_is_cut_off_and_its_memory_is_free_again() {
     );
 }
 
+/// A PC with a long list that asks for it again and again, and reads none of the replies, uses up its own turns only.
+#[tokio::test(start_paused = true)]
+async fn a_list_that_nobody_reads_counts_for_the_pc_that_asked() {
+    let store = Arc::new(MemoryStore::new());
+    let org = Org::new(store.clone());
+    for n in 0..INDEX_PAGE as u64 {
+        store.put(team_workpack(), ObjectName::SectionVersion(fixtures::version(n + 1)), &[7], n + 1).unwrap();
+    }
+    let path = index_path(team_workpack());
+    let index = |device| org.call(device, Method::GET, &path, Vec::new());
+    let mut unread = Vec::new();
+    for _ in 0..REQUESTS_PER_DEVICE {
+        unread.push(index(&org.bid_manager).await);
+    }
+    assert!(unread.iter().all(|reply| reply.status() == StatusCode::OK));
+    assert_eq!(index(&org.bid_manager).await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(index(&org.hse_lead).await.status(), StatusCode::OK, "and holds up nobody else");
+    let page = bytes(unread.remove(0)).await;
+    assert!(page.len() > 64 * 1024, "a reply that waits for its reader: {} bytes", page.len());
+    assert_eq!(index(&org.bid_manager).await.status(), StatusCode::OK, "one reply was read");
+}
+
 /// One piece now and then is not enough to hold the memory for as long as the whole file would take.
 #[tokio::test(start_paused = true)]
 async fn a_reply_that_is_read_too_slowly_is_cut_off() {
@@ -1042,9 +1064,13 @@ async fn a_pc_that_leaves_the_team_during_its_upload_stores_nothing() {
     assert_eq!(store.index(team_workpack(), None, 9).unwrap(), vec![]);
 }
 
-/// `/healthz` says that the server runs, and `/readyz` that it can store an upload.
+/// `/healthz` says that the server runs, and `/readyz` that it can store an upload. The server asks for the free space
+/// only on Unix, where it is hosted.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_full_store_refuses_uploads_with_507_and_is_not_ready() {
+    use kotev_workpack_api::FsStore;
+
     let dir = tempfile::tempdir().unwrap();
     let probe = |path: &str| Request::builder().uri(path).body(Body::empty()).unwrap();
     for (min_free, put, ready) in [

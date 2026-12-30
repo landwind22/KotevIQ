@@ -80,7 +80,7 @@ Copy the volume and the registry each day. The server can go on running: an obje
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 docker run --rm -v koteviq_workpack_data:/data:ro docker.io/library/nginx:1.30-alpine \
   tar -C /data -cf - workpacks deleted > "workpacks-$stamp.tar" &&
-  tar -tf "workpacks-$stamp.tar" | grep '^workpacks/.*/events/' > /dev/null &&
+  tar -tf "workpacks-$stamp.tar" | grep '^workpacks/.*/events/.*json$' > /dev/null &&
   sha256sum "workpacks-$stamp.tar" > "workpacks-$stamp.tar.sha256" &&
   sudo cp /etc/koteviq/registry.json "registry-$stamp.json" &&
   echo "backup $stamp is complete"
@@ -111,17 +111,17 @@ Do this when the disk is lost or damaged. Try it once before the first client us
      sh -c 'rm -rf /data/workpacks && tar -C /data -xf - && chown -R 65532:65532 /data' < workpacks-20270105T010000Z.tar
    ```
 
-3. Put `registry.json` back if it is lost too. Then list in `former_device_ids` every PC that left since the first event
-   of a Work Pack. Without that, the server refuses the events of those PCs.
+3. Put `registry.json` back if it is lost too. The copy is as old as the backup, so make each change of
+   [the PCs](#when-a-pc-joins-or-leaves) again that the client asked for since then: the PCs that joined, those that left,
+   and a new Authority's PC. Move the ID of a PC that left, and do not only add it to `former_device_ids`. The server does
+   not start while an ID is in both lists. Then check that `former_device_ids` names every PC that left since the first
+   event of a Work Pack. Without that, the server refuses the events of those PCs.
 4. Start the service with `docker compose up -d`, and check that `/readyz` answers `200`.
 5. Ask the client to close KotevIQ on every PC, start it again and sync, the Authority's PC first. Each PC puts back what
    the backup lacks and it still holds
    (`adr_0090_after_a_restore_one_sync_brings_back_what_the_backup_lacks_also_from_a_pc_that_is_gone`). It also takes out
    the sealed keys of the tenders that were deleted since the backup. It looks for those once after each start.
-6. Ask the Authority to open **Operations**, **Keys and recovery**, **Change the recovery kit**, and to select **Check the
-   kit in use**. If the kit was changed after the backup, the keys on the server are sealed for the old kit again, and only
-   this step moves them. No PC reports it.
-7. List the tenders that have a sealed key on the server, and ask the Authority whether they still have each of them. The
+6. List the tenders that have a sealed key on the server, and ask the Authority whether they still have each of them. The
    app shows the ID of a tender under **Copy the tender ID**:
 
    ```bash
@@ -131,7 +131,12 @@ Do this when the disk is lost or damaged. Try it once before the first client us
 
    A tender that the Authority deleted is on the list while a PC of its team has not synced yet. Until that PC does, the
    deletion is not finished.
-8. Ask the client whether a PC was lost since the backup, before it synced with another PC. What only that PC held is
+7. Ask the Authority to join every other tender of that list that their PC does not show, under **Join a tender by its
+   ID**. With the hosted service a PC knows only the tenders that it joined, and the next step checks no others.
+8. Then ask the Authority to open **Operations**, **Keys and recovery**, **Change the recovery kit**, and to select
+   **Check the kit in use**. If the kit was changed after the backup, the keys on the server are sealed for the old kit
+   again, and only this step moves them. No PC reports it.
+9. Ask the client whether a PC was lost since the backup, before it synced with another PC. What only that PC held is
    gone.
 
 ## Watch it

@@ -923,6 +923,7 @@ async fn get_index(State(app): State<App>, path: Segments<String>, request: Requ
     let registry = app.registry().await;
     let caller = app.authenticate_without_body(&registry, &parts, body).await?;
     App::role(&registry, workpack_id, caller.device_id)?;
+    let turn = Arc::clone(&caller.turn);
     let mut entries = app.store(&caller, move |store| store.index(workpack_id, after, INDEX_PAGE + 1)).await?;
     let more = entries.len() > INDEX_PAGE;
     entries.truncate(INDEX_PAGE);
@@ -933,7 +934,9 @@ async fn get_index(State(app): State<App>, path: Segments<String>, request: Requ
         .collect();
     let body =
         serde_json::to_vec(&serde_json::json!({ "items": items, "next": next })).map_err(|_| ApiError::Internal)?;
-    Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
+    // The request counts until its reply was read, or one PC could fill all the places with replies that it leaves.
+    let bytes = Bytes::from_owner(Held { bytes: body, _room: None, _turn: Some(turn) });
+    Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
 }
 
 async fn delete_workpack(
