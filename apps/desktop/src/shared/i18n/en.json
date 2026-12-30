@@ -36,6 +36,7 @@
       "n19": "The clock of this PC looks more than 10 minutes wrong. Set it right before you rely on a deadline.",
       "n17": "Part of the last sync failed a check and was left out. Tell the Authority.",
       "n17Named": "The last sync left out {{objects}}, which failed a check. Tell the Authority.",
+      "newerApp": "Changes from a newer version of KotevIQ that this PC cannot read: {{n}}. Update KotevIQ on this PC, and they come in with the next sync. If it is up to date, tell the Authority.",
       "succession": "Changes of the Authority's PC still to check: {{n}}. Sync again, and tell the Authority if this message stays.",
       "failure": "The last sync did not finish ({{code}})."
     },
@@ -851,6 +852,7 @@
     "integrityN17Ok": "Everything passed its checks",
     "integrityN17Warn": "Part of it was left out ({{code}})",
     "integrityN17Named": "Left out: {{objects}}",
+    "integrityNewerApp": "Update KotevIQ to read {{n}} more",
     "contestedFallback": "failed a check",
     "integritySuccession": "Changes of the Authority's PC to check",
     "scheduleTitle": "Planned reminders",

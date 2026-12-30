@@ -665,6 +665,7 @@ const Pass = z.strictObject({
   succession_unchecked: z.int().nonnegative(),
   failure: CommandError.nullable(),
   n_17_objects: z.array(z.string()),
+  from_a_newer_app: z.int().nonnegative(),
 });
 
 export const SyncStatus = z.strictObject({
@@ -1157,6 +1158,7 @@ const SyncIntegrity = z.strictObject({
   workpack_store_mode: z.enum(["hosted_api", "shared_folder"]),
   last_pass_failure: ErrorCode.nullable(),
   n_17_objects: z.array(z.string()),
+  from_a_newer_app: z.int().nonnegative(),
 });
 
 export const AlertsDelivery = z.strictObject({

@@ -36,6 +36,7 @@
       "n19": "L’horloge de ce PC semble décalée de plus de 10 minutes. Réglez-la avant de vous fier à une échéance.",
       "n17": "Une partie de la dernière synchronisation a échoué à un contrôle et a été écartée. Prévenez l’Autorité.",
       "n17Named": "La dernière synchronisation a écarté {{objects}}, qui a échoué à un contrôle. Prévenez l’Autorité.",
+      "newerApp": "Changements d’une version plus récente de KotevIQ que ce PC ne peut pas lire : {{n}}. Mettez KotevIQ à jour sur ce PC : ils arrivent avec la synchronisation suivante. S’il est à jour, prévenez l’Autorité.",
       "succession": "Changements du PC de l’Autorité encore à vérifier : {{n}}. Synchronisez de nouveau et prévenez l’Autorité si ce message persiste.",
       "failure": "La dernière synchronisation n’a pas abouti ({{code}})."
     },
@@ -851,6 +852,7 @@
     "integrityN17Ok": "Tout a passé les contrôles",
     "integrityN17Warn": "Une partie a été écartée ({{code}})",
     "integrityN17Named": "Écarté : {{objects}}",
+    "integrityNewerApp": "Mettez KotevIQ à jour pour lire {{n}} de plus",
     "contestedFallback": "échec d’un contrôle",
     "integritySuccession": "Changements du PC de l’Autorité à vérifier",
     "scheduleTitle": "Rappels prévus",

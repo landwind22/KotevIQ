@@ -359,6 +359,17 @@ struct Cleared {
 }
 
 impl SyncReport {
+    /// The events that a newer version of the app wrote. They come in by themselves once this PC has that version, so
+    /// they raise no N-17 (ADR-0096).
+    pub fn from_a_newer_app(&self) -> BTreeSet<&ObjectName> {
+        self.pull_reports().flat_map(|report| report.from_a_newer_app.keys()).collect()
+    }
+
+    /// The objects that were refused for good.
+    pub fn refused_for_good(&self) -> BTreeSet<&ObjectName> {
+        self.pull_reports().flat_map(|report| &report.refused).map(|(name, _)| name).collect()
+    }
+
     /// N-17: something synced was refused for good or by the tender rules, a removed PC is
     /// still writing, the fold reports something new (a fork, a contested statement, a change
     /// of sequencer, a cut or an invalid order), a Work Pack's pull failed, or the Work Pack has
@@ -366,12 +377,10 @@ impl SyncReport {
     pub fn raises_n_17(&self) -> bool {
         self.unreachable_for_over_an_hour
             || !self.failed.is_empty()
-            || self.pull_reports().any(|report| {
-                !report.refused.is_empty()
-                    || !report.rejected.is_empty()
-                    || !report.removed.is_empty()
-                    || !report.reports.is_empty()
-            })
+            || !self.refused_for_good().is_empty()
+            || self
+                .pull_reports()
+                .any(|report| !report.rejected.is_empty() || !report.removed.is_empty() || !report.reports.is_empty())
     }
 
     /// The changes of sequencer the fold newly left unchecked in this round's pulls, a sign that a

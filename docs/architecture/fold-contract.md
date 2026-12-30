@@ -266,7 +266,9 @@ Unit 2a (the fold, by the unit 2a delegate, 2026-11-28; none yet accepted by the
 `crates/kotev-domain/src/fold.rs` and `state.rs`; tests `crates/kotev-domain/tests/fold_*.rs`.
 
 1. **One version field.** The payload's `v` is renamed `rules` (`RULES_VERSION = 1`); `open`
-   refuses any other. There is no separate body schema version.
+   refuses any other. There is no separate body schema version. `open` also refuses a kind of event or a field
+   that this build does not know, with the same error
+   ([ADR-0096](../adr/ADR-0096-an-event-of-a-newer-version-asks-for-an-update-and-raises-no-alarm.md)).
 2. **`order` is a payload field of every statement**, empty unless the sequencer's software
    wrote it. The fold reads it only for spine events.
 3. **The author's office is a payload field** (`office: Role`). `open` checks `(device, key,

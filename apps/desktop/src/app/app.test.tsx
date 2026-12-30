@@ -38,6 +38,7 @@ describe("App shell", () => {
       succession_unchecked: 2,
       failure: { code: "unavailable", message: "offline" },
       n_17_objects: ["directory/4.json"],
+      from_a_newer_app: 0,
     };
     await renderApp({ world, path: at("desk") });
     const alert = await screen.findByRole("alert", { name: "Sync and clock warnings" });
@@ -45,6 +46,27 @@ describe("App shell", () => {
     expect(alert.textContent).toContain("The last sync left out directory/4.json, which failed a check");
     expect(alert.textContent).toContain("Changes of the Authority's PC still to check: 2");
     expect(alert.textContent).toContain("unavailable");
+  });
+
+  it("adr_0096_changes_of_a_newer_version_ask_for_an_update_and_not_for_the_authority", async () => {
+    const world = sampleWorld();
+    world.sync.last_pass = {
+      at: Date.parse("2027-02-26T08:54:00Z"),
+      n_17: false,
+      n_19: false,
+      succession_unchecked: 0,
+      failure: null,
+      n_17_objects: [],
+      from_a_newer_app: 3,
+    };
+    world.alertsDelivery.sync_integrity.from_a_newer_app = 3;
+    await renderApp({ world, path: at("alerts") });
+    const alert = await screen.findByRole("alert", { name: "Sync and clock warnings" });
+    expect(alert.textContent).toContain("Changes from a newer version of KotevIQ that this PC cannot read: 3. Update");
+    expect(alert.textContent).not.toContain("failed a check");
+    expect(await screen.findByText("Update KotevIQ to read 3 more")).toBeTruthy();
+    expect(screen.queryByText("Everything passed its checks")).toBeNull();
+    await expectNoAxeViolations();
   });
 
   it("shows the approved privacy wording word for word", async () => {
@@ -315,6 +337,7 @@ describe("App shell", () => {
       n_19: false,
       succession_unchecked: 0,
       n_17_objects: [],
+      from_a_newer_app: 0,
     };
     world.sync.last_pass = { ...pass, failure: { code: "not_found", message: "" } };
     await renderApp({ world, path: at("desk") });

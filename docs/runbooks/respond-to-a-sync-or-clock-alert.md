@@ -14,6 +14,15 @@ pass failed, if it did. The interface can read them from the sync status
 The window banner and the Alerts screen show N-17, N-19, succession, and a failed pass. When
 the pass refused an object for good, they name that object.
 
+## Changes from a newer version of KotevIQ
+
+When another PC of the team has a newer version, it can write changes that this PC does not know. The banner counts them
+and asks for an update. This is no N-17.
+
+1. Update KotevIQ on this PC.
+2. Sync. The changes come in with that sync, and nothing is lost meanwhile.
+3. If the PC has the newest version already, tell the Authority: a PC of the team writes something that no version knows.
+
 ## N-17: what a PC repairs by itself
 
 Someone who can write to the shared folder can delete or overwrite a file in it. One such change

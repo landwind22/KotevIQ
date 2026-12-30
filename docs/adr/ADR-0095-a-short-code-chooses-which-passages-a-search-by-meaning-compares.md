@@ -46,7 +46,9 @@ Published measurements say what this costs. On one benchmark, `bge-m3` scored 59
 alone, and 59.62 with codes and a second look at the best 100 ([HAKARI-Bench](https://arxiv.org/abs/2606.22778), a
 preprint, nDCG@10, read on 30 December 2026). KotevIQ looks at 500.
 
-RECALL_PARAGRAPH
+Nobody has measured it on an archive of KotevIQ yet. The test compares the two ways of searching over made-up vectors,
+which proves that the search is put together correctly, and not how often a real passage is missed. The past bids of a
+pilot can show that.
 
 ## Consequences
 

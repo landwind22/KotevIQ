@@ -96,6 +96,8 @@ pub struct PassView {
     pub failure: Option<CommandError>,
     /// Object names this pass refused for good. Empty when N-17 rose for another reason.
     pub n_17_objects: Vec<String>,
+    /// How many [`SyncReport::from_a_newer_app`] names.
+    pub from_a_newer_app: usize,
 }
 
 impl PassView {
@@ -123,19 +125,12 @@ impl PassView {
                 .or(pull_failed)
                 .or(push_failed)
                 .or(delivered.as_ref().err().copied()),
-            n_17_objects: found.map_or_else(Vec::new, n_17_objects),
+            n_17_objects: found.map_or_else(Vec::new, |report| {
+                report.refused_for_good().into_iter().map(|name| name.as_str().to_owned()).collect()
+            }),
+            from_a_newer_app: found.map_or(0, |report| report.from_a_newer_app().len()),
         }
     }
-}
-
-fn n_17_objects(report: &SyncReport) -> Vec<String> {
-    let mut names = BTreeSet::new();
-    for pull in report.pulled.values().chain(report.earlier_pulls.iter().map(|(_, pull)| pull)) {
-        for (name, _) in &pull.refused {
-            names.insert(name.as_str().to_owned());
-        }
-    }
-    names.into_iter().collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -467,6 +462,7 @@ pub struct SyncIntegrityView {
     pub workpack_store_mode: NonEmptyText,
     pub last_pass_failure: Option<ErrorCode>,
     pub n_17_objects: Vec<String>,
+    pub from_a_newer_app: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1254,6 +1250,7 @@ impl App {
                 .unwrap_or(0),
             workpack_store_mode: non_empty(store_mode)?,
             last_pass_failure: last_pass.as_ref().and_then(|p| p.failure.map(|f| f.code)),
+            from_a_newer_app: last_pass.as_ref().map_or(0, |p| p.from_a_newer_app),
             n_17_objects: last_pass.map_or_default(|p| p.n_17_objects),
         };
         Ok(AlertsDeliveryView {
@@ -1984,6 +1981,7 @@ fn display_only(document: &TenderDocument) -> Result<TenderDocument, CommandErro
 
 #[cfg(test)]
 mod tests {
+    use kotev_crypto::directory;
     use kotev_domain::fold::Reports;
     use kotev_domain::ids::EventId;
     use kotev_domain::tender::{DocKind, ReadabilityReport};
@@ -2027,12 +2025,34 @@ mod tests {
             &Ok(()),
         );
         assert_eq!(named.n_17_objects, vec![refused_name.as_str().to_owned()]);
+        assert_eq!((named.n_17, named.from_a_newer_app), (true, 0));
 
         let (sync_failed, due_check_failed) =
             (CommandError::new(ErrorCode::NotEnrolled), CommandError::new(ErrorCode::Unavailable));
         assert_eq!(PassView::of(at, &Err(sync_failed), &Err::<(), _>(due_check_failed)).failure, Some(sync_failed));
         let quiet = Ok(SyncReport::default());
         assert_eq!(PassView::of(at, &quiet, &Err::<(), _>(due_check_failed)).failure, Some(due_check_failed));
+    }
+
+    #[test]
+    fn adr_0096_an_event_of_a_newer_version_asks_for_an_update_and_raises_no_alarm() {
+        let event = kotev_app::ports::ObjectName::event(EventId::from_bytes([3; 32]));
+        let pass = |refused| {
+            let from_a_newer_app = BTreeMap::from([(event.clone(), id(1))]);
+            let pulled = PullReport { refused, from_a_newer_app, ..PullReport::default() };
+            let report = SyncReport {
+                pulled: BTreeMap::from([(WorkpackId::from_bytes([1; 32]), pulled)]),
+                ..SyncReport::default()
+            };
+            let pass = PassView::of(ts("2027-02-02T09:00:00Z"), &Ok(report), &Ok(()));
+            (pass.n_17, pass.n_17_objects, pass.from_a_newer_app)
+        };
+        assert_eq!(pass(vec![]), (false, vec![], 1));
+        let forged = kotev_app::ports::ObjectName::directory(4);
+        assert_eq!(
+            pass(vec![(forged.clone(), directory::UNKNOWN_VERSION)]),
+            (true, vec![forged.as_str().to_owned()], 1)
+        );
     }
 
     fn named(name: &str) -> TenderDocument {

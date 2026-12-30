@@ -124,6 +124,9 @@ function SyncIntegrityBanner() {
         : t("header.syncAlert.n17"),
     );
   }
+  if (pass.from_a_newer_app > 0) {
+    alerts.push(t("header.syncAlert.newerApp", { n: formatCount(pass.from_a_newer_app, lng) }));
+  }
   if (pass.succession_unchecked > 0) {
     alerts.push(t("header.syncAlert.succession", { n: formatCount(pass.succession_unchecked, lng) }));
   }

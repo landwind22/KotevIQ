@@ -7,7 +7,8 @@
     "n_19": false,
     "succession_unchecked": 0,
     "failure": null,
-    "n_17_objects": []
+    "n_17_objects": [],
+    "from_a_newer_app": 0
   },
   "unsent": 0
 }

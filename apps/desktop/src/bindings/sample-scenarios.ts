@@ -215,6 +215,7 @@ function buildFinal24hScenario(): { world: MemoryWorld; now: number } {
       succession_unchecked: 1,
       failure: { code: "unavailable", message: "Work Pack store unreachable while offline" },
       n_17_objects: [],
+      from_a_newer_app: 0,
     },
     unsent: 2,
   };
@@ -240,6 +241,7 @@ function buildFinal24hScenario(): { world: MemoryWorld; now: number } {
     workpack_store_mode: "shared_folder",
     last_pass_failure: "unavailable",
     n_17_objects: [],
+    from_a_newer_app: 0,
   };
   markPastRemindersDelivered(world, now);
   world.finalPolish.suggestions = world.finalPolish.suggestions.map((sg) =>

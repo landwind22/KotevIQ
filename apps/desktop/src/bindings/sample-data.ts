@@ -1072,6 +1072,7 @@ export function sampleAlertsDelivery(ids: SampleIds, tenderTitle: string): WireA
       workpack_store_mode: "hosted_api",
       last_pass_failure: null,
       n_17_objects: [],
+      from_a_newer_app: 0,
     },
   };
 }

@@ -158,6 +158,49 @@ fn f3_an_overwritten_file_in_the_shared_folder_is_refused_and_no_name_holds_two_
     assert_eq!(documents(world.authority), documents(world.hse_lead), "and folds them alike");
 }
 
+/// Another PC of the team has the next version of the app. Nothing is wrong with what it writes, but a PC that was removed
+/// must not hide behind the same words.
+#[test]
+fn adr_0096_an_event_of_a_newer_version_waits_for_an_update_unless_a_removed_pc_wrote_it() {
+    for is_hidden in [false, true] {
+        let (dir, transport) = shared_folder();
+        let world = scripted();
+        let mut team = team_on(world.clone(), &transport);
+        team.replay(&world.events);
+        let (wp, authority, hse, reader) = (team.workpack_id(), world.authority, world.hse_lead, world.bid_manager);
+        let key = team.peer(hse).store.load(ContentKeyId { workpack_id: wp, epoch: 1 }).unwrap().unwrap();
+        let next = br#"{"rules":1,"type":"SomethingNew","body":{"field":true}}"#;
+        let (event_id, bytes) =
+            envelope::seal_any(next, &key, &team.peer(hse).identity, &SeededEntropy::new(3)).unwrap();
+        let name = ObjectName::event(event_id);
+        transport.put(wp, &name, &bytes).unwrap();
+
+        let writer = team.peer(hse).device_id();
+        for _ in 0..2 {
+            let report = team.peer(reader).pull(wp);
+            assert_eq!(report.from_a_newer_app, BTreeMap::from([(name.clone(), writer)]), "each pull asks for it");
+            assert_eq!((report.refused, report.stored), (vec![], vec![]));
+            assert_eq!(transport.get(wp, &name).unwrap(), bytes, "it stays where it is");
+        }
+
+        let old_pc = team.hand_over(hse, id(203));
+        if is_hidden {
+            // The reader learns of the rotation, and not of the directory that lists the old PC as inactive.
+            let peer = team.peer(authority);
+            peer.sync.rotate_key(wp, &peer.actor(), [old_pc.device_id()].into()).unwrap();
+        }
+        team.peer(authority).sync.push();
+        team.peer(authority).pull(wp);
+        if is_hidden {
+            let newest = dir.path().join(wp.to_string()).join(ObjectName::directory(2).as_str());
+            fs::remove_file(newest).unwrap();
+        }
+        let report = team.peer(reader).pull(wp);
+        assert_eq!(report.from_a_newer_app, BTreeMap::new(), "hidden: {is_hidden}");
+        assert!(report.refused.contains(&(name, envelope::UNKNOWN_SCHEMA)), "hidden: {is_hidden}: {report:?}");
+    }
+}
+
 #[test]
 fn a_removed_pc_that_back_dates_an_event_under_its_old_key_changes_nothing_on_any_pc() {
     let (_dir, transport) = shared_folder();

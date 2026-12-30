@@ -206,6 +206,10 @@ pub struct PullReport {
     /// grant slot of the tender's key when no grant of it reaches this PC ([`KEY_NOT_GRANTED`]).
     /// The shell raises N-17 for these.
     pub refused: Vec<(ObjectName, PortError)>,
+    /// Events that this version of the app does not know ([`envelope::UNKNOWN_SCHEMA`]), each with the PC that signed it.
+    /// They are fetched again on the next pull, and open once this PC has the newer version. One of a PC that was removed
+    /// from the tender or that the directory no longer lists as active is in `refused`: nobody updates for it (ADR-0096).
+    pub from_a_newer_app: BTreeMap<ObjectName, DeviceId>,
     /// Events that opened but could not be stored. They are fetched again on the next pull.
     pub failed: Vec<(EventId, AppError)>,
     /// Events, section files, the directory and key grants this PC held or granted that the
@@ -1079,8 +1083,14 @@ impl WorkPackSync {
                 _ => None,
             }));
         }
+        if !report.from_a_newer_app.is_empty() {
+            let removed = self.service.view(workpack_id)?.state.removed_devices;
+            report.from_a_newer_app.retain(|_, writer| directory.is_active(*writer) && !removed.contains(writer));
+        }
         for (name, error) in not_taken {
-            report.not_taken(name, error);
+            if !report.from_a_newer_app.contains_key(&name) {
+                report.not_taken(name, error);
+            }
         }
         let listed_events: BTreeSet<EventId> = listed
             .iter()
@@ -1159,6 +1169,10 @@ impl WorkPackSync {
                     let event = bytes.and_then(|bytes| {
                         let opened = envelope::open(&bytes, workpack_id, event_id, directory, self.vault.as_ref());
                         let event = opened.or_else(|error| {
+                            if error == envelope::UNKNOWN_SCHEMA {
+                                let writer = envelope::verify(&bytes, workpack_id, event_id, directory)?.device_id;
+                                report.from_a_newer_app.insert(name.clone(), writer);
+                            }
                             // Only a PC of the Authority writes a rotation. What another PC wrote must not hold up a
                             // change of the kit.
                             let unopened = envelope::of_the_authority(&bytes, workpack_id, event_id, directory);

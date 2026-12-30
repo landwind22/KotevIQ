@@ -61,6 +61,32 @@ function ClockDriftLabel({ si, lng }: { si: AlertsDelivery["sync_integrity"]; ln
     : t("alerts.integrityClockOk", { min: formatCount(offset, lng) });
 }
 
+const LAST_SYNC_LOOK = {
+  leftOut: { icon: AlertIcon, tile: "border-2 border-nogo bg-nogo-wash", text: "text-nogo" },
+  newerApp: { icon: AlertIcon, tile: "border-2 border-mid bg-mid-wash", text: "text-mid" },
+  ok: { icon: GoIcon, tile: "border-rule bg-paper", text: "text-go" },
+};
+
+function LastSyncTile({ si, lng }: { si: AlertsDelivery["sync_integrity"]; lng: Language }) {
+  const { t } = useTranslation();
+  const newer = si.from_a_newer_app;
+  const { icon: Icon, tile, text } = LAST_SYNC_LOOK[si.n_17 ? "leftOut" : newer > 0 ? "newerApp" : "ok"];
+  const leftOut =
+    si.n_17_objects.length > 0
+      ? t("alerts.integrityN17Named", { objects: si.n_17_objects.join(", ") })
+      : t("alerts.integrityN17Warn", { code: si.last_pass_failure ?? t("alerts.contestedFallback") });
+  return (
+    <div className={`flex flex-col gap-1 border p-3 text-sm ${tile}`}>
+      <dt className="font-medium text-ink-2 text-xs">{t("alerts.integrityN17")}</dt>
+      <dd className={`flex items-center gap-1.5 font-semibold ${text}`}>
+        <Icon />
+        {si.n_17 ? leftOut : newer === 0 && t("alerts.integrityN17Ok")}
+        {newer > 0 && ` ${t("alerts.integrityNewerApp", { n: formatCount(newer, lng) })}`}
+      </dd>
+    </div>
+  );
+}
+
 function IntegrityPanel({ alerts, lng }: { alerts: AlertsDelivery; lng: Language }) {
   const { t } = useTranslation();
   const { sync_integrity: si } = alerts;
@@ -78,21 +104,7 @@ function IntegrityPanel({ alerts, lng }: { alerts: AlertsDelivery; lng: Language
             <ClockDriftLabel si={si} lng={lng} />
           </dd>
         </div>
-        <div
-          className={`flex flex-col gap-1 border p-3 text-sm ${
-            si.n_17 ? "border-2 border-nogo bg-nogo-wash" : "border-rule bg-paper"
-          }`}
-        >
-          <dt className="font-medium text-ink-2 text-xs">{t("alerts.integrityN17")}</dt>
-          <dd className={`flex items-center gap-1.5 font-semibold ${si.n_17 ? "text-nogo" : "text-go"}`}>
-            {si.n_17 ? <AlertIcon /> : <GoIcon />}
-            {si.n_17
-              ? si.n_17_objects.length > 0
-                ? t("alerts.integrityN17Named", { objects: si.n_17_objects.join(", ") })
-                : t("alerts.integrityN17Warn", { code: si.last_pass_failure ?? t("alerts.contestedFallback") })
-              : t("alerts.integrityN17Ok")}
-          </dd>
-        </div>
+        <LastSyncTile si={si} lng={lng} />
         <div
           className={`flex flex-col gap-1 border p-3 text-sm ${
             si.succession_unchecked > 0 ? "border-2 border-mid bg-mid-wash" : "border-rule bg-paper"

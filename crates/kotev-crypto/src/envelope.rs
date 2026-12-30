@@ -87,7 +87,8 @@ pub const UNKNOWN_EPOCH: PortError = PortError::new(PortErrorKind::NotFound, "en
 pub const BAD_CIPHERTEXT: PortError = PortError::new(PortErrorKind::Corrupt, "envelope ciphertext");
 /// The decrypted bytes are not the bytes `content_hash` names.
 pub const CONTENT_HASH: PortError = PortError::new(PortErrorKind::Corrupt, "envelope content hash");
-/// The payload was written under a rules version this build does not know. Update the app.
+/// A listed device signed a payload that this build does not know: another rules version, another kind of event, or a
+/// field that is new. A newer version of the app wrote it. Update the app.
 pub const UNKNOWN_SCHEMA: PortError = PortError::new(PortErrorKind::Invalid, "envelope schema version unknown");
 /// The statement names more than `MAX_AFTER` events, or its previous own event is not among them.
 pub const BAD_LINKS: PortError = PortError::new(PortErrorKind::Corrupt, "envelope statement links");
@@ -96,7 +97,7 @@ pub const WRONG_AUTHOR: PortError = PortError::new(PortErrorKind::Denied, "envel
 /// The body names a sequencer or a successor that the directory lists as no Authority device.
 pub const NOT_AN_AUTHORITY_DEVICE: PortError =
     PortError::new(PortErrorKind::Denied, "envelope names a device that is not an authority device");
-/// The decrypted payload is not an event, or not in the one JSON form an event payload has.
+/// The decrypted payload names no rules version, or is not in the one JSON form an event payload has.
 pub const BAD_PAYLOAD: PortError = PortError::new(PortErrorKind::Corrupt, "envelope payload");
 /// The signing device is not the device the event names as its author.
 pub const WRONG_AUTHOR_DEVICE: PortError = PortError::new(PortErrorKind::Invalid, "envelope author device");
@@ -235,9 +236,36 @@ pub fn seal(
     if !body_fits_envelope(&meta, content, &event.payload) {
         return Err(NOT_ITS_WORK_PACK);
     }
-    let (nonce, ciphertext) = key.encrypt(&associated_data(&meta, content), &payload, entropy)?;
-    let attestation = event.attestation.as_ref();
-    let signature = device.sign(&signed_message(&meta, content, &nonce, &ciphertext, attestation));
+    closed(&meta, &payload, event.attestation.as_ref(), key, device, entropy)
+}
+
+/// What a newer version of the app or a changed client can write: any payload, with none of the checks of [`seal`].
+#[cfg(feature = "test-util")]
+pub fn seal_any(
+    payload: &[u8],
+    key: &ContentKey,
+    device: &DeviceIdentity,
+    entropy: &dyn Entropy,
+) -> PortResult<(EventId, Vec<u8>)> {
+    let ContentKeyId { workpack_id, epoch: key_epoch } = key.id();
+    let device_id = device.device_id();
+    let event_id = names::event_id(workpack_id, key_epoch, device_id, names::content_hash(payload));
+    let meta = EventMeta { event_id, workpack_id, key_epoch, device_id };
+    Ok((event_id, closed(&meta, payload, None, key, device, entropy)?))
+}
+
+/// Encrypts and signs a payload that has passed the checks.
+fn closed(
+    meta: &EventMeta,
+    payload: &[u8],
+    attestation: Option<&Attestation>,
+    key: &ContentKey,
+    device: &DeviceIdentity,
+    entropy: &dyn Entropy,
+) -> PortResult<Vec<u8>> {
+    let content = names::content_hash(payload);
+    let (nonce, ciphertext) = key.encrypt(&associated_data(meta, content), payload, entropy)?;
+    let signature = device.sign(&signed_message(meta, content, &nonce, &ciphertext, attestation));
     let wire = Wire {
         workpack_id: meta.workpack_id,
         key_epoch: meta.key_epoch,
@@ -369,10 +397,12 @@ where
     if version.rules != RULES_VERSION {
         return Err(UNKNOWN_SCHEMA);
     }
-    let payload: EventPayload = serde_json::from_slice(&plaintext).map_err(|_| BAD_PAYLOAD)?;
+    let payload: EventPayload = serde_json::from_slice(&plaintext).map_err(|_| UNKNOWN_SCHEMA)?;
     // The stored event must name and re-seal to these very bytes.
     if names::payload_bytes(&payload).as_deref() != Some(&plaintext[..]) {
-        return Err(BAD_PAYLOAD);
+        let written: Option<serde_json::Value> = serde_json::from_slice(&plaintext).ok();
+        // The same words in another spelling, or a field that this build would lose.
+        return Err(if written == serde_json::to_value(&payload).ok() { BAD_PAYLOAD } else { UNKNOWN_SCHEMA });
     }
     if !schema_is_known(&payload) {
         return Err(UNKNOWN_SCHEMA);
@@ -730,9 +760,13 @@ mod tests {
         assert_eq!(seal(&future, &scene.key, &scene.author, &scene.entropy), Err(UNKNOWN_SCHEMA));
 
         // A newer build wrote this one: same envelope, a payload this build cannot know.
+        let mut with_a_new_field = serde_json::to_value(&scene.event.payload).unwrap();
+        with_a_new_field["because"] = "a field of the next version".into();
         for payload in [
             serde_json::to_vec(&future.payload).unwrap(),
             br#"{"rules":2,"type":"SomethingNew","body":{"field":true}}"#.to_vec(),
+            br#"{"rules":1,"type":"SomethingNew","body":{"field":true}}"#.to_vec(),
+            serde_json::to_vec(&with_a_new_field).unwrap(),
         ] {
             let wire = scene.sealed_raw(&scene.event.meta, names::content_hash(&payload), &payload, &scene.author);
             assert_eq!(scene.open(&wire), Err(UNKNOWN_SCHEMA));
@@ -742,9 +776,7 @@ mod tests {
     #[test]
     fn a_payload_that_is_not_an_event_is_refused() {
         let scene = scene();
-        for payload in
-            [&b"not json"[..], br#"{"type":"TenderSubmitted","body":{}}"#, br#"{"rules":1,"type":"Nope","body":{}}"#]
-        {
+        for payload in [&b"not json"[..], br#"{"type":"TenderSubmitted","body":{}}"#] {
             let wire = scene.sealed_raw(&scene.event.meta, names::content_hash(payload), payload, &scene.author);
             assert_eq!(scene.open(&wire), Err(BAD_PAYLOAD));
         }
