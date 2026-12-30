@@ -85,7 +85,11 @@ fn fr_13_a_search_says_what_has_run_out_by_the_dates_that_the_passage_states() {
     assert_eq!(told("plan.txt"), (vec![], None), "a plan does not run out");
     assert_eq!(told("unreadable.txt"), (vec![], None), "nobody knows which month it is");
     assert_eq!(told("year.txt"), (vec![], Some("2027-12-31".to_owned())), "2027 ends with its last day");
-    assert_eq!(told("two.txt"), (vec!["expired"], Some("2027-06-30".to_owned())), "the next day that something ends");
+    assert_eq!(
+        told("two.txt"),
+        (vec!["partly_expired"], Some("2027-06-30".to_owned())),
+        "the next day that something ends"
+    );
     assert_eq!(told("over.txt"), (vec!["expired"], Some("2026-12-31".to_owned())), "all of it is over");
 }
 

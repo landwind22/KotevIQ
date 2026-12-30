@@ -548,7 +548,7 @@ pub struct HeritageHitView {
     pub effective_date: Option<PlainDate>,
     pub doc_date: Option<PlainDate>,
     pub expires_on: Option<PlainDate>,
-    /// Why what it states may hold no more: `expired`, `old_certificate` or `old_price`.
+    /// Why what it states may hold no more: `expired`, `partly_expired`, `old_certificate` or `old_price`.
     pub age: Vec<&'static str>,
     /// What its file holds that not everybody may read (FR-16).
     pub flags: BTreeSet<PrivacyFlag>,
@@ -1061,10 +1061,17 @@ impl App {
             outputs,
             insertions,
         });
-        // An addendum can replace a clause, or somebody move one, since the bid was put together.
+        // Since the bid was put together, an addendum can have replaced a clause, somebody moved one, and somebody held
+        // back what a text rests on, for example with the name of a client.
         let is_the_same = |now: &TenderState| now.requirements == state.requirements && now.sections == state.sections;
-        self.service
-            .execute_when(tender_id, &actor, release, &|now, at| is_the_same(now) && readiness_at(now, at).ready)?;
+        let may_go_out = |now: &TenderState| is_the_same(now) && self.accepted_texts(tender_id, now).is_ok();
+        let released = self
+            .service
+            .execute_when(tender_id, &actor, release, &|now, at| may_go_out(now) && readiness_at(now, at).ready);
+        if released.is_err() {
+            self.accepted_texts(tender_id, &state)?;
+        }
+        released?;
         let alert = InAppAlert {
             alert_id: self.ids.next(),
             tender_id: Some(tender_id),

@@ -303,6 +303,7 @@
     "reuse": {
       "age": {
         "expired": "Validity ended",
+        "partly_expired": "Validity partly ended",
         "old_certificate": "Certificate with no recent date",
         "old_price": "Price with no recent date"
       },

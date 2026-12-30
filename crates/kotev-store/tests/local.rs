@@ -951,7 +951,8 @@ fn fr_16_the_notes_on_a_file_are_made_once_and_again_when_the_file_is_read_again
 #[test]
 fn fr_16_what_may_be_used_again_and_its_audit_entry_are_saved_together_or_not_at_all() {
     let t = temp_store();
-    let allowed = || t.store.reuse_allowed(&[sha(1), sha(2)].into()).unwrap();
+    let allowed = || t.store.reuse_allowed(&[sha(1)].into()).unwrap();
+    index(&t.store, uuid7(1), "/bids/agreement.pdf", &["Confidential"]);
     t.store.allow_reuse(&sha(1), Some("told"), entry(1)).unwrap();
     assert_eq!(allowed(), [(sha(1), "told".to_owned())].into());
     t.store.allow_reuse(&sha(1), Some("told more"), entry(2)).unwrap();
@@ -963,11 +964,15 @@ fn fr_16_what_may_be_used_again_and_its_audit_entry_are_saved_together_or_not_at
     t.store.allow_reuse(&sha(1), Some("told"), entry(4)).unwrap();
     t.store.wipe_heritage_index().unwrap();
     assert_eq!(allowed(), BTreeMap::new(), "a wiped index keeps nothing about its files");
+    let too_late = t.store.allow_reuse(&sha(1), Some("told"), entry(5)).unwrap_err();
+    assert_eq!((too_late.kind, allowed()), (PortErrorKind::NotFound, BTreeMap::new()), "the index was wiped meanwhile");
+    assert_eq!(t.store.records().unwrap().len(), 4);
 
+    index(&t.store, uuid7(1), "/bids/agreement.pdf", &["Confidential"]);
     raw(&t.path)
         .execute_batch("CREATE TRIGGER full BEFORE INSERT ON audit_event BEGIN SELECT RAISE(ABORT, 'full'); END;")
         .unwrap();
-    t.store.allow_reuse(&sha(2), Some("told"), entry(5)).unwrap_err();
+    t.store.allow_reuse(&sha(1), Some("told"), entry(5)).unwrap_err();
     assert_eq!(allowed(), BTreeMap::new());
 }
 

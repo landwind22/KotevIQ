@@ -265,6 +265,35 @@ fn uc_10_a_release_holds_no_text_for_a_clause_that_an_addendum_withdrew_meanwhil
     assert_eq!(release_of(&team.hse_lead, wp).insertions, Some(Vec::new()));
 }
 
+/// The Authority enters a client in the window while the bid is put together.
+#[test]
+fn fr_16_a_release_holds_no_text_that_names_a_client_who_was_entered_meanwhile() {
+    let mut team = Team::enrolled();
+    let wp = open_tender(&team);
+    let clauses = requirements_of(&team.hse_lead, hse_section());
+    let req_id = clauses.iter().find(|req| !req.is_gate()).unwrap().req_id;
+    team.sync_all();
+    propose_text(&team.authority, wp, req_id, id(930), "Okpai Power uses certificate HS-4471.");
+    team.authority.app().decide_suggestion(wp, id(930), true, WHY).unwrap();
+    make_ready(&team, wp);
+    team.sync_all();
+    team.authority.app = None;
+    let clock = NextTime::at("2027-02-10T09:00:00Z");
+    let authority = started_with(&team.authority, &clock);
+    let window = authority.clone();
+    let enter =
+        Box::new(move || drop(window.set_organisation_names_view(Vec::new(), vec!["Okpai Power".into()]).unwrap()));
+    once_the_round_began(&clock, &authority, wp, enter);
+
+    assert_eq!(authority.release_bid(wp).unwrap_err().code, ErrorCode::HeldBack);
+    authority.take_back_suggestion(wp, id(930)).unwrap();
+    authority.decide_suggestion(wp, id(930), false, "").unwrap();
+    assert_eq!(authority.release_bid(wp).unwrap().tender_status, TenderStatus::Approved);
+    authority.sync().unwrap();
+    team.hse_lead.app().sync().unwrap();
+    assert_eq!(release_of(&team.hse_lead, wp).insertions, Some(Vec::new()));
+}
+
 /// A lead reads what became of the texts that they were asked about, wherever the clause stands by then.
 #[test]
 fn c_11_a_text_that_is_left_out_is_told_to_the_lead_who_had_it_in_the_release_before() {

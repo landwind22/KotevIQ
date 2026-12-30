@@ -443,6 +443,9 @@ fn fr_92_the_dates_of_a_passage_are_the_ones_it_states() {
         ("Audited in March 2026. The next audit is on 9 March 2031.", day("2026-03-01"), None),
         ("The company employs 250 staff.", None, None),
         ("Signed on 03/04/2026.", None, None),
+        ("Tax clearance valid until 05/06/2028. Insurance expires on 1 May 2026.", None, Some("05/06/2028")),
+        ("Insurance expires on 1 May 2026. Tax clearance valid until 05/06/2028.", None, Some("1 May 2026")),
+        ("Signed on 03/04/2026. Issued on 4 February 2026.", day("2026-02-04"), None),
     ] {
         let stated = stated_dates(passage, date(TODAY));
         assert_eq!((stated.written, stated.ended.as_deref()), (written, ended), "{passage}");

@@ -1570,10 +1570,10 @@ const isHeld = (world: MemoryWorld, isIt: (hit: WireHeritageHit) => boolean) =>
     .flat()
     .some((hit) => isIt(hit) && hit.is_held);
 
-/** Whether the passage behind an offer or a suggestion is held back. Another file can hold the same words. */
+/** Whether the passage behind an offer or a suggestion is held back, or its whole file. Another file can hold the same words. */
 function isPassageHeld(world: MemoryWorld, itemId: string, passage: string | null): boolean {
   const content = world.contentOf?.[itemId];
-  return isHeld(world, (hit) => hit.content_hash === content && hit.excerpt === passage);
+  return isHeld(world, (hit) => hit.content_hash === content && (hit.is_file_held || hit.excerpt === passage));
 }
 
 /** Puts out the next round on every PC of the sample world. */

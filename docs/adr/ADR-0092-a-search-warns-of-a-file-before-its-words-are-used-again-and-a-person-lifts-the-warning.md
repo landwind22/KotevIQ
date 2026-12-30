@@ -41,7 +41,9 @@ Chosen option: flag, hold back, and let a person decide.
    out of sight, until a person allows its file. Only then is a text free that was accepted from it. The list has room for
    900 of them. The app then refuses to take back another one that is held back, because the oldest would have to go, and a
    bid could go out with its words.
-   To hold a file back waits for a release that has begun, so no bid goes out after the answer.
+   To hold a file back waits for a release that has begun, so no bid goes out after the answer. The names of clients can
+   change at any time, also from another PC. So the release looks once more at what its texts rest on, right before it is
+   written.
    The Authority's PC also checks each offered passage against the names that it knows, because the PC of the Bid
    Manager may know fewer, and against its own files, because it can hold the same document under a name that says more.
    It drafts nothing from such a passage and says who can allow it.
@@ -100,8 +102,9 @@ because a person who looks for the old agreement has to find it, and because a r
   `fr_16_a_file_that_is_held_back_without_the_shared_folder_says_that_the_authority_does_not_know`.
 - `fr_16_a_bid_is_not_released_with_the_words_of_a_file_that_was_held_back_since`,
   `fr_16_a_bid_is_not_released_with_the_words_of_an_offer_that_was_held_back_since`,
-  `fr_16_a_file_that_was_moved_is_still_the_source_that_is_held_back` and
-  `fr_16_a_text_that_names_a_client_entered_since_stays_out_of_the_bid_whatever_file_is_allowed`.
+  `fr_16_a_file_that_was_moved_is_still_the_source_that_is_held_back`,
+  `fr_16_a_text_that_names_a_client_entered_since_stays_out_of_the_bid_whatever_file_is_allowed` and
+  `fr_16_a_release_holds_no_text_that_names_a_client_who_was_entered_meanwhile`.
 - `fr_16_an_offered_passage_waits_while_the_authoritys_pc_holds_the_same_document_back` and
   `fr_16_a_draft_without_the_offer_that_names_a_client_says_that_the_bid_manager_decides`.
 - `fr_16_a_text_from_the_offer_of_a_pc_that_is_out_of_use_is_still_checked` and

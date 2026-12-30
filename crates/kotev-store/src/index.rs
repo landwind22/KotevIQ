@@ -389,11 +389,18 @@ impl Store {
     }
 
     /// Allows the file with this content to be used again although it has these flags, or with `None` holds it back,
-    /// together with the audit entry of the person who decided.
+    /// together with the audit entry of the person who decided. A file that is no longer indexed is not found.
     pub fn allow_reuse(&self, content: &Sha256Hex, flags: Option<&str>, change: AuditEntry) -> PortResult<()> {
         self.with_conn(|conn| {
             let saving = || db("save what may be used again");
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(saving())?;
+            let is_indexed = tx
+                .prepare_cached("SELECT 1 FROM source_file WHERE sha256 = ?1")
+                .and_then(|mut stmt| stmt.exists([content.as_str()]))
+                .map_err(saving())?;
+            if !is_indexed {
+                return Err(PortError::new(PortErrorKind::NotFound, "no file with this content is indexed"));
+            }
             tx.execute("DELETE FROM reuse_allowed WHERE sha256 = ?1", [content.as_str()]).map_err(saving())?;
             if let Some(flags) = flags {
                 tx.execute(

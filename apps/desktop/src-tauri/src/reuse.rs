@@ -21,7 +21,7 @@ use kotev_store::{IndexedChunk, NotedFile};
 use serde::{Deserialize, Serialize};
 
 use crate::app::{App, DATA_DIR_UNAVAILABLE};
-use crate::error::{CommandError, ErrorCode};
+use crate::error::CommandError;
 use crate::passages::Passages;
 
 /// What speaks against using a passage again, or what a person was told of when they allowed it.
@@ -126,7 +126,9 @@ pub(crate) fn judge(passages: &mut Passages, policy: &OrgPolicy, today: PlainDat
                 // Nothing compares the policies on this PC with each other yet (G-39).
                 ValidityFlag::SupersededPolicy => None,
             });
-            let age = has_ended.then_some("expired").into_iter().chain(age).collect();
+            let is_over = expires_on.is_some_and(|day| day < today);
+            let ended = has_ended.then_some(if is_over { "expired" } else { "partly_expired" });
+            let age = ended.into_iter().chain(age).collect();
             Some(Judged { place, passage, expires_on, age })
         })
         .collect()
@@ -198,9 +200,6 @@ impl App {
     /// did not name. The decision stays on this PC, like the file.
     pub fn allow_reuse(&self, content: Sha256Hex, shown: Option<&Warnings>) -> Result<ReuseView, CommandError> {
         self.actor()?;
-        if self.store.files_with(&content)?.is_empty() {
-            return Err(CommandError::new(ErrorCode::NotFound));
-        }
         // A release that has read the accepted texts goes out first. A file that is held back then changes the next one.
         let _release = self.bid_text.lock().unwrap_or_else(PoisonError::into_inner);
         // Two decisions on one file can come at the same time, and each adds to what stands.

@@ -696,6 +696,7 @@ pub fn stated_dates(text: &str, today: PlainDate) -> StatedDates {
         if unreadable_to.is_some_and(|end| first <= end) {
             continue;
         }
+        unreadable_to = None;
         let readable = match fact.key {
             FactKey::Standard { .. } => {
                 standards.push((fact.key, first, last));

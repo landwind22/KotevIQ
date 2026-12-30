@@ -68,6 +68,7 @@ fn fr_16_past_client_material_is_flagged_by_type_and_by_a_notice_that_is_not_our
         "Confidential and property of Shell Petroleum",
         "Access to the intellectual property of Shell Petroleum",
         "This drawing is the property of third-party licensors",
+        "Drawings are property of third-party licensors",
         "Property of Third Street Marine",
         "The insurer pays for damage to property of third parties. This policy is the property of Shell Petroleum.",
     ] {

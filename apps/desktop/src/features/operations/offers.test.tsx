@@ -198,6 +198,19 @@ describe("A file that a search holds back", () => {
     await renderApp({ path: OPS, world: asBidManager() });
     const past = await search(user, "statistics");
     expect(past.getByText("Validity ended")).toBeTruthy();
+    expect(past.getByText(/expired 31 Dec 2026/)).toBeTruthy();
+  });
+
+  it("fr_13_a_passage_with_one_date_that_is_over_shows_the_next_one_as_a_date_to_come", async () => {
+    const user = userEvent.setup();
+    const world = asBidManager();
+    for (const hit of world.heritageCorpus.hse) {
+      if (hit.age.includes("expired")) Object.assign(hit, { age: ["partly_expired"], expires_on: "2027-06-30" });
+    }
+    await renderApp({ path: OPS, world });
+    const past = await search(user, "statistics");
+    expect(past.getByText("Validity partly ended")).toBeTruthy();
+    expect(past.getByText(/expires 30 Jun(e)? 2027/)).toBeTruthy();
   });
 });
 
@@ -430,6 +443,11 @@ describe("Passages that the Bid Manager offers", () => {
     ledger.flags = ["confidential"];
     await enter();
     expect(state()).toBe("offer_held_back");
+
+    // The whole file is held back, and a search of another day finds other words of it.
+    ledger.excerpt = "Another passage of the same file.";
+    await enter();
+    expect((await api.offeredPassages({ tenderId })).offers).toHaveLength(0);
   });
 
   it("fr_16_the_offers_are_read_again_once_the_authority_entered_a_client", async () => {
