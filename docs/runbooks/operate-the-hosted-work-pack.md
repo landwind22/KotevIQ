@@ -93,17 +93,24 @@ The client's Authority tells you about each change. The server does not read the
 
 The server reads a changed registry at the next request for a Work Pack, and not before. It refuses a file that is no valid
 JSON or that has an ID that `devices` does not have, and goes on with the one before. So make that request yourself after
-each change, and then look at the log
+each change, and read before and after it how many files the server has refused
 (`adr_0090_a_request_without_a_signature_makes_the_server_read_a_changed_registry`):
 
 ```bash
+TOKEN=$(sed -n 's/^KOTEV_METRICS_TOKEN=//p' .env)
+refused() {
+  docker compose exec web sh -c 'wget -qO- --header "Authorization: Bearer $0" http://workpack-api:8080/metrics' \
+    "$TOKEN" | grep '^kotev_workpack_registry_reload_errors_total'
+}
+refused
 curl -s -o /dev/null -w '%{http_code}\n' "https://workpack.example.org/v1/workpacks/$(printf '%064d' 0)/index"
-docker compose logs --since 1m workpack-api | grep 'registry'
+refused
 ```
 
-The first command prints `401`, because the request is not signed. When the second one prints nothing, the new file is in
-force. When it prints `registry hot-reload failed`, a PC that you removed still gets in: correct the file at once, and do
-this again. Only then tell the Authority that the PC is out, or ask the new PC to sync.
+The request prints `401`, because it is not signed. When both numbers are there and are the same, the new file is in
+force. When the second one is higher, a PC that you removed still gets in: correct the file at once, and do this again.
+`docker compose logs workpack-api | grep registry` says why the file was refused, unless `RUST_LOG` is `off`. Only when
+the numbers are the same, tell the Authority that the PC is out, or ask the new PC to sync.
 
 ## Back it up
 
@@ -140,11 +147,20 @@ own in the registry for the first try, create a tender on one of them, and sync 
    sha256sum -c workpacks-20270105T010000Z.tar.sha256
    ```
 
-2. Put the objects back:
+2. Put the objects back. When the disk is lost or damaged, put everything back:
 
    ```bash
    docker run --rm -i -v koteviq_workpack_data:/data docker.io/library/nginx:1.30-alpine \
      sh -c 'rm -rf /data/workpacks && tar -C /data -xf - && chown -R 65532:65532 /data' < workpacks-20270105T010000Z.tar
+   ```
+
+   When a thief deleted a Work Pack and the disk is well, put back that one and no other. The command above would take
+   every newer event of the other Work Packs away, and one that only a lost PC still held is then gone for good. `$ID` is
+   the ID that the next step lists:
+
+   ```bash
+   docker run --rm -i -v koteviq_workpack_data:/data docker.io/library/nginx:1.30-alpine sh -c \
+     'tar -C /data -xf - "workpacks/$0" && chown -R 65532:65532 "/data/workpacks/$0"' "$ID" < workpacks-20270105T010000Z.tar
    ```
 
 3. A deletion leaves a marker, and at its start the service takes out each Work Pack that has one. List the deletions that
@@ -157,19 +173,21 @@ own in the registry for the first try, create a tender on one of them, and sync 
 
    The list is empty when the whole disk was lost. Ask the Authority about each ID on it, and leave the marker of each
    deletion that they wanted. If somebody else deleted the Work Pack, for example with a stolen PC,
-   [take that PC out of the registry](#when-a-pc-joins-or-leaves) first. Then remove the marker of that Work Pack, and no
-   other:
+   [take that PC out of `registry.json`](#when-a-pc-joins-or-leaves) first. The service is stopped,
+   so leave out the request of that section: step 5 is the check. Then remove the marker of that Work Pack, and no other:
 
    ```bash
    docker run --rm -v koteviq_workpack_data:/data docker.io/library/nginx:1.30-alpine \
      rm "/data/deleted/$ID"   # one ID of the list
    ```
+
 4. Put `registry.json` back if it is lost too. The copy is as old as the backup, so make each change of
    [the PCs](#when-a-pc-joins-or-leaves) again that the client asked for since then: the PCs that joined, those that left,
    and a new Authority's PC. Move the ID of a PC that left, and do not only add it to `former_device_ids`. The server does
    not start while an ID is in both lists. Then check that `former_device_ids` names every PC that left since the first
    event of a Work Pack. Without that, the server refuses the events of those PCs.
-5. Start the service with `docker compose up -d`, and check that `/readyz` answers `200`.
+5. Start the service with `docker compose up -d`, and check that `/readyz` answers `200`. Then your `registry.json` is in
+   force too, because the service reads it at its start and does not start with one that it refuses.
 6. Ask the client to close KotevIQ on every PC, start it again and sync, the Authority's PC first. Each PC puts back what
    the backup lacks and it still holds
    (`adr_0090_after_a_restore_one_sync_brings_back_what_the_backup_lacks_also_from_a_pc_that_is_gone`). It also takes out

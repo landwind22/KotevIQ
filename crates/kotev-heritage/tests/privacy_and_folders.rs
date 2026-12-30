@@ -165,6 +165,14 @@ fn fr_16_a_notice_whose_owner_stands_in_the_next_passage_is_read_to_its_end() {
         ("© 2024 Shell Petroleum. All rights reserved.", "Delta Pipeline Services has done this work since 1998"),
         ("© 2024 Shell Petroleum. All rights reserved", "by law. Delta Pipeline Services keeps the records"),
         ("© 2024 Shell Petroleum", "Delta Pipeline Services keeps the records"),
+        (
+            "“It may not be reproduced without",
+            "the consent of Shell Petroleum.” Delta Pipeline Services keeps the records",
+        ),
+        (
+            "(It may not be reproduced without",
+            "the consent of Shell Petroleum.) Delta Pipeline Services keeps the records",
+        ),
         ("Shell Petroleum. All rights reserved", "Delta Pipeline Services keeps the records"),
         ("All rights reserved by", "Shell Petroleum. Delta Pipeline Services keeps the records"),
         ("© 2024 Shell Petroleum, for the work that was done at the yard in Warri with the", "Delta Pipeline Services"),

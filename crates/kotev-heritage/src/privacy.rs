@@ -173,13 +173,16 @@ fn is_between(word: &str) -> bool {
     BETWEEN.contains(&word) || word.chars().all(|c| c.is_ascii_digit())
 }
 
-const ENDS_A_SENTENCE: [char; 4] = ['.', '!', '?', ';'];
+/// Whether a sentence is over at the end of `text`, also when a quote or a bracket closes behind it.
+fn ends_a_sentence(text: &str) -> bool {
+    let end = text.trim_end_matches(|c: char| c.is_whitespace() || "\"'”’»)]".contains(c));
+    end.ends_with(['.', '!', '?', ';'])
+}
 
 /// Whether `line` ends in a notice whose owner can only stand in `after`, where the paragraph goes on. A line that names
 /// an owner already is a whole notice: whatever name comes after it is not taken for the owner.
 fn waits_for_its_owner(line: &str, after: &str) -> bool {
-    let end = line.trim_end_matches(|c: char| c.is_whitespace() || "\"'”’»)]".contains(c));
-    if end.ends_with(ENDS_A_SENTENCE) {
+    if ends_a_sentence(line) {
         return false;
     }
     let mut said = words(&line.replace('©', " copyright "));
@@ -203,8 +206,7 @@ fn waits_for_its_owner(line: &str, after: &str) -> bool {
 /// The rest of a notice, at the beginning of `text`: no more than its sentence.
 fn first_words(text: &str) -> String {
     let mut is_over = false;
-    let sentence =
-        text.split_whitespace().take_while(|word| !std::mem::replace(&mut is_over, word.ends_with(ENDS_A_SENTENCE)));
+    let sentence = text.split_whitespace().take_while(|word| !std::mem::replace(&mut is_over, ends_a_sentence(word)));
     sentence.take(24).collect::<Vec<_>>().join(" ")
 }
 

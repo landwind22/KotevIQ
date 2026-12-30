@@ -166,9 +166,17 @@ async fn adr_0090_a_request_without_a_signature_makes_the_server_read_a_changed_
     std::fs::write(&path, br#"{"devices":["#).unwrap();
     let errors = "kotev_workpack_registry_reload_errors_total";
     assert!(get("/metrics").await.1.contains(&format!("{errors} 0\n")), "nobody asked for a Work Pack yet");
-    let (status, _) = get(&format!("/v1/workpacks/{}/index", "0".repeat(64))).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(get("/metrics").await.1.contains(&format!("{errors} 1\n")));
+    let read_again = async |refused: u32| {
+        let (status, _) = get(&format!("/v1/workpacks/{}/index", "0".repeat(64))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let metrics = get("/metrics").await.1;
+        assert!(metrics.contains(&format!("{errors} {refused}\n")), "{metrics}");
+    };
+    // The guide for the operator compares the number before a request with the one after it.
+    read_again(1).await;
+    read_again(2).await;
+    std::fs::write(&path, br#"{"devices":[], "workpacks":[]}"#).unwrap();
+    read_again(2).await;
 }
 
 #[tokio::test]
