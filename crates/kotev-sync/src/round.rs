@@ -1488,18 +1488,18 @@ impl WorkPackSync {
             })
             .collect();
         newer.sort_unstable();
-        let mut not_held = 0;
+        let mut not_held = Vec::new();
         for serial in newer {
             let name = ObjectName::directory(serial);
             let taken = match self.transport.get(workpack_id, &name) {
                 Ok(bytes) => self.directory.adopt(&bytes).inspect_err(|_| {
                     // The Authority signed it, so this PC's own store refused it.
                     let signed = self.directory.pinned().and_then(|pin| directory::verify(&bytes, &pin.authority, 0));
-                    not_held = signed.map_or(not_held, |signed| not_held.max(signed.serial()));
+                    not_held.extend(signed.map(|signed| signed.serial()));
                 }),
                 Err(error) => {
                     if error != OBJECT_TOO_LARGE {
-                        not_held = serial;
+                        not_held.push(serial);
                     }
                     Err(error)
                 }
@@ -1510,7 +1510,7 @@ impl WorkPackSync {
             }
         }
         self.keep_directory(workpack_id, listed, report)?;
-        let is_behind = not_held > current.serial();
+        let is_behind = not_held.into_iter().any(|serial| serial > current.serial());
         Ok((current, is_behind))
     }
 

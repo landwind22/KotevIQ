@@ -62,8 +62,14 @@ you record its outcome under **Outcomes of tenders**, the screen says so and sho
   takes the file out
   (`fr_88_a_deletion_leaves_no_sealed_key_of_the_tender_on_the_hosted_service`).
 - A PC that was away during the deletion and a later change of the recovery kit still deletes the tender at its next sync
-  (`fr_88_a_pc_that_missed_an_early_deletion_and_a_change_of_the_kit_still_deletes`). A PC keeps the tender in these cases,
-  if it was away all that time:
+  (`fr_88_a_pc_that_missed_an_early_deletion_and_a_change_of_the_kit_still_deletes`).
+- A PC that was restored from a backup older than the last change of the tender's key cannot read the deletion, and no
+  further sync changes that. It reports that it lacks a key. The Authority's PC and the PC that created the tender also
+  put sealed keys of the tender back
+  ([ADR-0086](../adr/ADR-0086-a-deletion-takes-the-sealed-keys-out-of-the-work-pack-too.md)). Set that PC up again, as
+  below, and then sync the Authority's PC.
+- A PC that was away all the time keeps the tender in these cases
+  ([ADR-0091](../adr/ADR-0091-a-new-recovery-kit-vouches-for-what-the-earlier-ones-attested.md)). Set it up again too:
   - With the hosted service, a new Authority PC does not know of a tender that the lost one deleted before, and the kit
     was changed after that.
   - The deletion is older than the last 500 take-overs and early deletions of your organisation, and the kit was changed
@@ -71,8 +77,17 @@ you record its outcome under **Outcomes of tenders**, the screen says so and sho
   - The Authority's PC could not save the deletion that it read, the app started again before it reached the Work Pack, and
     the kit was changed in between.
 
-  Then delete the local data of the PC that kept the tender, and set it up again
-  ([ADR-0091](../adr/ADR-0091-a-new-recovery-kit-vouches-for-what-the-earlier-ones-attested.md)).
+### Set up a PC again that kept the tender
+
+This deletes what the PC holds of every tender, and not only of the deleted one. A sync brings back only what is in the
+Work Packs of the tenders. What KotevIQ keeps on one PC alone is lost, for example the audit log and the decisions
+on suggestions ([the data model](../architecture/data-model.md) lists it under "Local only").
+
+1. Sync the PC, so that its last changes to the other tenders reach their Work Packs, and save each draft that nobody has
+   sent.
+2. Destroy its local data. Step 6 of [this guide](lost-or-departed-laptop.md) shows where.
+3. [Enrol the PC](enrol-a-pc.md) again. For the PC of the Authority, use
+   [the guide to replace it](replace-the-authority-pc.md).
 
 ## Delete the copies that KotevIQ cannot reach
 
@@ -80,9 +95,12 @@ Ask your IT team to delete these copies, or to say when each runs out by itself:
 
 - the tender's folder in the recycle bin and in the version history of the shared folder, for example in SharePoint or
   OneDrive;
-- the tender's folder in backups of the shared folder, or of the hosted service's store;
-- each backup of a PC's `kotev.db`, the encrypted store of the app, that was made before the deletion. One tender cannot be
-  taken out of it, so delete the whole copy.
+- the tender's folder in backups of the shared folder, or of the hosted service's store. A hosted service that stores on Sia
+  has no such folder: there it is each backup of `sia-index.sqlite` and of the bucket that was made before the last sealed
+  key of the tender was gone, and the whole copy;
+- each backup of a PC's `kotev.db`, the encrypted store of the app, and of the `kotev.db-wal` beside it, that was made
+  before that PC deleted the tender. A PC that was away deletes it only at its next sync. One tender cannot be taken out of
+  the store, so delete the whole copy.
 
 Such a copy can hold a sealed key next to the encrypted files. Whoever also has a PC of the team from that time, or two
 sheets of the recovery kit, can open it
