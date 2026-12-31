@@ -70,6 +70,10 @@ jobs:
           path: dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: linux-deb
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
           name: sboms
           path: dist/sbom
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -91,8 +95,23 @@ jobs:
         run: |
           [ -n "$COSIGN_KEY" ] || { echo "::error::Missing COSIGN_KEY secret in release environment"; exit 1; }
           shopt -s nullglob
-          targets=(dist/*.exe dist/*.msi dist/SHA256SUMS dist/sbom/kotev-aibom.cdx.json dist/sbom/kotev-worker.cdx.json dist/sbom/kotev-desktop-ui.cdx.json)
-          [ "${#targets[@]}" -ge 3 ] || { echo "::error::Expected installers, SHA256SUMS, and BOMs to sign"; exit 1; }
+          exes=(dist/*.exe)
+          msis=(dist/*.msi)
+          debs=(dist/*.deb)
+          [ "${#exes[@]}" -ge 1 ] || { echo "::error::Expected at least one NSIS installer (.exe) in dist/"; exit 1; }
+          [ "${#msis[@]}" -ge 1 ] || { echo "::error::Expected at least one MSI installer (.msi) in dist/"; exit 1; }
+          [ "${#debs[@]}" -ge 1 ] || { echo "::error::Expected at least one Debian installer (.deb) in dist/"; exit 1; }
+          targets=(
+            dist/*.exe
+            dist/*.msi
+            dist/*.deb
+            dist/SHA256SUMS
+            dist/sbom/kotev-aibom.cdx.json
+            dist/sbom/kotev-worker.cdx.json
+            dist/sbom/kotev-desktop-ui.cdx.json
+            dist/sbom/kotev-desktop-windows.cdx.json
+            dist/sbom/kotev-desktop-linux.cdx.json
+          )
           cosign signing-config create --out "$RUNNER_TEMP/cosign-offline.json"
           for target in "${targets[@]}"; do
             cosign sign-blob --yes --signing-config "$RUNNER_TEMP/cosign-offline.json" \

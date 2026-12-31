@@ -112,6 +112,78 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  linux-deb:
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check that every part of a Linux release exists
+        env:
+          TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+          TAURI_UPDATER_ENDPOINT: ${{ secrets.TAURI_UPDATER_ENDPOINT }}
+          KOTEV_LICENCE_VENDOR_PUBKEY: ${{ secrets.KOTEV_LICENCE_VENDOR_PUBKEY }}
+        run: |
+          missing=0
+          need() { [ -e "$1" ] || { echo "::error::Missing $1: $2"; missing=1; }; }
+          need apps/desktop/src-tauri/tauri.conf.json "the Tauri shell and its bundle settings"
+          need package.json "a workspace root package.json, which pnpm sbom needs"
+          grep -q '"@tauri-apps/cli"' apps/desktop/package.json \
+            || { echo "::error::Missing @tauri-apps/cli in apps/desktop/package.json"; missing=1; }
+          [ -n "$TAURI_UPDATER_PUBKEY" ] \
+            || { echo "::error::Missing TAURI_UPDATER_PUBKEY secret in release environment"; missing=1; }
+          [[ "$TAURI_UPDATER_ENDPOINT" == https://* ]] \
+            || { echo "::error::Missing or non-HTTPS TAURI_UPDATER_ENDPOINT secret"; missing=1; }
+          [[ "$KOTEV_LICENCE_VENDOR_PUBKEY" =~ ^[0-9a-f]{64}$ ]] \
+            || { echo "::error::KOTEV_LICENCE_VENDOR_PUBKEY is not the output of kotev-licence public-key"; missing=1; }
+          version="$(node -p 'require("./apps/desktop/src-tauri/tauri.conf.json").version')"
+          [ "v$version" = "$GITHUB_REF_NAME" ] \
+            || { echo "::error::The tag is $GITHUB_REF_NAME and tauri.conf.json says $version"; missing=1; }
+          exit "$missing"
+      - name: Free disk space, and install the WebKitGTK, D-Bus, and packaging tools
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/.ghcup
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libwebkit2gtk-4.1-dev libdbus-1-dev librsvg2-dev libayatana-appindicator3-dev \
+            patchelf appstream desktop-file-utils
+      # actionlint 1.7.12 rejects the newer `$/` self-repository form that zizmor suggests.
+      - uses: ./.github/actions/installer-parts # zizmor: ignore[self-repository]
+      - name: Build the Debian installer
+        env:
+          TAURI_UPDATER_PUBKEY: ${{ secrets.TAURI_UPDATER_PUBKEY }}
+          TAURI_UPDATER_ENDPOINT: ${{ secrets.TAURI_UPDATER_ENDPOINT }}
+          KOTEV_LICENCE_VENDOR_PUBKEY: ${{ secrets.KOTEV_LICENCE_VENDOR_PUBKEY }}
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          node scripts/bundle-config.mjs > "$RUNNER_TEMP/release-tauri.json"
+          pnpm --dir apps/desktop exec tauri build --bundles deb --config "$RUNNER_TEMP/release-tauri.json"
+      - name: Collect and verify the Debian installer
+        run: |
+          mkdir -p dist
+          find . -path '*/target/release/bundle/*' -name '*.deb' -exec cp {} dist/ \;
+          shopt -s nullglob
+          debs=(dist/*.deb)
+          [ "${#debs[@]}" -eq 1 ] || { echo "::error::Expected exactly one Debian installer (.deb)"; exit 1; }
+          bash scripts/verify-deb.sh "${debs[0]}" --install --smoke-worker --test-remove
+      - name: Attest SLSA v1.2 build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*.deb
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-deb
+          path: dist/*.deb
+          if-no-files-found: error
+          retention-days: 7
+
   sboms:
     runs-on: ubuntu-24.04
     permissions:
@@ -139,13 +211,25 @@ jobs:
         with:
           version: "0.13.4"
           enable-cache: false
-      # One CycloneDX 1.7 file per Cargo package, resolved for the Windows target.
-      - name: SBOM for the Cargo tree
+      - name: SBOM for the Cargo tree (Windows and Linux)
         run: |
           mkdir -p dist/sbom
+          copy_cargo_sboms() {
+            local suffix="$1"
+            while IFS= read -r -d '' file; do
+              cp "$file" "dist/sbom/$(basename "$file" .cdx.json)-${suffix}.cdx.json"
+              rm -f "$file"
+            done < <(find . -name '*.cdx.json' -not -path './target/*' -not -path '*/node_modules/*' \
+              -not -path './dist/*' -not -path './docs/security/vex/*' -print0)
+          }
           cargo cyclonedx --format json --spec-version 1.7 --all-features --target x86_64-pc-windows-msvc
-          find . -name '*.cdx.json' -not -path './target/*' -not -path '*/node_modules/*' -not -path './dist/*' \
-            -exec cp {} dist/sbom/ \;
+          copy_cargo_sboms windows
+          cargo cyclonedx --format json --spec-version 1.7 --all-features --target x86_64-unknown-linux-gnu
+          copy_cargo_sboms linux
+          [ -f dist/sbom/kotev-desktop-windows.cdx.json ] \
+            || { echo "::error::Missing dist/sbom/kotev-desktop-windows.cdx.json"; exit 1; }
+          [ -f dist/sbom/kotev-desktop-linux.cdx.json ] \
+            || { echo "::error::Missing dist/sbom/kotev-desktop-linux.cdx.json"; exit 1; }
       - name: SBOM for the Python worker
         run: |
           uv export --directory worker --frozen --no-dev --all-extras --no-emit-project \

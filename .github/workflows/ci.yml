@@ -78,6 +78,12 @@ jobs:
       - name: Free disk space on Linux runner
         if: runner.os == 'Linux'
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/.ghcup
+      - name: Install Debian packaging validators for verify-deb tests
+        if: runner.os == 'Linux'
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install --yes --no-install-recommends appstream desktop-file-utils &&
+          sudo apt-get clean
       # The no-network end-to-end run needs a network namespace. Ubuntu runners refuse an
       # unprivileged one unless this switch is off.
       - name: Allow an unprivileged network namespace

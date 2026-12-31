@@ -19,6 +19,10 @@
   <developer id="com.kotev">
     <name>KotevIQ</name>
   </developer>
+  <url type="homepage">https://github.com/mpairwe7/kotevIQ</url>
+  <releases>
+    <release version="0.1.0" date="2026-12-31"/>
+  </releases>
   <launchable type="desktop-id">KotevIQ.desktop</launchable>
   <content_rating type="oars-1.1"/>
 </component>

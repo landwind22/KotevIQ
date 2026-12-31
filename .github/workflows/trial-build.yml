@@ -9,12 +9,17 @@ on:
     paths:
       - .github/actions/installer-parts/**
       - .github/workflows/release-build.yml
+      - .github/workflows/release.yml
       - .github/workflows/trial-build.yml
       - apps/desktop/package.json
       - apps/desktop/src-tauri/build.rs
+      - apps/desktop/src-tauri/linux/**
       - apps/desktop/src-tauri/tauri.conf.json
+      - governance/ai_risk_manifest.yaml
       - pnpm-lock.yaml
       - scripts/bundle-config.mjs
+      - scripts/export-aibom.mjs
+      - scripts/verify-deb.sh
       - worker/fetch_models.py
       - worker/kotev-worker.spec
       - scripts/third-party-notices.mjs
@@ -60,7 +65,8 @@ jobs:
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/.ghcup
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
-            libwebkit2gtk-4.1-dev libdbus-1-dev librsvg2-dev libayatana-appindicator3-dev patchelf
+            libwebkit2gtk-4.1-dev libdbus-1-dev librsvg2-dev libayatana-appindicator3-dev patchelf \
+            appstream desktop-file-utils
       - uses: ./.github/actions/installer-parts # zizmor: ignore[self-repository]
       - name: Build the installer
         env:
@@ -88,15 +94,94 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then
             powershell -NoProfile -Command "Start-Process -Wait -FilePath '$(cygpath -w "${installers[0]}")' -ArgumentList '/S'"
             home="$(cygpath "$LOCALAPPDATA")/KotevIQ"
+            ls "$home"
+            grep -q "This applies to: .*openssl-src" "$home/THIRD-PARTY-NOTICES.txt"
+            uv run --directory worker --frozen --no-dev --all-extras --group packaging \
+              python tests/smoke_packaged.py "$home/kotev-worker/kotev-worker"
+            for installer in "${installers[@]}"; do mv "$installer" "trial/TRIAL-$(basename "$installer")"; done
           else
-            sudo apt-get install --yes "./${installers[0]}"
-            home=/usr/lib/KotevIQ
+            bash scripts/verify-deb.sh "${installers[0]}" --install --smoke-worker --test-remove
           fi
-          ls "$home"
-          grep -q "This applies to: .*openssl-src" "$home/THIRD-PARTY-NOTICES.txt"
-          uv run --directory worker --frozen --no-dev --all-extras --group packaging \
-            python tests/smoke_packaged.py "$home/kotev-worker/kotev-worker"
-          for installer in "${installers[@]}"; do mv "$installer" "trial/TRIAL-$(basename "$installer")"; done
+      - name: Verify clean-container Debian install
+        if: runner.os == 'Linux'
+        run: |
+          rm -rf target apps/desktop/src-tauri/resources/kotev-worker worker/dist worker/build
+          shopt -s nullglob
+          debs=(trial/*.deb)
+          [ "${#debs[@]}" -eq 1 ] || { echo "::error::Expected exactly one .deb in trial/"; exit 1; }
+          app_ver="$(node -p 'require("./apps/desktop/src-tauri/tauri.conf.json").version')"
+          deb_name="$(basename "${debs[0]}")"
+          docker run --rm \
+            -e "DEB_NAME=$deb_name" \
+            -e "APP_VER=$app_ver" \
+            -v "$PWD/trial:/pkg:ro" \
+            -v "$PWD/scripts/verify-deb.sh:/verify-deb.sh:ro" \
+            ubuntu:24.04 \
+            bash -euo pipefail -c '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get update
+              apt-get install --yes --no-install-recommends desktop-file-utils appstream ca-certificates
+              bash /verify-deb.sh "/pkg/$DEB_NAME" --expected-version "$APP_VER" --install --test-remove
+            '
+      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+        if: runner.os == 'Linux'
+        with:
+          tool: cargo-cyclonedx@0.5.10
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: runner.os == 'Linux'
+        with:
+          cosign-release: v3.1.6
+      - name: Generate Linux SBOMs, AIBOM, checksums, and ephemeral Cosign v3 bundles
+        if: runner.os == 'Linux'
+        env:
+          COSIGN_PASSWORD: ephemeral-trial-cosign-password
+        run: |
+          mkdir -p trial/sbom
+          cargo cyclonedx --format json --spec-version 1.7 --all-features --target x86_64-unknown-linux-gnu
+          while IFS= read -r -d '' file; do
+            cp "$file" "trial/sbom/$(basename "$file" .cdx.json)-linux.cdx.json"
+            rm -f "$file"
+          done < <(find . -name '*.cdx.json' -not -path './target/*' -not -path '*/node_modules/*' \
+            -not -path './trial/*' -not -path './docs/security/vex/*' -print0)
+          [ -f trial/sbom/kotev-desktop-linux.cdx.json ] \
+            || { echo "::error::Missing trial/sbom/kotev-desktop-linux.cdx.json"; exit 1; }
+          uv export --directory worker --frozen --no-dev --all-extras --no-emit-project \
+            --format requirements-txt -o "$RUNNER_TEMP/worker-requirements.txt"
+          uvx --from cyclonedx-bom==9.0.0 cyclonedx-py requirements "$RUNNER_TEMP/worker-requirements.txt" \
+            --pyproject worker/pyproject.toml --sv 1.7 --of JSON -o trial/sbom/kotev-worker.cdx.json
+          pnpm sbom --sbom-format cyclonedx --sbom-spec-version 1.7 --prod --lockfile-only \
+            --filter @kotev/desktop --out trial/sbom/kotev-desktop-ui.cdx.json
+          node scripts/export-aibom.mjs governance/ai_risk_manifest.yaml trial/sbom/kotev-aibom.cdx.json
+          shopt -s nullglob
+          vex=(docs/security/vex/*.cdx.json)
+          [ "${#vex[@]}" -eq 0 ] || cp "${vex[@]}" trial/sbom/
+          for installer in trial/*.deb; do mv "$installer" "trial/TRIAL-$(basename "$installer")"; done
+          key_dir="$RUNNER_TEMP/trial-cosign"
+          mkdir -p "$key_dir"
+          trap 'rm -rf "$key_dir"' EXIT
+          (cd "$key_dir" && cosign generate-key-pair)
+          cp "$key_dir/cosign.pub" trial/trial-cosign.pub
+          (
+            cd trial
+            find . -type f -print0 | sort -z | xargs -0 sha256sum > "$RUNNER_TEMP/SHA256SUMS"
+            sed 's|  \./|  |' "$RUNNER_TEMP/SHA256SUMS" > SHA256SUMS
+          )
+          cosign signing-config create --out "$key_dir/signing-config.json"
+          targets=(
+            trial/TRIAL-*.deb
+            trial/SHA256SUMS
+            trial/sbom/kotev-aibom.cdx.json
+            trial/sbom/kotev-worker.cdx.json
+            trial/sbom/kotev-desktop-ui.cdx.json
+            trial/sbom/kotev-desktop-linux.cdx.json
+          )
+          for target in "${targets[@]}"; do
+            cosign sign-blob --yes --signing-config "$key_dir/signing-config.json" \
+              --key "$key_dir/cosign.key" --bundle "$target.sigstore.json" "$target"
+            cosign verify-blob --key trial/trial-cosign.pub --offline --insecure-ignore-tlog=true \
+              --bundle "$target.sigstore.json" "$target"
+          done
+          (cd trial && sha256sum --check SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: trial-${{ matrix.bundle }}

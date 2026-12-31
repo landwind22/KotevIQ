@@ -94,3 +94,4 @@ fi
 
 printf '\nExported Linux desktop installers to %s:\n' "$OUT_DIR"
 ls -lh "$OUT_DIR"
+printf '\nVerify exported Debian package:\n  bash scripts/verify-deb.sh %s/KotevIQ_*.deb --install --test-remove\n' "$OUT_DIR"
