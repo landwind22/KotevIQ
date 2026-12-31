@@ -574,7 +574,7 @@ fn g_36_hosted_bid_manager_offered_passage_drafts_for_authority_and_respects_wit
     })
     .to_string();
     let model_url = start_scripted_model(reply);
-    team.authority.app().attach_mode_a(Some(model_url), None, "session-key-hosted-test".to_owned());
+    team.authority.app().attach_mode_a(Some(model_url), None, None, "session-key-hosted-test".to_owned());
     let drafted = team.authority.app().draft_suggestion(wp, req_id).unwrap();
     let DraftOutcome::Suggested { .. } = drafted.outcome else { panic!("{:?}", drafted.outcome) };
     let source = &drafted.polish.suggestions[0].sources[0];

@@ -559,7 +559,7 @@ impl App {
             DocKind::Main
         };
         let generator = self.generator_client(Duration::from_secs(60));
-        let telemetry = generator.as_ref().map(|g| TelemetryGenerator::new(g, self));
+        let telemetry = generator.as_ref().map(|(g, pid)| TelemetryGenerator::new(g, self, *pid));
         let (doc_id, added, superseded) = self.ingest_tender_document(
             tender_id,
             name.clone(),

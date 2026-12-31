@@ -470,14 +470,24 @@ fn uc_08_a_suggestion_keeps_every_passage_it_was_checked_against_and_its_decisio
 
     // One thread changes its mind over and over. Whatever the other reads is of one moment.
     let is_done = AtomicBool::new(false);
+    let wrote_once = AtomicBool::new(false);
+    let mut writes = 0usize;
     thread::scope(|scope| {
-        scope.spawn(|| {
+        let task = scope.spawn(|| {
+            let mut count = 0usize;
             while !is_done.load(Ordering::Relaxed) {
                 for made in [&back, &step(StepKind::Accepted, "2027-02-03T12:30:00Z")] {
                     assert!(t.store.decide_suggestion(made, change()).unwrap());
+                    count += 1;
                 }
+                wrote_once.store(true, Ordering::Release);
+                thread::sleep(std::time::Duration::from_millis(1));
             }
+            count
         });
+        while !wrote_once.load(Ordering::Acquire) && !task.is_finished() {
+            thread::yield_now();
+        }
         let is_torn = || {
             let (stored, steps) = t.store.suggestion_record(world.workpack_id).unwrap();
             let is_accepted = steps.last().unwrap().kind == StepKind::Accepted;
@@ -485,8 +495,10 @@ fn uc_08_a_suggestion_keeps_every_passage_it_was_checked_against_and_its_decisio
         };
         let torn = (0..400).filter(|_| is_torn()).count();
         is_done.store(true, Ordering::Relaxed);
+        writes = task.join().unwrap();
         assert_eq!(torn, 0, "an accepted suggestion beside a decision that was taken back, or the other way round");
     });
+    assert!(writes > 0, "the writer raced the reader");
 
     raw(&t.path)
         .execute_batch("CREATE TRIGGER full BEFORE INSERT ON audit_event BEGIN SELECT RAISE(ABORT, 'full'); END;")

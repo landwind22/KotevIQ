@@ -127,7 +127,8 @@ def _redact_pii_handler(params: Mapping[str, object]) -> Mapping[str, object]:
     if len(text) > MAX_REDACT_CHARS or len(text.encode("utf-8")) > MAX_REDACT_UTF8_BYTES:
         raise parse.Refusal("too_large")
     presidio = pii.presidio_detector(language)
-    detector: pii.Detector = presidio if presidio is not None else pii.RuleBasedDetector()
+    rules = pii.RuleBasedDetector()
+    detector: pii.Detector = pii.CompositeDetector((presidio, rules)) if presidio is not None else rules
     engine = "presidio" if presidio is not None else "rule_based"
     result = pii.redact(text, detector)
     return {"text": result.text, "redactions": result.count, "engine": engine}

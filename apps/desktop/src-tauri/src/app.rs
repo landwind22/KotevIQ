@@ -431,8 +431,9 @@ pub struct App {
     data_dir: PathBuf,
     pub(crate) place: Arc<WorkPackPlace>,
     pub(crate) library_notice_url: Option<String>,
-    embedder_url: Mutex<Option<String>>,
-    generator_url: Mutex<Option<String>>,
+    embedder_url: Mutex<(Option<String>, Option<u32>)>,
+    generator_url: Mutex<(Option<String>, Option<u32>)>,
+    generator_model: Mutex<Option<String>>,
     mode_a_key: Mutex<Option<zeroize::Zeroizing<String>>>,
     /// The generation server answers one request at a time. A request that waited there would use up its own
     /// time limit, so it waits here.
@@ -585,8 +586,9 @@ impl App {
             data_dir: config.data_dir.clone(),
             place,
             library_notice_url,
-            embedder_url: Mutex::new(embedder_url),
-            generator_url: Mutex::new(generator_url),
+            embedder_url: Mutex::new((embedder_url, None)),
+            generator_url: Mutex::new((generator_url, None)),
+            generator_model: Mutex::new(None),
             mode_a_key: Mutex::new(None),
             model_turn: Mutex::new(()),
             bid_text: Mutex::new(()),
@@ -1552,18 +1554,19 @@ impl App {
     /// Walks allowed local folders incrementally and records N-15 when complete (FR-10, FR-11, FR-12, UC-03).
     pub fn index_heritage_folders(&self) -> PortResult<IndexSummary> {
         self.indexing.without_text.forget();
-        self.index_folders_until(&|| false)
+        self.index_folders_until(&|| false, None)
     }
 
     /// The same walk in the background. It ends before the next file once a person uses the app, the
     /// PC runs on its battery or the app is `closing`, and the next run goes on from there (UC-03).
     pub fn index_heritage_folders_while_idle(&self, closing: &AtomicBool) -> PortResult<IndexSummary> {
-        self.index_folders_until(&|| {
-            closing.load(Ordering::Relaxed) || self.user_recently_active() || indexing_paused_on_battery()
-        })
+        self.index_folders_until(
+            &|| closing.load(Ordering::Relaxed) || self.user_recently_active() || indexing_paused_on_battery(),
+            Some(15),
+        )
     }
 
-    fn index_folders_until(&self, stop: &dyn Fn() -> bool) -> PortResult<IndexSummary> {
+    fn index_folders_until(&self, stop: &dyn Fn() -> bool, max_cpu_percent: Option<u8>) -> PortResult<IndexSummary> {
         let now = self.clock.now();
         // Also finishes a removal that a crash cut short.
         let (rules, _) = forget_files_outside(&self.store, &self.indexing.folder_list)?;
@@ -1573,13 +1576,20 @@ impl App {
         }
         let worker = self.worker_client();
         let embedder = self.embedder_client();
+        let measured_embedder =
+            embedder.as_ref().map(|(e, pid)| crate::analytics::TelemetryEmbedder::new(e, self, *pid));
         let summary = index_selected_folders(
             self.store.as_ref(),
             worker.as_ref().map(|w| w as &dyn kotev_app::ports::DocumentParser),
-            embedder.as_ref().map(|e| e as &dyn kotev_app::ports::Embedder),
+            measured_embedder.as_ref().map(|e| e as &dyn kotev_app::ports::Embedder),
             self.ids.as_ref(),
             now,
-            &RunLimits { stop, without_text: &self.indexing.without_text, folder_list: &self.indexing.folder_list },
+            &RunLimits {
+                stop,
+                without_text: &self.indexing.without_text,
+                folder_list: &self.indexing.folder_list,
+                max_cpu_percent,
+            },
         )?;
         self.store.tidy_word_index(stop)?;
         if summary.ended_early {
@@ -1607,10 +1617,12 @@ impl App {
         let now = self.clock.now();
         let worker = self.worker_client();
         let embedder = self.embedder_client();
+        let measured_embedder =
+            embedder.as_ref().map(|(e, pid)| crate::analytics::TelemetryEmbedder::new(e, self, *pid));
         let summary = crate::indexer::index_changed_file(
             self.store.as_ref(),
             worker.as_ref().map(|w| w as &dyn kotev_app::ports::DocumentParser),
-            embedder.as_ref().map(|e| e as &dyn kotev_app::ports::Embedder),
+            measured_embedder.as_ref().map(|e| e as &dyn kotev_app::ports::Embedder),
             self.ids.as_ref(),
             now,
             &self.indexing.folder_list,
@@ -2007,10 +2019,37 @@ impl App {
     }
 
     /// Points Mode A at the sidecars this run started. The session key stays in this process.
-    pub fn attach_mode_a(&self, generator_url: Option<String>, embedder_url: Option<String>, session_key: String) {
-        *self.generator_url.lock().unwrap_or_else(PoisonError::into_inner) = generator_url;
-        *self.embedder_url.lock().unwrap_or_else(PoisonError::into_inner) = embedder_url;
+    pub fn attach_mode_a(
+        &self,
+        generator_url: Option<String>,
+        generator_model: Option<&str>,
+        embedder_url: Option<String>,
+        session_key: String,
+    ) {
+        self.attach_mode_a_with_pids(generator_url, generator_model, None, embedder_url, None, session_key);
+    }
+
+    pub fn attach_mode_a_with_pids(
+        &self,
+        generator_url: Option<String>,
+        generator_model: Option<&str>,
+        generator_pid: Option<u32>,
+        embedder_url: Option<String>,
+        embedder_pid: Option<u32>,
+        session_key: String,
+    ) {
+        *self.generator_url.lock().unwrap_or_else(PoisonError::into_inner) = (generator_url, generator_pid);
+        *self.generator_model.lock().unwrap_or_else(PoisonError::into_inner) = generator_model.map(str::to_owned);
+        *self.embedder_url.lock().unwrap_or_else(PoisonError::into_inner) = (embedder_url, embedder_pid);
         *self.mode_a_key.lock().unwrap_or_else(PoisonError::into_inner) = Some(zeroize::Zeroizing::new(session_key));
+    }
+
+    pub(crate) fn generator_model_name(&self) -> String {
+        self.generator_model.lock().unwrap_or_else(PoisonError::into_inner).clone().unwrap_or_else(|| {
+            kotev_ai::model_for(kotev_ai::ModelRole::Generation(kotev_ai::Tier::Ram16Gb))
+                .map_or("generation", |entry| entry.file_name)
+                .to_owned()
+        })
     }
 
     fn mode_a_secret(&self) -> Option<String> {
@@ -2020,17 +2059,17 @@ impl App {
         std::env::var(API_KEY_ENV).ok().filter(|k| !k.is_empty())
     }
 
-    pub(crate) fn embedder_client(&self) -> Option<LlamaClient> {
-        let url = self.embedder_url.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
+    pub(crate) fn embedder_client(&self) -> Option<(LlamaClient, Option<u32>)> {
+        let (url, pid) = self.embedder_url.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let key = ApiKey::new(self.mode_a_secret()?).ok()?;
-        LlamaClient::new(&url, key, Duration::from_secs(60)).ok()
+        Some((LlamaClient::new(&url?, key, Duration::from_secs(60)).ok()?, pid))
     }
 
     /// None while no local model runs. `timeout` bounds each whole request.
-    pub(crate) fn generator_client(&self, timeout: Duration) -> Option<LlamaClient> {
-        let url = self.generator_url.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
+    pub(crate) fn generator_client(&self, timeout: Duration) -> Option<(LlamaClient, Option<u32>)> {
+        let (url, pid) = self.generator_url.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let key = ApiKey::new(self.mode_a_secret()?).ok()?;
-        LlamaClient::new(&url, key, timeout).ok()
+        Some((LlamaClient::new(&url?, key, timeout).ok()?, pid))
     }
 
     pub(crate) fn last_synced_at(&self) -> PortResult<Option<UtcMillis>> {

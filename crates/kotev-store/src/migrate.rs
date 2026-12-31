@@ -3,45 +3,51 @@
 //! A released migration is never edited. A change to the schema is a new file at the end.
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::db;
 
-const MIGRATIONS: &[&str] = &[
-    include_str!("../migrations/0001_work_pack.sql"),
-    include_str!("../migrations/0002_local.sql"),
-    include_str!("../migrations/0003_index.sql"),
-    include_str!("../migrations/0004_keys.sql"),
-    include_str!("../migrations/0005_shred.sql"),
-    include_str!("../migrations/0006_reminders.sql"),
-    include_str!("../migrations/0007_names.sql"),
-    include_str!("../migrations/0008_fold.sql"),
-    include_str!("../migrations/0009_attestation.sql"),
-    include_str!("../migrations/0010_first_held_attestation_envelopes.sql"),
-    include_str!("../migrations/0011_narrow_sync_reads.sql"),
-    include_str!("../migrations/0012_first_listed.sql"),
-    include_str!("../migrations/0013_bge_m3_vectors.sql"),
-    include_str!("../migrations/0014_pilot_wiring.sql"),
-    include_str!("../migrations/0015_ga_hardening.sql"),
-    include_str!("../migrations/0016_enterprise_analytics.sql"),
-    include_str!("../migrations/0017_readiness_recompute.sql"),
-    include_str!("../migrations/0018_library_handover_pages.sql"),
-    include_str!("../migrations/0019_signed_team_files.sql"),
-    include_str!("../migrations/0020_bid_pack.sql"),
-    include_str!("../migrations/0021_suggestion_passages.sql"),
-    include_str!("../migrations/0022_organisation_names.sql"),
-    include_str!("../migrations/0023_one_due_date.sql"),
-    include_str!("../migrations/0024_what_a_release_needs.sql"),
-    include_str!("../migrations/0025_why_a_suggestion_was_decided.sql"),
-    include_str!("../migrations/0026_what_a_release_was_weak_in.sql"),
-    include_str!("../migrations/0027_offered_passages.sql"),
-    include_str!("../migrations/0028_how_a_requirement_counts.sql"),
-    include_str!("../migrations/0029_the_index_forgets.sql"),
-    include_str!("../migrations/0030_what_the_recovery_kit_attested.sql"),
-    include_str!("../migrations/0031_what_a_search_warns_of.sql"),
-    include_str!("../migrations/0032_the_library_is_searched.sql"),
-    include_str!("../migrations/0033_the_blind_test.sql"),
-    include_str!("../migrations/0034_a_short_code_finds_a_vector.sql"),
+enum Migration {
+    Sql(&'static str),
+    Rust(fn(&Transaction<'_>) -> PortResult<()>),
+}
+
+const MIGRATIONS: &[Migration] = &[
+    Migration::Sql(include_str!("../migrations/0001_work_pack.sql")),
+    Migration::Sql(include_str!("../migrations/0002_local.sql")),
+    Migration::Sql(include_str!("../migrations/0003_index.sql")),
+    Migration::Sql(include_str!("../migrations/0004_keys.sql")),
+    Migration::Sql(include_str!("../migrations/0005_shred.sql")),
+    Migration::Sql(include_str!("../migrations/0006_reminders.sql")),
+    Migration::Sql(include_str!("../migrations/0007_names.sql")),
+    Migration::Sql(include_str!("../migrations/0008_fold.sql")),
+    Migration::Sql(include_str!("../migrations/0009_attestation.sql")),
+    Migration::Sql(include_str!("../migrations/0010_first_held_attestation_envelopes.sql")),
+    Migration::Sql(include_str!("../migrations/0011_narrow_sync_reads.sql")),
+    Migration::Sql(include_str!("../migrations/0012_first_listed.sql")),
+    Migration::Sql(include_str!("../migrations/0013_bge_m3_vectors.sql")),
+    Migration::Sql(include_str!("../migrations/0014_pilot_wiring.sql")),
+    Migration::Sql(include_str!("../migrations/0015_ga_hardening.sql")),
+    Migration::Sql(include_str!("../migrations/0016_enterprise_analytics.sql")),
+    Migration::Sql(include_str!("../migrations/0017_readiness_recompute.sql")),
+    Migration::Sql(include_str!("../migrations/0018_library_handover_pages.sql")),
+    Migration::Sql(include_str!("../migrations/0019_signed_team_files.sql")),
+    Migration::Sql(include_str!("../migrations/0020_bid_pack.sql")),
+    Migration::Sql(include_str!("../migrations/0021_suggestion_passages.sql")),
+    Migration::Sql(include_str!("../migrations/0022_organisation_names.sql")),
+    Migration::Sql(include_str!("../migrations/0023_one_due_date.sql")),
+    Migration::Sql(include_str!("../migrations/0024_what_a_release_needs.sql")),
+    Migration::Sql(include_str!("../migrations/0025_why_a_suggestion_was_decided.sql")),
+    Migration::Sql(include_str!("../migrations/0026_what_a_release_was_weak_in.sql")),
+    Migration::Sql(include_str!("../migrations/0027_offered_passages.sql")),
+    Migration::Sql(include_str!("../migrations/0028_how_a_requirement_counts.sql")),
+    Migration::Sql(include_str!("../migrations/0029_the_index_forgets.sql")),
+    Migration::Sql(include_str!("../migrations/0030_what_the_recovery_kit_attested.sql")),
+    Migration::Sql(include_str!("../migrations/0031_what_a_search_warns_of.sql")),
+    Migration::Sql(include_str!("../migrations/0032_the_library_is_searched.sql")),
+    Migration::Sql(include_str!("../migrations/0033_the_blind_test.sql")),
+    Migration::Sql(include_str!("../migrations/0034_a_short_code_finds_a_vector.sql")),
+    Migration::Rust(crate::index::reencode_chunk_codes),
 ];
 
 pub(crate) fn to_latest(conn: &mut Connection) -> PortResult<()> {
@@ -58,11 +64,14 @@ fn to_version(conn: &mut Connection, target: usize) -> PortResult<()> {
     if current > MIGRATIONS.len() {
         return Err(PortError::new(PortErrorKind::Invalid, "the store was written by a newer version of the app"));
     }
-    for (done, sql) in MIGRATIONS.iter().enumerate().take(target).skip(current) {
+    for (done, migration) in MIGRATIONS.iter().enumerate().take(target).skip(current) {
         conn.pragma_update(None, "foreign_keys", false).map_err(db("suspend foreign keys for migration"))?;
         let outcome = (|| -> PortResult<()> {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin a migration"))?;
-            tx.execute_batch(sql).map_err(db("apply a migration"))?;
+            match migration {
+                Migration::Sql(sql) => tx.execute_batch(sql).map_err(db("apply a migration"))?,
+                Migration::Rust(run) => run(&tx)?,
+            }
             let version =
                 i64::try_from(done + 1).map_err(|_| PortError::new(PortErrorKind::Invalid, "too many migrations"))?;
             tx.pragma_update(None, "user_version", version).map_err(db("record the schema version"))?;
@@ -219,7 +228,7 @@ mod tests {
             conn.execute("INSERT INTO chunk_vec (rowid, embedding) VALUES (?1, ?2)", rusqlite::params![rowid, vector])
                 .unwrap();
         }
-        to_latest(&mut conn).unwrap();
+        to_version(&mut conn, 34).unwrap();
         let sql =
             "SELECT chunk_rowid, embedding, code FROM chunk_vector JOIN chunk_code USING (chunk_rowid) ORDER BY 1";
         let mut kept = conn.prepare(sql).unwrap();
@@ -232,6 +241,83 @@ mod tests {
         conn.execute("DELETE FROM source_file", []).unwrap();
         let left = "SELECT (SELECT count(*) FROM chunk_vector) + (SELECT count(*) FROM chunk_code)";
         assert_eq!(conn.query_row(left, [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn migration_0035_rotates_existing_short_codes_for_anisotropic_recall() {
+        let mut conn = connection();
+        to_version(&mut conn, 34).unwrap();
+        conn.execute_batch(
+            "INSERT INTO source_file (file_id, folder_id, path, sha256, size, modified_at)
+             VALUES ('f1', 'd1', '/docs/f1', '00', 10, 1);
+             INSERT INTO chunk (file_id, page, text) VALUES ('f1', 1, 'anisotropic');",
+        )
+        .unwrap();
+        let vec_f32: Vec<f32> = (0..1024).map(|n| if n % 16 == 0 { 4.0 } else { 0.8 }).collect();
+        let blob: Vec<u8> = vec_f32.iter().flat_map(|x| x.to_le_bytes()).collect();
+        conn.execute("INSERT INTO chunk_vector (chunk_rowid, embedding) VALUES (1, ?1)", [&blob]).unwrap();
+        conn.execute("INSERT INTO chunk_code (chunk_rowid, code) VALUES (1, ?1)", [vec![0xFF_u8; 128]]).unwrap();
+
+        to_latest(&mut conn).unwrap();
+        assert_eq!(version(&conn), i64::try_from(MIGRATIONS.len()).unwrap());
+        let (kept_blob, kept_code): (Vec<u8>, Vec<u8>) = conn
+            .query_row(
+                "SELECT embedding, code FROM chunk_vector JOIN chunk_code USING (chunk_rowid) WHERE chunk_rowid = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kept_blob, blob);
+        assert_eq!(kept_code, crate::index::rotated_binary_code(&vec_f32));
+        assert_ne!(kept_code, vec![0xFF_u8; 128]);
+        conn.execute("DELETE FROM source_file", []).unwrap();
+        let left = "SELECT (SELECT count(*) FROM chunk_vector) + (SELECT count(*) FROM chunk_code)";
+        assert_eq!(conn.query_row(left, [], |row| row.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn migration_0035_reencodes_more_than_one_batch_of_short_codes() {
+        let mut conn = connection();
+        to_version(&mut conn, 34).unwrap();
+        conn.execute(
+            "INSERT INTO source_file (file_id, folder_id, path, sha256, size, modified_at)
+             VALUES ('f1', 'd1', '/docs/f1', '00', 10, 1)",
+            [],
+        )
+        .unwrap();
+        let total_rows = 1_030_i64;
+        let tx = conn.transaction().unwrap();
+        {
+            let mut ins_chunk =
+                tx.prepare("INSERT INTO chunk (rowid, file_id, page, text) VALUES (?1, 'f1', 1, 'row')").unwrap();
+            let mut ins_vec = tx.prepare("INSERT INTO chunk_vector (chunk_rowid, embedding) VALUES (?1, ?2)").unwrap();
+            let mut ins_code = tx.prepare("INSERT INTO chunk_code (chunk_rowid, code) VALUES (?1, ?2)").unwrap();
+            let stale = vec![0xFF_u8; 128];
+            for rowid in 1..=total_rows {
+                let offset = u16::try_from(rowid % 17).unwrap();
+                let vec_f32: Vec<f32> =
+                    (0..1024).map(|n| if n % 16 == usize::from(offset) { 4.0 } else { 0.8 }).collect();
+                let blob: Vec<u8> = vec_f32.iter().flat_map(|x| x.to_le_bytes()).collect();
+                ins_chunk.execute(rusqlite::params![rowid]).unwrap();
+                ins_vec.execute(rusqlite::params![rowid, &blob]).unwrap();
+                ins_code.execute(rusqlite::params![rowid, &stale]).unwrap();
+            }
+        }
+        tx.commit().unwrap();
+
+        to_latest(&mut conn).unwrap();
+        for rowid in [1_i64, 1_024, 1_025, total_rows] {
+            let offset = u16::try_from(rowid % 17).unwrap();
+            let vec_f32: Vec<f32> = (0..1024).map(|n| if n % 16 == usize::from(offset) { 4.0 } else { 0.8 }).collect();
+            let kept_code: Vec<u8> = conn
+                .query_row("SELECT code FROM chunk_code WHERE chunk_rowid = ?1", [rowid], |row| row.get(0))
+                .unwrap();
+            assert_eq!(kept_code, crate::index::rotated_binary_code(&vec_f32));
+        }
+        let untouched: i64 = conn
+            .query_row("SELECT count(*) FROM chunk_code WHERE code = ?1", [vec![0xFF_u8; 128]], |r| r.get(0))
+            .unwrap();
+        assert_eq!(untouched, 0);
     }
 
     #[test]

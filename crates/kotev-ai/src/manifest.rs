@@ -26,6 +26,8 @@ use sha2::{Digest, Sha256};
 
 use crate::AiError;
 
+const GIB: u64 = 1024 * 1024 * 1024;
+
 /// The RAM of the PC a generation model is sized for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tier {
@@ -33,6 +35,28 @@ pub enum Tier {
     Ram16Gb,
     /// 32 GB, or a GPU: the Authority's PC.
     Ram32Gb,
+}
+
+impl Tier {
+    /// Maps physical RAM below 12 GiB to `Ram8Gb`, below 28 GiB to `Ram16Gb`, and above to `Ram32Gb`.
+    pub const fn for_ram_bytes(ram_bytes: u64) -> Self {
+        if ram_bytes < 12 * GIB {
+            Self::Ram8Gb
+        } else if ram_bytes < 28 * GIB {
+            Self::Ram16Gb
+        } else {
+            Self::Ram32Gb
+        }
+    }
+
+    /// Preferred model tiers to check in descending RAM order.
+    pub const fn fallback_order(self) -> &'static [Self] {
+        match self {
+            Self::Ram8Gb => &[Self::Ram8Gb],
+            Self::Ram16Gb => &[Self::Ram16Gb, Self::Ram8Gb],
+            Self::Ram32Gb => &[Self::Ram32Gb, Self::Ram16Gb, Self::Ram8Gb],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

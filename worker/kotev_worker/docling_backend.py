@@ -11,6 +11,7 @@ formats the built-in backend cannot read.
 
 from __future__ import annotations
 
+import gc
 import importlib.util
 import io
 import logging
@@ -94,19 +95,24 @@ class DoclingBackend:
             pdf = pypdfium2.PdfDocument(data)
         except pypdfium2.PdfiumError as error:
             return Document.locked() if error.err_code in LOCKED else Document.unreadable()
-        with pdf:
-            if len(pdf) > MAX_PAGES:
-                raise Refusal("too_large")
-            pages = _Pages()
-            for part in _parts(_is_scan(pdf[index]) for index in range(len(pdf))):
-                if time.monotonic() > until:
-                    break
-                result = self._convert(data, ".pdf", scan=part.scan, part=part)
-                # Docling keeps only the pages it got through.
-                read = set() if result is None else {int(page.page_no) for page in result.pages}
-                pages.add(result, part.last, read=read, blank=lambda number: _is_blank(_render(pdf, number)))
-            pages.add_unread(len(pdf))
-            return pages.document()
+        try:
+            with pdf:
+                if len(pdf) > MAX_PAGES:
+                    raise Refusal("too_large")
+                pages = _Pages()
+                for part in _parts(_is_scan(pdf[index]) for index in range(len(pdf))):
+                    if time.monotonic() > until:
+                        break
+                    result = self._convert(data, ".pdf", scan=part.scan, part=part)
+                    # Docling keeps only the pages it got through.
+                    read = set() if result is None else {int(page.page_no) for page in result.pages}
+                    pages.add(
+                        result, part.last, read=read, blank=lambda number: _is_blank(_render(pdf, number))
+                    )
+                pages.add_unread(len(pdf))
+                return pages.document()
+        finally:
+            gc.collect()
 
     def _convert(self, data: bytes, suffix: str, *, scan: bool, part: Part | None = None) -> Any:
         from docling.datamodel.base_models import ConversionStatus, DocumentStream  # noqa: PLC0415 - optional
@@ -119,6 +125,10 @@ class DoclingBackend:
         result = self._converters[scan].convert(source, raises_on_error=False, **only)
         succeeded = (ConversionStatus.SUCCESS, ConversionStatus.PARTIAL_SUCCESS)
         return result if result.status in succeeded else None
+
+
+def _cpu_threads() -> int:
+    return max(1, min(4, (os.cpu_count() or 2) // 2))
 
 
 def _converter(models: Path | None, *, scan: bool) -> Any:
@@ -137,8 +147,9 @@ def _converter(models: Path | None, *, scan: bool) -> Any:
     options = PdfPipelineOptions(
         artifacts_path=models,
         document_timeout=PART_SECONDS,
+        generate_page_images=False,
         # The same processor path on every PC, so that a tender reads the same on each.
-        accelerator_options=AcceleratorOptions(device=AcceleratorDevice.CPU),
+        accelerator_options=AcceleratorOptions(device=AcceleratorDevice.CPU, num_threads=_cpu_threads()),
         do_ocr=ocr.available(),
         ocr_options=RapidOcrOptions(
             # One recogniser covers French and English. Docling's own default is Chinese.

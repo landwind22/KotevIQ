@@ -502,7 +502,7 @@ pub(crate) fn best_match<'s>(state: &'s TenderState, question: &str) -> Option<(
             .filter(|a| clause.holds.contains(&a.term))
             .all(|a| a.words.iter().all(|w| clause.holds.contains(w)))
     };
-    if (!close_rivals.is_empty() && !own_words(best))
+    if (!own_words(best) && (!rivals.is_empty() || close_rivals.iter().any(|rival| own_words(rival))))
         || rivals.iter().any(|rival| look_alike(best, rival) || !own_words(rival))
     {
         return None;

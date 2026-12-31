@@ -162,7 +162,12 @@ fn fr_10_text_that_could_not_be_taken_out_while_the_app_was_locked_goes_with_the
     let listed = fs::canonicalize(&bids).unwrap();
     store.save_heritage_folder(listed.to_str().unwrap(), FolderRuleKind::Allow, now).unwrap();
     let (ids, without_text) = (SeqIds::from(1), FilesWithoutText::default());
-    let limits = RunLimits { stop: &|| false, without_text: &without_text, folder_list: &Mutex::default() };
+    let limits = RunLimits {
+        stop: &|| false,
+        without_text: &without_text,
+        folder_list: &Mutex::default(),
+        max_cpu_percent: None,
+    };
     let run = |parser: Option<&dyn DocumentParser>| index_selected_folders(&store, parser, None, &ids, now, &limits);
     let hits = || store.keyword_search("zanzibar", 5).unwrap().len();
     run(None).unwrap();

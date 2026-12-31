@@ -467,15 +467,17 @@ free of question-specific entries:
 |---|---|---|---|---|---|---|
 | t01 (synthetic) | 27/27 (100.0%) | 37/37 (100.0%) | 8/8 | 0 | 39/46 (84.8%) | 29/39 (74.4%) |
 | t02 (synthetic) | 28/28 (100.0%) | 34/34 (100.0%) | 8/8 | 0 | 38/47 (80.9%) | 20/38 (52.6%) |
-| t03 (synthetic) | 20/26 (76.9%) | 37/37 (100.0%) | 7/7 | 0 | 39/44 (88.6%) | 28/39 (71.8%) |
-| All | 75/81 (92.6%) | 108/108 (100.0%) | 23/23 | 0 | 116/137 (84.7%) | 77/116 (66.4%) |
+| t03 (synthetic) | 21/26 (80.8%) | 37/37 (100.0%) | 7/7 | 0 | 39/44 (88.6%) | 28/39 (71.8%) |
+| All | 76/81 (93.8%) | 108/108 (100.0%) | 23/23 | 0 | 116/137 (84.7%) | 77/116 (66.4%) |
 
-**The synthetic run still exits 1 because `t03` is below 90%.** Statistics:
-`answers_95ci=[84.8%, 96.6%]`, `mand_recall_95ci=[96.6%, 100.0%]`, `macro_f1=68.1%`,
-`brier=0.4003`, `ece=0.5759`. `t01` and `t02` have zero missed answers in `eval/tests/smoke.rs`
-(`KNOWN` is empty). On `t03`, `Q03`, `Q06`, `Q07`, `Q10`, `Q13`, and `Q19` all return `NotFound`
-at low confidence (zero wrong-clause answers on `t03`, and skipping dotted fill-in form rows raised
-`t03` precision from `39/49` = `79.6%` to `39/44` = `88.6%`).
+After fixing `extra_subjects` tie-breaking in `matching.rs` with the close-rival `own_words` guard
+(and reverting the overly broad `"obtain"` synonym so approval clauses do not match purchase
+questions), `t03` rose from `20/26` (`76.9%`) to `21/26` (`80.8%`, `Q13` now answered correctly;
+`Q03`, `Q06`, `Q07`, `Q10`, and `Q19` return `NotFound` at low confidence with zero wrong-clause
+answers). **The synthetic run still exits 1 because `t03` is below 90%.** Statistics (5 release
+repeats, deterministic rules, all exit 1): `answers_95ci=[86.4%, 97.3%]`,
+`mand_recall_95ci=[96.6%, 100.0%]`, `macro_f1=68.1%`, `brier=0.4040`, `ece=0.5883`. `t01` and
+`t02` have zero missed answers in `eval/tests/smoke.rs` (`KNOWN` is empty).
 
 Caveat: `t01`, `t02`, and `t03` have all now been read during rule development, so none is held
 out. The two non-golden checks score:

@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::PoisonError;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use kotev_ai::{MANIFEST, ModelRole, Pin, Tier};
 use kotev_app::ports::{AuditLog as _, Embedder, LocalPolicy as _, ReadinessCalculator as _, WorkPackStore as _};
@@ -33,14 +33,13 @@ use kotev_readiness::{
     expiring_evidence, forecast_readiness,
 };
 use kotev_store::{
-    AiTelemetryEvent, InAppAlert, StepKind, StoredSuggestion, SuggestionDecision, SuggestionStep, TenderOutcome,
-    TenderReadinessPoint,
+    InAppAlert, StepKind, StoredSuggestion, SuggestionDecision, SuggestionStep, TenderOutcome, TenderReadinessPoint,
 };
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
 use crate::analytics::{
-    AiModelTelemetryView, AutomationHygieneView, DeptRoiRollupView, OperationalAnalyticsView, approx_tokens,
+    AiModelTelemetryView, AutomationHygieneView, DeptRoiRollupView, OperationalAnalyticsView, TelemetryEmbedder,
 };
 use crate::app::{App, SyncReport};
 use crate::bid_pack::BidPackView;
@@ -1383,37 +1382,11 @@ impl App {
         let tenders = KnownTenders { documents: BTreeSet::new(), ..self.known_tenders(tender_id, &state)? };
         let (mut passages, used_vector) = if trimmed.is_empty() {
             (Passages::default(), false)
-        } else if let Some(client) = embedder.as_ref() {
-            let started = Instant::now();
-            match self.find_passages(Some(client as &dyn Embedder), trimmed, &tenders) {
-                Ok(passages) => {
-                    let _ = self.store.record_ai_telemetry(&AiTelemetryEvent {
-                        ts: self.clock.now(),
-                        operation_name: "embeddings".to_owned(),
-                        model_name: "bge-m3-q8_0.gguf".to_owned(),
-                        input_tokens: approx_tokens(trimmed),
-                        output_tokens: 0,
-                        duration_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
-                        ttft_ms: None,
-                        error_type: None,
-                        rss_mib: None,
-                    });
-                    (passages, true)
-                }
-                Err(err) => {
-                    let _ = self.store.record_ai_telemetry(&AiTelemetryEvent {
-                        ts: self.clock.now(),
-                        operation_name: "embeddings".to_owned(),
-                        model_name: "bge-m3-q8_0.gguf".to_owned(),
-                        input_tokens: approx_tokens(trimmed),
-                        output_tokens: 0,
-                        duration_ms: u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX),
-                        ttft_ms: None,
-                        error_type: Some(format!("{:?}", err.kind)),
-                        rss_mib: None,
-                    });
-                    (self.find_passages(None, trimmed, &tenders)?, false)
-                }
+        } else if let Some((client, pid)) = embedder.as_ref() {
+            let measured = TelemetryEmbedder::new(client, self, *pid);
+            match self.find_passages(Some(&measured as &dyn Embedder), trimmed, &tenders) {
+                Ok(passages) => (passages, true),
+                Err(_) => (self.find_passages(None, trimmed, &tenders)?, false),
             }
         } else {
             (self.find_passages(None, trimmed, &tenders)?, false)

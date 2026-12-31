@@ -619,6 +619,168 @@ fn diagnose_vector_search_latency_over_200_000_chunks() {
     eprintln!("raw connection pages: cache_size={cache_size} page_count={page_count} mmap_size={mmap_size}");
 }
 
+fn anisotropic_vector(mut next_unit: impl FnMut() -> f32, scale: f32) -> Vec<f32> {
+    (0..EMBEDDING_DIM)
+        .map(|dim| {
+            let outlier = if dim % 32 == 0 { 3.5 } else { 0.0 };
+            0.8 + outlier + next_unit() * scale
+        })
+        .collect()
+}
+
+fn anisotropic_corpus(count: usize, topics: usize, seed_init: u64) -> (Vec<Vec<f32>>, Vec<Vec<f32>>) {
+    let mut seed = seed_init;
+    let mut next_unit = || -> f32 {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        f32::from(i16::from_ne_bytes([seed.to_be_bytes()[0], seed.to_be_bytes()[1]])) / 32_768.0
+    };
+    let centers: Vec<Vec<f32>> = (0..topics).map(|_| anisotropic_vector(&mut next_unit, 0.9)).collect();
+    let vectors: Vec<Vec<f32>> = (0..count)
+        .map(|i| {
+            let center = &centers[i % topics];
+            center.iter().map(|v| v + next_unit() * 0.45).collect()
+        })
+        .collect();
+    (centers, vectors)
+}
+
+fn cosine_sim(a: &[f32], b: &[f32]) -> f64 {
+    let dot = |x: &[f32], y: &[f32]| x.iter().zip(y).map(|(u, v)| f64::from(*u) * f64::from(*v)).sum::<f64>();
+    dot(a, b) / (dot(a, a) * dot(b, b)).sqrt()
+}
+
+#[test]
+fn fr_13_rotated_codes_preserve_recall_on_anisotropic_dense_vectors() {
+    let (centers, vectors) = anisotropic_corpus(3_000, 60, 0xA11CE);
+    let headings = vec!["Section 1".to_owned()];
+    let chunks: Vec<NewChunk<'_>> = vectors
+        .iter()
+        .map(|v| NewChunk {
+            page: Some(PageNo::MIN),
+            heading_path: &headings,
+            text: "Anisotropic dense passage.",
+            goes_on: false,
+            embedding: Some(v),
+        })
+        .collect();
+    let t = temp_store();
+    let file = SourceFile {
+        file_id: uuid7(99),
+        folder_id: uuid7(900),
+        path: Path::new("/records/anisotropic.md"),
+        sha256: &sha(9),
+        size: 128,
+        modified_at: ts("2026-12-31T09:00:00Z"),
+        margins: "",
+    };
+    let stored = t.store.index_file(&file, &chunks).unwrap();
+    let mut hits_total = 0usize;
+    let queries = 20usize;
+    for center in centers.iter().take(queries) {
+        let mut exact: Vec<(f64, i64)> =
+            vectors.iter().zip(&stored).map(|(v, rowid)| (cosine_sim(center, v), *rowid)).collect();
+        exact.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let truth: std::collections::BTreeSet<i64> = exact.iter().take(20).map(|(_, id)| *id).collect();
+        let found: std::collections::BTreeSet<i64> =
+            rowids(&t.store.vector_search(center, 20).unwrap()).into_iter().collect();
+        hits_total += found.intersection(&truth).count();
+    }
+    let recall = f64::from(u32::try_from(hits_total).unwrap()) / f64::from(u32::try_from(queries * 20).unwrap());
+    eprintln!("rotated BQ Recall@20 on 3,000 anisotropic dense vectors: {:.2}%", recall * 100.0);
+    assert!(recall >= 0.95, "Recall@20 {recall:.4} < 0.95");
+}
+
+#[test]
+#[ignore = "benchmarks dense 200k-vector recall and p95 latency"]
+fn benchmark_dense_200_000_anisotropic_vectors_recall_and_p95() {
+    let t = temp_store();
+    let headings = vec!["Section 4".to_owned()];
+    let folder_id = uuid7(902);
+    let modified_at = ts("2026-12-31T09:00:00Z");
+    let digest = sha(2);
+    let mut seed = 0x5EED_2026_u64;
+    let mut next_unit = || -> f32 {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        f32::from(i16::from_ne_bytes([seed.to_be_bytes()[0], seed.to_be_bytes()[1]])) / 32_768.0
+    };
+    let centers: Vec<Vec<f32>> = (0..200).map(|_| anisotropic_vector(&mut next_unit, 0.9)).collect();
+    let queries = 20usize;
+    let mut exact_top: Vec<Vec<(f64, i64)>> = (0..queries).map(|_| Vec::with_capacity(21)).collect();
+    let building = building();
+    for batch in 0..200usize {
+        let mut owned: Vec<(Uuid7, String, String, Vec<f32>)> = Vec::with_capacity(1_000);
+        for n in 0..1_000usize {
+            let i = batch * 1_000 + n;
+            let center = &centers[i % centers.len()];
+            let v: Vec<f32> = center.iter().map(|c| c + next_unit() * 0.45).collect();
+            owned.push((
+                uuid7(500_000 + u64::try_from(i).unwrap()),
+                format!("/records/dense-{i}.md"),
+                format!("Dense anisotropic chunk {i}."),
+                v,
+            ));
+        }
+        let chunks: Vec<Vec<NewChunk<'_>>> = owned
+            .iter()
+            .map(|(_, _, text, emb)| {
+                vec![NewChunk {
+                    page: Some(PageNo::MIN),
+                    heading_path: &headings,
+                    text,
+                    goes_on: false,
+                    embedding: Some(emb),
+                }]
+            })
+            .collect();
+        let files: Vec<(SourceFile<'_>, &[NewChunk<'_>])> = owned
+            .iter()
+            .zip(&chunks)
+            .map(|((file_id, path, _, _), chunk)| {
+                (
+                    SourceFile {
+                        file_id: *file_id,
+                        folder_id,
+                        path: Path::new(path),
+                        sha256: &digest,
+                        size: 64,
+                        modified_at,
+                        margins: "",
+                    },
+                    chunk.as_slice(),
+                )
+            })
+            .collect();
+        let written = t.store.index_files_batch(&files).unwrap();
+        for (rowids_file, (_, _, _, emb)) in written.into_iter().zip(&owned) {
+            let rowid = rowids_file[0];
+            for (center, top) in centers.iter().take(queries).zip(&mut exact_top) {
+                let sim = cosine_sim(center, emb);
+                if top.len() < 20 || sim > top[19].0 {
+                    top.push((sim, rowid));
+                    top.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                    top.truncate(20);
+                }
+            }
+        }
+    }
+    drop(building);
+    let mut hits = 0usize;
+    for (center, exact) in centers.iter().take(queries).zip(&exact_top) {
+        let top_found = rowids(&t.store.vector_search(center, 20).unwrap());
+        let top_found_set: std::collections::BTreeSet<i64> = top_found.into_iter().collect();
+        let matched = exact.iter().filter(|(_, id)| top_found_set.contains(id)).count();
+        hits += matched;
+    }
+    let total = queries * 20;
+    let recall = f64::from(u32::try_from(hits).unwrap()) / f64::from(u32::try_from(total).unwrap());
+    eprintln!("200k dense anisotropic rotated-BQ full-corpus Recall@20: {hits}/{total} ({:.2}%)", recall * 100.0);
+    assert!(recall >= 0.60, "full-corpus Recall@20 {recall:.4} < 0.60");
+    let query = centers[0].clone();
+    assert_p95_under_one_second("dense-anisotropic-vector", &t.store, || {
+        t.store.vector_search(&query, 20).unwrap().len()
+    });
+}
+
 #[test]
 fn fr_96_one_holder_cannot_keep_out_the_handover_of_another_by_taking_its_id_first() {
     let t = temp_store();
