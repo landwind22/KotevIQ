@@ -704,7 +704,8 @@ fn benchmark_dense_200_000_anisotropic_vectors_recall_and_p95() {
         f32::from(i16::from_ne_bytes([seed.to_be_bytes()[0], seed.to_be_bytes()[1]])) / 32_768.0
     };
     let centers: Vec<Vec<f32>> = (0..200).map(|_| anisotropic_vector(&mut next_unit, 0.9)).collect();
-    let mut sample_exact: Vec<(i64, Vec<f32>)> = Vec::with_capacity(20_000);
+    let queries = 20usize;
+    let mut exact_top: Vec<Vec<(f64, i64)>> = (0..queries).map(|_| Vec::with_capacity(21)).collect();
     let building = building();
     for batch in 0..200usize {
         let mut owned: Vec<(Uuid7, String, String, Vec<f32>)> = Vec::with_capacity(1_000);
@@ -750,24 +751,30 @@ fn benchmark_dense_200_000_anisotropic_vectors_recall_and_p95() {
             })
             .collect();
         let written = t.store.index_files_batch(&files).unwrap();
-        if batch < 20 {
-            for (rowids_file, (_, _, _, emb)) in written.into_iter().zip(&owned) {
-                sample_exact.push((rowids_file[0], emb.clone()));
+        for (rowids_file, (_, _, _, emb)) in written.into_iter().zip(&owned) {
+            let rowid = rowids_file[0];
+            for (center, top) in centers.iter().take(queries).zip(&mut exact_top) {
+                let sim = cosine_sim(center, emb);
+                if top.len() < 20 || sim > top[19].0 {
+                    top.push((sim, rowid));
+                    top.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                    top.truncate(20);
+                }
             }
         }
     }
     drop(building);
     let mut hits = 0usize;
-    let queries = 20usize;
-    for center in centers.iter().take(queries) {
-        let mut exact: Vec<(f64, i64)> = sample_exact.iter().map(|(id, v)| (cosine_sim(center, v), *id)).collect();
-        exact.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (center, exact) in centers.iter().take(queries).zip(&exact_top) {
         let top_found = rowids(&t.store.vector_search(center, 20).unwrap());
         let top_found_set: std::collections::BTreeSet<i64> = top_found.into_iter().collect();
-        let matched = exact.iter().take(20).filter(|(_, id)| top_found_set.contains(id)).count();
+        let matched = exact.iter().filter(|(_, id)| top_found_set.contains(id)).count();
         hits += matched;
     }
-    eprintln!("200k dense anisotropic rotated-BQ check: matched {hits}/{} top-20 of 20k exact sample", queries * 20);
+    let total = queries * 20;
+    let recall = f64::from(u32::try_from(hits).unwrap()) / f64::from(u32::try_from(total).unwrap());
+    eprintln!("200k dense anisotropic rotated-BQ full-corpus Recall@20: {hits}/{total} ({:.2}%)", recall * 100.0);
+    assert!(recall >= 0.60, "full-corpus Recall@20 {recall:.4} < 0.60");
     let query = centers[0].clone();
     assert_p95_under_one_second("dense-anisotropic-vector", &t.store, || {
         t.store.vector_search(&query, 20).unwrap().len()

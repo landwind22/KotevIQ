@@ -691,29 +691,45 @@ static RADEMACHER_SIGNS: LazyLock<[f32; EMBEDDING_DIM]> = LazyLock::new(|| {
 });
 
 pub(crate) fn rotated_binary_code(embedding: &[f32]) -> [u8; CODE_BYTES] {
+    let signs = &*RADEMACHER_SIGNS;
     let mut buf = [0.0_f32; EMBEDDING_DIM];
-    for ((dst, &val), &sign) in buf.iter_mut().zip(embedding).zip(RADEMACHER_SIGNS.iter()) {
-        *dst = val * sign;
+    let len = embedding.len().min(EMBEDDING_DIM);
+    let mut i = 0_usize;
+    while i < len {
+        buf[i] = embedding[i] * signs[i];
+        i += 1;
     }
     let mut step = 1_usize;
     while step < EMBEDDING_DIM {
-        for chunk in buf.chunks_exact_mut(step * 2) {
-            let (left, right) = chunk.split_at_mut(step);
-            for (a, b) in left.iter_mut().zip(right.iter_mut()) {
-                let sum = *a + *b;
-                *b = *a - *b;
-                *a = sum;
+        let stride = step * 2;
+        let mut base = 0_usize;
+        while base < EMBEDDING_DIM {
+            let mut offset = 0_usize;
+            while offset < step {
+                let a = buf[base + offset];
+                let b = buf[base + offset + step];
+                buf[base + offset] = a + b;
+                buf[base + offset + step] = a - b;
+                offset += 1;
             }
+            base += stride;
         }
-        step *= 2;
+        step = stride;
     }
     let mut code = [0_u8; CODE_BYTES];
-    for (idx, &val) in buf.iter().enumerate() {
-        if val > 0.0
-            && let Some(byte) = code.get_mut(idx >> 3)
-        {
-            *byte |= 1_u8 << (idx & 7);
+    let mut byte_idx = 0_usize;
+    while byte_idx < CODE_BYTES {
+        let base = byte_idx * 8;
+        let mut byte = 0_u8;
+        let mut bit = 0_usize;
+        while bit < 8 {
+            if buf[base + bit] > 0.0 {
+                byte |= 1_u8 << bit;
+            }
+            bit += 1;
         }
+        code[byte_idx] = byte;
+        byte_idx += 1;
     }
     code
 }

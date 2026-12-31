@@ -470,6 +470,7 @@ fn uc_08_a_suggestion_keeps_every_passage_it_was_checked_against_and_its_decisio
 
     // One thread changes its mind over and over. Whatever the other reads is of one moment.
     let is_done = AtomicBool::new(false);
+    let wrote_once = AtomicBool::new(false);
     let mut writes = 0usize;
     thread::scope(|scope| {
         let task = scope.spawn(|| {
@@ -479,10 +480,14 @@ fn uc_08_a_suggestion_keeps_every_passage_it_was_checked_against_and_its_decisio
                     assert!(t.store.decide_suggestion(made, change()).unwrap());
                     count += 1;
                 }
+                wrote_once.store(true, Ordering::Release);
                 thread::sleep(std::time::Duration::from_millis(1));
             }
             count
         });
+        while !wrote_once.load(Ordering::Acquire) {
+            thread::yield_now();
+        }
         let is_torn = || {
             let (stored, steps) = t.store.suggestion_record(world.workpack_id).unwrap();
             let is_accepted = steps.last().unwrap().kind == StepKind::Accepted;

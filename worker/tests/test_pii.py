@@ -250,6 +250,16 @@ def test_find_cards_does_not_skip_valid_cards_or_nbsp_groups() -> None:
     assert redact(two_compact, detector).text == "[CREDIT_CARD]"
 
 
+def test_digit_runs_preserve_standalone_numbers_next_to_digit_led_words() -> None:
+    detector = RuleBasedDetector()
+    assert redact("account 123456789\u00a01st", detector) == pii.Redaction("account [NUMBER]\u00a01st", 1)
+    assert redact("account 123456789 1st", detector) == pii.Redaction("account [NUMBER] 1st", 1)
+    assert redact("account 123456789\u00a0end", detector) == pii.Redaction("account [NUMBER]\u00a0end", 1)
+    assert redact("1234 5678 9012\u00a01st", detector) == pii.Redaction("[NUMBER]\u00a01st", 1)
+    assert redact("v2\u00a0123456789", detector) == pii.Redaction("v2\u00a0[NUMBER]", 1)
+    assert redact("part ABC123456789XYZ", detector).count == 0
+
+
 @pytest.mark.parametrize(
     "hostile",
     [

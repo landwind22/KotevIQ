@@ -327,3 +327,32 @@ fn t_wrong_met_a_question_matched_to_the_wrong_clause_is_marked_for_review() {
         }
     }
 }
+
+#[test]
+fn guarantee_and_bid_bond_do_not_cross_match_and_obtain_is_not_purchase() {
+    let bond_tender = Tender {
+        name: "bond-disambiguation",
+        clauses: &[
+            ("3.1", "The Contractor shall provide a guarantee."),
+            ("3.2", "The Contractor shall provide a bid bond."),
+        ],
+        questions: &[],
+        decoys: &[],
+        missed: &[],
+    };
+    let bond_state = state(&bond_tender);
+    for question in ["Do we need a bond?", "Which bond do we need?", "Must we provide a bond?"] {
+        let reply = ask(&bond_state, question);
+        assert_eq!((reply.status, cited(&reply)), (AnswerStatus::NotFound, None), "{question}");
+    }
+
+    let approval_tender = Tender {
+        name: "obtain-approval",
+        clauses: &[("1.1", "The Contractor shall obtain approval free of charge.")],
+        questions: &[],
+        decoys: &[],
+        missed: &[],
+    };
+    let reply = ask(&state(&approval_tender), "Must we purchase approval?");
+    assert_eq!((reply.status, cited(&reply)), (AnswerStatus::NotFound, None));
+}

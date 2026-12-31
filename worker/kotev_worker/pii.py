@@ -166,10 +166,23 @@ def _find_digit_runs(text: str) -> list[Span]:
     spans: list[Span] = []
     for match in _DIGIT_RUN.finditer(text):
         run = match.group().rstrip(" \u00a0-")
-        end = match.start() + len(run)
-        inside_word = _is_word_char(text, match.start() - 1) or _is_word_char(text, end)
-        if not inside_word and sum(c.isdigit() for c in run) >= _ID_MIN_DIGITS:
-            spans.append(Span(match.start(), end, "number"))
+        start = match.start()
+        end = start + len(run)
+        while start < end and _is_word_char(text, start - 1):
+            sep = _first_sep(text, start, end)
+            if sep < 0:
+                break
+            start = sep + 1
+            while start < end and text[start] in " \u00a0-":
+                start += 1
+        while start < end and _is_word_char(text, end):
+            sep = _last_sep(text, start, end)
+            if sep < 0:
+                break
+            end = start + len(text[start:sep].rstrip(" \u00a0-"))
+        inside_word = _is_word_char(text, start - 1) or _is_word_char(text, end)
+        if not inside_word and sum(c.isdigit() for c in text[start:end]) >= _ID_MIN_DIGITS:
+            spans.append(Span(start, end, "number"))
     return spans
 
 

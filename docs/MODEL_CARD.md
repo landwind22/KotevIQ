@@ -140,10 +140,10 @@ repository yet.
 
 **Answers use no model.** Rules match a question to its clause
 ([ADR-0061](adr/ADR-0061-match-a-question-to-its-clause-by-concept-and-word-root-and-leave-embeddings-out.md)).
-On 31 December 2026 they answered 77 of 81 questions (95.1%) across the three synthetic tenders
-(`t01`: 27/27, `t02`: 28/28, `t03`: 22/26 = 84.6%, exit 1; all three were read during development).
+On 31 December 2026 they answered 76 of 81 questions (93.8%) across the three synthetic tenders
+(`t01`: 27/27, `t02`: 28/28, `t03`: 21/26 = 80.8%, exit 1; all three were read during development).
 On two external open-access World Bank tenders kept outside the repository (prior 31 December 2026 run,
-not re-run after the `extra_subjects` / `"obtain"` refinement), they answered 27 of 32
+not re-run after the `extra_subjects` refinement), they answered 27 of 32
 (84.4%) with 32 of 33 mandatory recall (`r01` EN: 13/16 answers, 17/17 recall; `r02` FR: 14/16
 answers, 15/16 recall). All decoys were "not found" and no wrong "met" was confident. `eval/README.md`
 holds the full results.
@@ -266,10 +266,13 @@ derives `-t 6 -tb 10` on 12 CPUs via `cpu_thread_plan` and keeps `-c 2048` for e
   scored `100.00%` Recall@10 and `77.20%` Recall@20 (`77.00–77.60%`). On 3,000 anisotropic dense
   vectors (`fr_13_rotated_codes_preserve_recall_on_anisotropic_dense_vectors`), rotated BQ achieved
   `99.75%` Recall@20. Release-mode 200,000-chunk SQLCipher benchmarks with per-query `store.append()`
-  cache invalidation (noisy host load average `15.92–27.14`) measured: keyword `p95 = 658.93 ms`
-  (`median 551.86 ms`), one-hot vector `p95 = 401.13 ms` (`median 275.92 ms`), dense anisotropic
-  vector `p95 = 380.27 ms` (`median 294.28 ms`), and cold reopen `15.43 ms` + first query
-  `225.61 ms` (all under `1,000 ms`, excluding query embedding). Earlier baseline at lighter load
+  cache invalidation measured: keyword `p95 = 658.93 ms` (`median 551.86 ms`), one-hot vector
+  `p95 = 401.13 ms` (`median 275.92 ms`), and cold reopen `15.43 ms` + first query `225.61 ms`
+  (noisy host load average `15.92–27.14`); a subsequent release run of the dense anisotropic
+  200,000-vector full-corpus benchmark (`benchmark_dense_200_000_anisotropic_vectors_recall_and_p95`,
+  500 reranked candidates) measured **`265/400` (`66.25%`)** full-corpus Recall@20 and
+  `p95 = 177.13 ms` (`median 167.06 ms`, slowest `197.04 ms`; all under `1,000 ms`, excluding query
+  embedding). Earlier baseline at lighter load
   (`7.17`) measured keyword `p95 = 272.95 ms`, vector `p95 = 271.65 ms`, reopen `7.13 ms` + first
   query `165.61 ms`. Background indexing with wall-time `CpuBudget` (`max_cpu_percent: Some(15)`)
   over 160 local files measured **`6.1%` of one core** in release (`0.060 s` CPU over `0.976 s` wall)
@@ -301,7 +304,7 @@ derives `-t 6 -tb 10` on 12 CPUs via `cpu_thread_plan` and keeps `-c 2048` for e
   ISO/IEC 42001 human-oversight guidance.
 - Local inference and embedding calls are instrumented via an in-store OpenTelemetry GenAI
   (`gen_ai.*`) ring buffer (`ai_telemetry_ring`, capped at 2,000 rows) recording only operation,
-  active model ID, latency, token estimates, process RSS (`VmRSS` on Linux), and fixed error class —
+  active model ID, latency, token estimates, model-server process RSS (`/proc/<pid>/status` `VmRSS` on Linux), and fixed error class —
   never prompts, document prose, or file paths. Both `TelemetryGenerator` and `TelemetryEmbedder`
   populate it across generation, heritage indexing, Final Polish retrieval, and heritage search.
 - The EU AI Act's Article 50 transparency duties apply from August 2026. Whether and how they

@@ -22,7 +22,9 @@ const READY_WAIT: Duration = Duration::from_secs(180);
 pub struct ModeAStart {
     pub generator_url: Option<String>,
     pub generator_model: Option<&'static str>,
+    pub generator_pid: Option<u32>,
     pub embedder_url: Option<String>,
+    pub embedder_pid: Option<u32>,
     pub session_key: String,
 }
 
@@ -31,7 +33,9 @@ impl std::fmt::Debug for ModeAStart {
         f.debug_struct("ModeAStart")
             .field("generator_url", &self.generator_url)
             .field("generator_model", &self.generator_model)
+            .field("generator_pid", &self.generator_pid)
             .field("embedder_url", &self.embedder_url)
+            .field("embedder_pid", &self.embedder_pid)
             .field("session_key", &"redacted")
             .finish()
     }
@@ -93,16 +97,18 @@ impl ModelServers {
         }
         let session_key = session_key()?;
         let selected_name = generation.as_ref().map(|model| model.entry().file_name);
-        let generator_url = generation.and_then(|model| self.spawn(&binary, &model, &session_key));
+        let (generator_url, generator_pid) =
+            generation.and_then(|model| self.spawn(&binary, &model, &session_key)).unzip();
         let generator_model = generator_url.as_ref().and(selected_name);
-        let embedder_url = embedding.and_then(|model| self.spawn(&binary, &model, &session_key));
+        let (embedder_url, embedder_pid) =
+            embedding.and_then(|model| self.spawn(&binary, &model, &session_key)).unzip();
         if generator_url.is_none() && embedder_url.is_none() {
             return None;
         }
-        Some(ModeAStart { generator_url, generator_model, embedder_url, session_key })
+        Some(ModeAStart { generator_url, generator_model, generator_pid, embedder_url, embedder_pid, session_key })
     }
 
-    fn spawn(&self, binary: &Path, model: &kotev_ai::VerifiedModel, key: &str) -> Option<String> {
+    fn spawn(&self, binary: &Path, model: &kotev_ai::VerifiedModel, key: &str) -> Option<(String, u32)> {
         let port = free_port()?;
         let mut command = Command::new(binary);
         command
@@ -113,7 +119,7 @@ impl ModelServers {
             .stderr(Stdio::null());
         let id = self.start_child(&mut command)?;
         if self.wait_ready(port, key) {
-            return Some(format!("http://127.0.0.1:{port}/"));
+            return Some((format!("http://127.0.0.1:{port}/"), id));
         }
         self.running().stop_where(|child| child.id() == id);
         None

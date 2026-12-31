@@ -434,6 +434,7 @@ pub struct App {
     embedder_url: Mutex<Option<String>>,
     generator_url: Mutex<Option<String>>,
     generator_model: Mutex<Option<String>>,
+    mode_a_pids: Mutex<(Option<u32>, Option<u32>)>,
     mode_a_key: Mutex<Option<zeroize::Zeroizing<String>>>,
     /// The generation server answers one request at a time. A request that waited there would use up its own
     /// time limit, so it waits here.
@@ -589,6 +590,7 @@ impl App {
             embedder_url: Mutex::new(embedder_url),
             generator_url: Mutex::new(generator_url),
             generator_model: Mutex::new(None),
+            mode_a_pids: Mutex::new((None, None)),
             mode_a_key: Mutex::new(None),
             model_turn: Mutex::new(()),
             bid_text: Mutex::new(()),
@@ -2028,6 +2030,18 @@ impl App {
         *self.generator_model.lock().unwrap_or_else(PoisonError::into_inner) = generator_model.map(str::to_owned);
         *self.embedder_url.lock().unwrap_or_else(PoisonError::into_inner) = embedder_url;
         *self.mode_a_key.lock().unwrap_or_else(PoisonError::into_inner) = Some(zeroize::Zeroizing::new(session_key));
+    }
+
+    pub fn attach_mode_a_pids(&self, generator_pid: Option<u32>, embedder_pid: Option<u32>) {
+        *self.mode_a_pids.lock().unwrap_or_else(PoisonError::into_inner) = (generator_pid, embedder_pid);
+    }
+
+    pub(crate) fn generator_pid(&self) -> Option<u32> {
+        self.mode_a_pids.lock().unwrap_or_else(PoisonError::into_inner).0
+    }
+
+    pub(crate) fn embedder_pid(&self) -> Option<u32> {
+        self.mode_a_pids.lock().unwrap_or_else(PoisonError::into_inner).1
     }
 
     pub(crate) fn generator_model_name(&self) -> String {

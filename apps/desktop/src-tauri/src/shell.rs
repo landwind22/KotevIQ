@@ -1942,6 +1942,7 @@ fn start_local_models(core: Arc<App>, models: Arc<ModelServers>) -> std::io::Res
                 started.embedder_url,
                 started.session_key,
             );
+            core.attach_mode_a_pids(started.generator_pid, started.embedder_pid);
         }
     };
     std::thread::Builder::new().name("kotev-local-models".into()).spawn(load).map(drop)

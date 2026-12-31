@@ -198,14 +198,16 @@ impl<'a, G: ?Sized> TelemetryGenerator<'a, G> {
     }
 }
 
-pub(crate) fn current_process_rss_mib() -> Option<u32> {
+pub(crate) fn process_rss_mib(pid: Option<u32>) -> Option<u32> {
     #[cfg(target_os = "linux")]
     {
-        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let pid = pid?;
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
         parse_proc_status_rss_mib(&status)
     }
     #[cfg(not(target_os = "linux"))]
     {
+        let _ = pid;
         None
     }
 }
@@ -237,7 +239,7 @@ impl<G: TextGenerator + ?Sized> TextGenerator for TelemetryGenerator<'_, G> {
             duration_ms,
             ttft_ms: None,
             error_type,
-            rss_mib: current_process_rss_mib(),
+            rss_mib: process_rss_mib(self.app.generator_pid()),
         });
         result
     }
@@ -272,7 +274,7 @@ impl<E: Embedder + ?Sized> Embedder for TelemetryEmbedder<'_, E> {
             duration_ms,
             ttft_ms: None,
             error_type,
-            rss_mib: current_process_rss_mib(),
+            rss_mib: process_rss_mib(self.app.embedder_pid()),
         });
         result
     }
@@ -707,12 +709,14 @@ mod tests {
             },
         )
         .unwrap();
+        assert_eq!(process_rss_mib(None), None);
         app.attach_mode_a(
             Some("http://127.0.0.1:1/".to_owned()),
             Some("Phi-4-mini-instruct-Q4_K_M.gguf"),
             Some("http://127.0.0.1:2/".to_owned()),
             "session-key".to_owned(),
         );
+        app.attach_mode_a_pids(Some(std::process::id()), Some(std::process::id()));
         let generator = TelemetryGenerator::new(&FakeGen, &app);
         let req = GenerationRequest {
             system: "sys prompt".to_owned(),

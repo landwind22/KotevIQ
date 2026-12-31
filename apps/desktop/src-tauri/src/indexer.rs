@@ -59,7 +59,6 @@ struct CpuBudget {
 }
 
 impl CpuBudget {
-    const MAX_PAUSE: Duration = Duration::from_secs(2);
     const SLICE: Duration = Duration::from_millis(25);
 
     fn new(max_cpu_percent: Option<u8>) -> Self {
@@ -87,7 +86,7 @@ impl CpuBudget {
         let system_share = 100.0 * f64::from(concurrency.max(1)) / f64::from(self.logical_cpus.max(1));
         let multi_core_rest =
             if system_share > target { work.as_secs_f64() * (system_share - target) / target } else { 0.0 };
-        Duration::from_secs_f64(single_core_rest.max(multi_core_rest)).min(Self::MAX_PAUSE)
+        Duration::try_from_secs_f64(single_core_rest.max(multi_core_rest)).unwrap_or(Duration::ZERO)
     }
 
     fn pace(self, work: Duration, concurrency: u32, stop: &dyn Fn() -> bool) -> ControlFlow<()> {
@@ -251,13 +250,17 @@ struct FolderIndexer<'a> {
     now: UtcMillis,
     limits: &'a RunLimits<'a>,
     cpu: CpuBudget,
+    max_files: u32,
+    stopped: bool,
     pending: Vec<PendingFile>,
     summary: IndexSummary,
 }
 
 impl FolderIndexer<'_> {
     fn is_over(&mut self) -> bool {
-        self.summary.ended_early |= self.summary.files_scanned >= MAX_FILES_PER_PASS || (self.limits.stop)();
+        let stop_now = (self.limits.stop)();
+        self.stopped |= stop_now;
+        self.summary.ended_early |= stop_now || self.summary.files_scanned >= self.max_files;
         self.summary.ended_early
     }
 
@@ -306,6 +309,9 @@ impl FolderIndexer<'_> {
     /// True when this read every folder under `root` that the rules allow.
     fn walk_root(&mut self, root: &Root, seen: &mut BTreeSet<PathBuf>) -> bool {
         let mut seen_whole = true;
+        let mut unpaced_work = Duration::ZERO;
+        let concurrency =
+            if self.parser.is_some() || self.embedder.is_some() { self.cpu.external_concurrency() } else { 1 };
         let mut stack: Vec<(PathBuf, usize)> = vec![(root.path.clone(), 0)];
         while let Some((dir, depth)) = stack.pop() {
             let Ok(entries) = fs::read_dir(&dir) else {
@@ -334,23 +340,32 @@ impl FolderIndexer<'_> {
                     let before = Instant::now();
                     let pending_before = self.pending.len();
                     let failed_before = self.summary.files_failed;
+                    let locked_before = self.summary.files_locked;
                     if self.index_one_file(root.folder_id, &path).is_err() {
                         self.summary.files_failed = self.summary.files_failed.saturating_add(1);
                     }
-                    let did_work = self.pending.len() != pending_before || self.summary.files_failed != failed_before;
-                    let concurrency = if self.parser.is_some() || self.embedder.is_some() {
-                        self.cpu.external_concurrency()
-                    } else {
-                        1
-                    };
-                    if (did_work || self.summary.files_scanned.is_multiple_of(8))
-                        && self.cpu.pace(before.elapsed(), concurrency, self.limits.stop).is_break()
+                    unpaced_work = unpaced_work.saturating_add(before.elapsed());
+                    let did_work = self.pending.len() != pending_before
+                        || self.summary.files_failed != failed_before
+                        || self.summary.files_locked != locked_before;
+                    let every_eighth = self.summary.files_scanned > 0 && self.summary.files_scanned.is_multiple_of(8);
+                    if (did_work || every_eighth)
+                        && self.cpu.pace(std::mem::take(&mut unpaced_work), concurrency, self.limits.stop).is_break()
                     {
+                        self.stopped = true;
                         self.summary.ended_early = true;
                         return false;
                     }
                 }
             }
+        }
+        if !unpaced_work.is_zero()
+            && !self.is_over()
+            && self.cpu.pace(unpaced_work, concurrency, self.limits.stop).is_break()
+        {
+            self.stopped = true;
+            self.summary.ended_early = true;
+            return false;
         }
         seen_whole
     }
@@ -591,6 +606,18 @@ pub fn index_selected_folders(
     now: UtcMillis,
     limits: &RunLimits<'_>,
 ) -> PortResult<IndexSummary> {
+    index_selected_folders_capped(store, parser, embedder, ids, now, limits, MAX_FILES_PER_PASS)
+}
+
+fn index_selected_folders_capped(
+    store: &Store,
+    parser: Option<&dyn DocumentParser>,
+    embedder: Option<&dyn Embedder>,
+    ids: &dyn IdGenerator,
+    now: UtcMillis,
+    limits: &RunLimits<'_>,
+    max_files: u32,
+) -> PortResult<IndexSummary> {
     let rules = store.heritage_folders()?;
     let mut indexer = FolderIndexer {
         store,
@@ -602,13 +629,16 @@ pub fn index_selected_folders(
         now,
         limits,
         cpu: CpuBudget::new(limits.max_cpu_percent),
+        max_files,
+        stopped: false,
         pending: Vec::with_capacity(SQLITE_BATCH_FILES),
         summary: IndexSummary::default(),
     };
     indexer.walk();
     let mut summary = indexer.summary;
     forget_what_left_since(store, &rules, limits.folder_list)?;
-    if !summary.ended_early
+    if !indexer.stopped
+        && !(limits.stop)()
         && let Some(embedder) = embedder
     {
         summary.ended_early |= fill_missing_vectors(store, embedder, limits)?.is_break();
@@ -663,6 +693,8 @@ pub fn index_changed_file(
         now,
         limits: &limits,
         cpu: CpuBudget::new(None),
+        max_files: MAX_FILES_PER_PASS,
+        stopped: false,
         pending: Vec::with_capacity(1),
         summary: IndexSummary::default(),
     };
@@ -783,6 +815,52 @@ mod tests {
         assert!(fill_missing_vectors(&store, &model, &stop_after_one).unwrap().is_break());
         assert_eq!(model.asked.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert_eq!(store.chunks_without_vectors(100).unwrap().len(), 12);
+    }
+
+    #[test]
+    fn uc_03_cpu_budget_preserves_full_rest_interval() {
+        let budget = CpuBudget::new(Some(15));
+        assert!(budget.rest_duration(Duration::from_secs(3), 1) >= Duration::from_secs(16));
+    }
+
+    #[test]
+    fn uc_03_file_limit_still_backfills_missing_vectors() {
+        let store = Store::open_in_memory(Arc::new(FakeDigest)).unwrap();
+        let now = UtcMillis::new(1_800_000_000_000).unwrap();
+        let ids = SeqIds::from(1);
+        let root = tempfile::tempdir().unwrap();
+        for n in 0..2 {
+            fs::write(root.path().join(format!("c-{n}.md")), "ISO 9001 quality management.").unwrap();
+        }
+        let folder = fs::canonicalize(root.path()).unwrap().to_string_lossy().into_owned();
+        store.save_heritage_folder_with_id(Some(&ids.next().to_string()), &folder, FolderRuleKind::Allow, now).unwrap();
+        let without_text = FilesWithoutText::default();
+        let limits = RunLimits {
+            stop: &|| false,
+            without_text: &without_text,
+            folder_list: &Mutex::default(),
+            max_cpu_percent: None,
+        };
+        index_selected_folders(&store, None, None, &ids, now, &limits).unwrap();
+        assert_eq!(store.chunks_without_vectors(10).unwrap().len(), 2);
+
+        let model = Model { answers: true, asked: 0.into() };
+        let capped = index_selected_folders_capped(&store, None, Some(&model), &ids, now, &limits, 1).unwrap();
+        assert!(capped.ended_early);
+        assert_eq!(store.chunks_without_vectors(10).unwrap(), []);
+        assert_eq!(model.asked.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        fs::write(root.path().join("c-2.md"), "ISO 14001 environmental plan.").unwrap();
+        index_selected_folders(&store, None, None, &ids, now, &limits).unwrap();
+        let cancelled = RunLimits {
+            stop: &|| true,
+            without_text: &without_text,
+            folder_list: &Mutex::default(),
+            max_cpu_percent: None,
+        };
+        let stopped = index_selected_folders_capped(&store, None, Some(&model), &ids, now, &cancelled, 1).unwrap();
+        assert!(stopped.ended_early);
+        assert_eq!(store.chunks_without_vectors(10).unwrap().len(), 1);
     }
 
     #[test]
