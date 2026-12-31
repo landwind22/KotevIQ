@@ -8,7 +8,7 @@ specification (section "Physical schema"). The schema itself is in
 ## The file
 
 Each OS user on each PC has one store file. It is a SQLCipher 4.20 database (SQLite 3.54.1),
-built through `rusqlite` 0.43 with the `bundled-sqlcipher-vendored-openssl` feature.
+built through `rusqlite` 0.44 with the `bundled-sqlcipher-vendored-openssl` feature.
 
 | Setting | Value | Why |
 |---|---|---|
@@ -69,6 +69,7 @@ file at a whole version. A file with a higher version than the app knows is refu
 | 32 | `0032_the_library_is_searched.sql` | Drops `reference_library_source`; adds `library_source` and the word index `library_passage`, so a search can find the texts of the Reference Library (ADR-0093) |
 | 33 | `0033_the_blind_test.sql` | Drops `evaluator_scorecard`; adds `blind_pack` and `blind_score`, the blind test of a released bid (ADR-0094) |
 | 34 | `0034_a_short_code_finds_a_vector.sql` | Replaces `chunk_vec` with `chunk_vector` and `chunk_code`, and moves each vector (ADR-0095) |
+| 35 | `crates/kotev-store/src/migrate.rs` (`reencode_chunk_codes`) | Re-encodes `chunk_code` rows in 1,024-row batches with deterministic Rademacher + 10-stage FWHT rotation (ADR-0099) |
 
 A released migration is never edited. A schema change is a new file at the end of the list.
 Nothing is released yet, so version 1 was edited once: `removed_key` became `removed_device`
@@ -168,7 +169,7 @@ Nothing in these tables is synced.
 | `source_file`, `chunk` | `file_id`; `chunk_rowid` | The PC's own files and their chunks. Paths stay here. A file read again with the same path and bytes keeps its `file_id`, because suggestions cite it. |
 | `chunk_fts` | rowid = `chunk_rowid` | FTS5 over `chunk.text` and `chunk.heading_path`, external content |
 | `chunk_vector` | `chunk_rowid` | The embedding of a passage: 1,024 little-endian `float32` (ADR-0057). A passage that was read while no model ran has none yet |
-| `chunk_code` | `chunk_rowid` | One bit for each number of the vector, 1 where it is above zero. A search by meaning reads these, and then the vectors of the closest passages only (ADR-0095) |
+| `chunk_code` | `chunk_rowid` | 128-byte rotated binary short code: deterministic Rademacher sign flips + 10-stage Fast Walsh-Hadamard Transform sign bits. A search by meaning reads these first, then compares the full vectors of the closest 500 candidates (ADR-0095, ADR-0099) |
 | `match` | `match_id` | Requirement matches and their ratings |
 
 ## How a commit writes
@@ -453,3 +454,13 @@ only while this PC does not remember it yet, to learn whether it now holds the t
   changed. It belongs to the organisation, so no purge deletes it. The take-over proposal reads it
   (`WorkPackSync::take_over_proposal`).
 - A set-aside file in the shared folder is named `.set-aside.<its file name>.<SHA-256 of its bytes>`.
+
+## Rotated binary short codes (migration 0035, ADR-0099)
+
+- `chunk_code` keeps the same 128-byte width per chunk as migration 0034 (ADR-0095), adding zero
+  bytes on disk.
+- `rotated_binary_code` applies deterministic Rademacher sign flips (`RADEMACHER_SIGNS`) followed by
+  a 10-stage Fast Walsh-Hadamard Transform across all 1,024 dimensions before taking sign bits,
+  preventing mean/outlier axes in anisotropic dense embeddings from collapsing Hamming distance.
+- `Migration::Rust` v35 runs `reencode_chunk_codes`, reading `chunk_vector` in 1,024-row batches
+  and replacing `chunk_code` rows inside the migration transaction.

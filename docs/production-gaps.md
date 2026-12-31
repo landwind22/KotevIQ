@@ -64,14 +64,15 @@ names the closed gaps.
 
 ## What passed
 
-On 30 December 2026 the branch of #20 ran on one Linux PC, with these results. Every merge also needs the nine CI jobs to
-pass, on Linux and on Windows. They hold the parsing worker, real PDFs, the build of the window, and the test build with no
-network.
+On `72ffe8ed` (`landwind22/KotevIQ#30`, mirrored identically to `mpairwe7/kotevIQ`, verified `2027-01-01` / `2026-12-31 UTC`), **10/10 CI checks passed** across Linux and Windows (`CodeRabbit` `5m39s` with 0 new comments, `verify (ubuntu-24.04)` `41m7s`, `verify (windows-2025)` `47m13s`, `linux-shell` `13m22s`, `read-pdfs` Ubuntu `5m46s` & Windows `7m56s`, `coverage` `35s`, `supply-chain` `32s`, `static-analysis` `19s`, `requirements-report` `6s`). They cover the parsing worker, real PDFs (`Docling 2.153.0`), the Linux shell build, Windows DPAPI, and the network-isolated test suite. See the [standards and traceability ledger](architecture/standards-and-traceability.md) for the full metrics record.
 
 | Check | Result |
 |---|---|
-| Rust workspace, with the hosted Work Pack API and its client | 1,892 passed, 0 failed, 11 ignored |
-| Interface | 573 passed, 0 failed |
+| Requirements traceability (`scripts/requirements-report.mjs`) | `142` of `142` IDs covered (`1,355` tests naming an ID, `0` dangling `verified_by`) |
+| Rust workspace (incl. hosted API, client & targeted `72ffe8ed` suites) | Full workspace passed in CI (`verify (ubuntu-24.04)` and `verify (windows-2025)`); local targeted suites: `kotev-store --lib` `18/18`, `analytics` `10/10`, `kotev-desktop --lib` `69/69`, `hosted_place` `9/9`, `index_forgets` `7/7`, `indexer_cpu` `1/1` (`13.0%–13.1%`), `suggestion_drafts` `33/33` |
+| Interface (`pnpm --dir apps/desktop run check`) | `594/594` passed (`37/37` files, `94.97%` statements; automated `axe` checks green) |
+| Parsing worker (`ruff`, `mypy --strict`, `pytest`) | `160 passed, 14 skipped` (`pii.py` `97%` coverage; ran prior to `023037b5` with no subsequent worker edits) |
+| Live Podman + ngrok deployment (`72ffe8ed`) | Both images stamped `org.opencontainers.image.revision=72ffe8ed`; `/healthz` `200`, `/readyz` `200`, `/metrics` `403`, `/` `200`, unsigned `GET /v1/workpacks/test/index` `400`, gzip asset `200` on local and ngrok HTTPS |
 | Accuracy evaluation (synthetic full set), 31 December 2026 | **Fails (exit 1)**: `76/81` (`93.8%`) overall (`t01` `27/27`, `t02` `28/28`, `t03` `21/26`), `108/108` mandatory recall, `23/23` decoys, `0` CWM; external World Bank EN/FR **fails (exit 1)** (G-05) |
 
 Tests that pass do not show that a person can do the work. Two features had passing tests and no way to reach them in the

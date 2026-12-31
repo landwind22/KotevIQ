@@ -91,6 +91,37 @@ sudo systemctl enable podman-restart.service
 sudo podman ps -a --filter restart-policy=always
 ```
 
+### Rebuilding with Verified OCI Revision Labels (Podman)
+
+Buildah caches stage-2 `LABEL` instructions when only `ARG VCS_REF` or `ARG BUILD_DATE` values
+change. Back up the current tags, pass explicit `--label` overrides alongside `--build-arg`, and
+verify the stamped labels before recreating the stack:
+
+```bash
+SHA=$(git rev-parse --short HEAD)
+NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+podman tag localhost/koteviq/workpack-api:local localhost/koteviq/workpack-api:previous
+podman tag localhost/koteviq/web:local localhost/koteviq/web:previous
+podman build -f docker/workpack-api.Dockerfile \
+  --build-arg VCS_REF="$SHA" --build-arg BUILD_DATE="$NOW" \
+  --label "org.opencontainers.image.revision=$SHA" --label "org.opencontainers.image.created=$NOW" \
+  -t localhost/koteviq/workpack-api:local .
+podman build -f docker/web.Dockerfile \
+  --build-arg VCS_REF="$SHA" --build-arg BUILD_DATE="$NOW" \
+  --label "org.opencontainers.image.revision=$SHA" --label "org.opencontainers.image.created=$NOW" \
+  -t localhost/koteviq/web:local .
+podman inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "org.opencontainers.image.created"}}' \
+  localhost/koteviq/workpack-api:local localhost/koteviq/web:local
+podman compose -f docker-compose.yml -f docker-compose.podman.yml up -d --force-recreate --no-build
+podman image prune -f
+```
+
+After recreating containers (and restarting `koteviq-ngrok.service` if running as a systemd user
+unit), verify both `http://127.0.0.1:8080` and the public ngrok HTTPS URL: `/healthz` (`200`),
+`/readyz` (`200`), `/metrics` (`403` at the gateway), `/` (`200`), unsigned
+`GET /v1/workpacks/test/index` (`400`; `POST` returns `405`), and a hashed `/assets/index-*.js`
+response carrying `Content-Encoding: gzip`.
+
 ### Connecting Desktop Clients Over ngrok
 
 1. Register your devices and Work Pack IDs in `docker/config/registry.json` (or point

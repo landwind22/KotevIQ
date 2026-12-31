@@ -28,6 +28,9 @@ The documents are grouped by what you need from them. If you work on bids with K
   layout of a Work Pack, the build variants and the CI jobs.
 - [Traceability](architecture/traceability.md): from a requirement, a decision, a threat or an
   operation to its code and its tests, which record changed which, and the limits still open.
+- [Standards, compliance and traceability ledger](architecture/standards-and-traceability.md):
+  live-verified industry standards, effective deadlines, PR #30 metrics snapshot, and open external
+  blockers.
 - [Local store data model](architecture/data-model.md): the encrypted SQLite file, its tables,
   triggers and migrations.
 - [Security specification](security/security-specification.md): the encryption standard, where
@@ -65,6 +68,8 @@ The documents are grouped by what you need from them. If you work on bids with K
 - [How to respond to a sync alert or a clock alert](runbooks/respond-to-a-sync-or-clock-alert.md).
 - [How to run the desktop app on a Linux workstation](runbooks/run-the-desktop-app-on-linux.md),
   a developer build with its keys in the login keyring.
+- [Docker, ngrok tunneling, and installable packaging](runbooks/docker-and-ngrok.md), running the
+  hardened container stack behind ngrok with verified OCI revision labels.
 
 ## For contributors
 
