@@ -27,6 +27,7 @@ const MAIN_ONLY = [
   'diagnostic_log',
   'check_for_update',
   'install_update',
+  'check_library_update',
 ];
 
 function kebab(command) {

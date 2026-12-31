@@ -17,7 +17,10 @@ pub mod licence;
 pub mod roster;
 
 pub use challenge::{ActivationChallenge, ChallengeError};
-pub use library::{Library, LibraryError, LibrarySource, MAX_LIBRARY_BYTES, read_library, sign_library};
+pub use library::{
+    Library, LibraryError, LibraryNotice, LibrarySource, MAX_LIBRARY_BYTES, MAX_LIBRARY_NOTICE_BYTES, read_library,
+    read_library_notice, sign_library, sign_library_notice,
+};
 pub use licence::{
     DeviceHash, Licence, LicenceError, LicenceId, LicenceStanding, MAX_LICENCE_BYTES, VerifiedLicence, issue,
     read_accepted, verify,

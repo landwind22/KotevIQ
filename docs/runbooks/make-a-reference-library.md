@@ -32,22 +32,31 @@ beside their own documents. The library is one signed file. The app reads no oth
    Leave out `jurisdiction` for a text that holds in every country, and `effective_date` when it has none. The layout
    check takes the rules of a country only for a tender that names it, so write the name as your customers write it in a
    tender.
-3. Sign the library:
+3. Sign the library (and optionally a signed update notice):
 
    ```
-   kotev-licence library --key <private key file> --from <folder> --number 3 --out <name>.library
+   kotev-licence library --key <private key file> --from <folder> --number 3 --out <name>.library --notice-out reference-library-latest.json --published-on 2026-12-31
    ```
 
    Give each library a higher number than the one before. The app refuses a lower one. The tool refuses a text that
    `sources.json` does not name, an entry without its file, and a source without a licence or its rights. It never writes over
-   a file.
-4. Read the report of the tool. It names the number of sources.
-5. Install the file on a PC with a release build and search for a sentence that you know is in it.
+   a file. The repository's curated open-licensed v1 corpus sits in `reference-library/v1/`.
+4. Verify the signed bundle and notice against the vendor's public key:
+
+   ```
+   kotev-licence verify-library --pubkey <hex public key> --file <name>.library --notice reference-library-latest.json
+   ```
+
+5. Read the report of the tool. It names the number of sources.
+6. Install the file on a PC with a release build and search for a sentence that you know is in it.
 
 ## Send it to the customer
 
-Send the file to the Authority. It holds no secret. Each person installs it on their own PC: they open **This PC** at the
-foot of the window, then **Reference Library**, and choose **Choose a library file**.
+Send the file to the Authority. It holds no secret. Optionally publish `reference-library-latest.json` at
+`https://<update-server>/reference-library-latest.json`, bundle `reference-library.notice.json` beside the app, or put
+`reference-library-notice.json` in the shared Work Pack folder. Each PC then shows a notice when a newer library exists
+and clears it once installed. Each person installs it on their own PC: they open **This PC** at the foot of the window,
+then **Reference Library**, and choose **Choose a library file** (or **Check for a newer library** to ask again).
 
 ## Correct or withdraw a source
 

@@ -1,0 +1,50 @@
+[
+  {
+    "file": "uk-procurement-act-2023.txt",
+    "name": "UK Procurement Act 2023 (c. 54, Parts 1-4 & Schedules)",
+    "licence": "OGL-UK-3.0",
+    "redistribution": "Contains public sector information licensed under the Open Government Licence v3.0 (commercial and non-commercial use allowed with attribution).",
+    "jurisdiction": "United Kingdom",
+    "effective_date": "2025-02-24"
+  },
+  {
+    "file": "eu-directive-2014-24-en.txt",
+    "name": "EU Public Procurement Directive 2014/24/EU (EN, Articles 1-73)",
+    "licence": "EU Commission Decision 2011/833/EU",
+    "redistribution": "allowed for commercial and non-commercial reuse with source acknowledgment (EUR-Lex, EU Publications Office)",
+    "jurisdiction": "European Union",
+    "effective_date": "2014-04-17"
+  },
+  {
+    "file": "eu-directive-2014-24-fr.txt",
+    "name": "Directive 2014/24/UE sur la passation des marchés publics (FR, Articles 1-73)",
+    "licence": "EU Commission Decision 2011/833/EU",
+    "redistribution": "réutilisation commerciale et non commerciale autorisée moyennant mention de la source (EUR-Lex, Office des publications de l’UE)",
+    "jurisdiction": "European Union",
+    "effective_date": "2014-04-17"
+  },
+  {
+    "file": "us-osha-29cfr1926-subpart-c.txt",
+    "name": "US OSHA 29 CFR 1926 Subpart C (Construction General Safety and Health)",
+    "licence": "Public Domain (17 U.S.C. 105)",
+    "redistribution": "unrestricted public domain US federal regulation (source: eCFR, up to date as of 2026-12-28)",
+    "jurisdiction": "United States",
+    "effective_date": "2026-12-28"
+  },
+  {
+    "file": "us-far-part14-sealed-bidding.txt",
+    "name": "US FAR 48 CFR Part 14 Subpart 14.2 (Solicitation of Bids / Sealed Bidding)",
+    "licence": "Public Domain (17 U.S.C. 105)",
+    "redistribution": "unrestricted public domain US federal regulation (source: eCFR, up to date as of 2026-12-28)",
+    "jurisdiction": "United States",
+    "effective_date": "2026-12-28"
+  },
+  {
+    "file": "nigeria-public-procurement-act-2007.txt",
+    "name": "Nigeria Public Procurement Act 2007 (Act No. 14)",
+    "licence": "Public Domain (Nigerian Copyright Act 2022 s.3(1)(b))",
+    "redistribution": "official legislative text ineligible for copyright under Nigerian Copyright Act 2022 s.3(1)(b)",
+    "jurisdiction": "Nigeria",
+    "effective_date": "2007-06-04"
+  }
+]

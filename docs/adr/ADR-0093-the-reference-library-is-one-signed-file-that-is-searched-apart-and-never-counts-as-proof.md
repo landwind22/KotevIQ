@@ -61,8 +61,9 @@ rejected, because the words of a search tell what a company is bidding for.
 - Good, because `fr_93_the_layout_check_calls_broken_what_the_drafts_settle_and_lists_the_rest` has a rule of each kind.
 - Good, because `fr_93_any_other_page_limit_is_left_to_a_person` has 23 sentences that look like a limit of the bid and
   are none, or not surely one. A false "broken" costs a team hours before a deadline.
-- Bad, because the file goes to each PC by hand. A PC with an older library, or with none, does not know that a newer one
-  exists.
+- Bad, because the file still goes to each PC by hand. Signed update notices (`reference-library-latest.json` on the
+  updater origin, a bundled `reference-library.notice.json`, or a shared `reference-library-notice.json`) tell each PC
+  when a newer verified library exists without sending tender or organisation metadata.
 - Bad, because the rules are found by English words, like the requirements of a tender. A French law gives none.
 - Bad, because the number of pages is an estimate from the number of characters.
 - Bad, because the country is compared as a word. A library that says "Nigeria" does not match a tender that says "NG".

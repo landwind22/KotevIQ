@@ -203,6 +203,7 @@ const ARGUMENTS = {
   layout_check: { tenderId: isSha256Hex },
   installed_library: {},
   install_library_file: {},
+  check_library_update: {},
   search_mail_archive: { query: isNonEmptyShortText },
   submission_quality: { tenderId: isSha256Hex },
   winning_history: { tenderId: isSha256Hex },

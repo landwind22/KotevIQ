@@ -13,15 +13,17 @@
 use std::collections::BTreeSet;
 
 use jiff::civil::Date;
-use kotev_crypto::{Framed, Signature, SigningKey, VerifyingKey};
+use kotev_crypto::{Framed, Signature, SigningKey, VerifyingKey, digest};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// The largest library file that a PC reads. A long act is under 2 MB of text.
 pub const MAX_LIBRARY_BYTES: usize = 32 << 20;
+pub const MAX_LIBRARY_NOTICE_BYTES: usize = 16 * 1024;
 
 const FORMAT_VERSION: u16 = 1;
 const SIGNATURE_DOMAIN: &str = "KotevIQ/reference-library/v1";
+const NOTICE_SIGNATURE_DOMAIN: &str = "KotevIQ/reference-library-notice/v1";
 const MAX_LABEL_CHARS: usize = 200;
 
 /// Why a library was refused.
@@ -151,6 +153,83 @@ pub fn read_library(bytes: &[u8], vendor_public_key: &VerifyingKey) -> Result<Li
     Ok(file.library)
 }
 
+/// What the vendor signs to announce the newest Reference Library without sending its text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LibraryNotice {
+    pub version: u32,
+    pub source_count: u32,
+    pub library_sha256: String,
+    pub published_on: Date,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LibraryNoticeFile {
+    v: u16,
+    notice: LibraryNotice,
+    signature: Signature,
+}
+
+impl LibraryNotice {
+    /// Builds a notice from `library`'s version and source count and the SHA-256 of `signed_bytes` (does not verify that `signed_bytes` matches `library` or its signature).
+    pub fn for_signed_library(
+        library: &Library,
+        signed_bytes: &[u8],
+        published_on: Date,
+    ) -> Result<Self, LibraryError> {
+        library.check()?;
+        let source_count = u32::try_from(library.sources.len()).map_err(|_| LibraryError::Malformed)?;
+        let library_sha256 = hex::encode(digest::sha256(signed_bytes));
+        let notice = Self { version: library.version, source_count, library_sha256, published_on };
+        notice.check()?;
+        Ok(notice)
+    }
+
+    fn signed_message(&self) -> Framed {
+        let version = self.version.to_be_bytes();
+        let source_count = self.source_count.to_be_bytes();
+        let published_on = self.published_on.to_string();
+        Framed::new(
+            NOTICE_SIGNATURE_DOMAIN,
+            &[&version, &source_count, self.library_sha256.as_bytes(), published_on.as_bytes()],
+        )
+    }
+
+    fn check(&self) -> Result<(), LibraryError> {
+        if self.version == 0 || self.source_count == 0 {
+            return Err(LibraryError::Empty);
+        }
+        let valid_sha = self.library_sha256.len() == 64
+            && self.library_sha256.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+        if !valid_sha {
+            return Err(LibraryError::Malformed);
+        }
+        Ok(())
+    }
+}
+
+pub fn sign_library_notice(notice: &LibraryNotice, key: &SigningKey) -> Result<Vec<u8>, LibraryError> {
+    notice.check()?;
+    let signature = key.sign(&notice.signed_message());
+    let file = LibraryNoticeFile { v: FORMAT_VERSION, notice: notice.clone(), signature };
+    let bytes = serde_json::to_vec(&file).map_err(|_| LibraryError::Malformed)?;
+    if bytes.len() > MAX_LIBRARY_NOTICE_BYTES { Err(LibraryError::Malformed) } else { Ok(bytes) }
+}
+
+pub fn read_library_notice(bytes: &[u8], vendor_public_key: &VerifyingKey) -> Result<LibraryNotice, LibraryError> {
+    if bytes.len() > MAX_LIBRARY_NOTICE_BYTES {
+        return Err(LibraryError::Malformed);
+    }
+    let file: LibraryNoticeFile = serde_json::from_slice(bytes).map_err(|_| LibraryError::Malformed)?;
+    if file.v != FORMAT_VERSION {
+        return Err(LibraryError::Malformed);
+    }
+    vendor_public_key.verify(&file.notice.signed_message(), &file.signature).map_err(|_| LibraryError::BadSignature)?;
+    file.notice.check()?;
+    Ok(file.notice)
+}
+
 #[cfg(test)]
 mod tests {
     use kotev_crypto::entropy::SeededEntropy;
@@ -233,5 +312,59 @@ mod tests {
         );
         assert_eq!(refused(&|l| l.sources.clear()), LibraryError::Empty);
         assert_eq!(refused(&|l| l.version = 0), LibraryError::Empty);
+    }
+
+    #[test]
+    fn g_40_a_library_notice_verifies_the_version_count_digest_and_date() {
+        let signing = key(51);
+        let vendor = signing.verifying_key();
+        let lib = library();
+        let lib_bytes = sign_library(&lib, &signing).unwrap();
+        let notice = LibraryNotice::for_signed_library(&lib, &lib_bytes, "2026-12-31".parse().unwrap()).unwrap();
+        let bytes = sign_library_notice(&notice, &signing).unwrap();
+        assert_eq!(read_library_notice(&bytes, &vendor), Ok(notice.clone()));
+        assert_eq!(read_library_notice(&bytes, &key(52).verifying_key()), Err(LibraryError::BadSignature));
+
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        for (from, to) in [
+            ("\"version\":3", "\"version\":4"),
+            ("\"source_count\":2", "\"source_count\":3"),
+            ("2026-12-31", "2027-01-01"),
+            (&notice.library_sha256, &"a".repeat(64)),
+        ] {
+            let changed = text.replacen(from, to, 1);
+            assert_ne!(changed, text, "{from}");
+            assert_eq!(read_library_notice(changed.as_bytes(), &vendor), Err(LibraryError::BadSignature), "{from}");
+        }
+        for unreadable in [
+            "{}".to_owned(),
+            String::new(),
+            text.replacen("\"v\":1", "\"v\":2", 1),
+            text.replacen("\"v\":1", "\"v\":1,\"x\":1", 1),
+        ] {
+            assert_eq!(read_library_notice(unreadable.as_bytes(), &vendor), Err(LibraryError::Malformed));
+        }
+        assert_eq!(
+            read_library_notice(&vec![b' '; MAX_LIBRARY_NOTICE_BYTES + 1], &vendor),
+            Err(LibraryError::Malformed)
+        );
+
+        let refused_notice = |bad: LibraryNotice| {
+            let err = sign_library_notice(&bad, &signing).unwrap_err();
+            let signature = signing.sign(&bad.signed_message());
+            let raw = serde_json::to_vec(&LibraryNoticeFile { v: FORMAT_VERSION, notice: bad, signature }).unwrap();
+            assert_eq!(read_library_notice(&raw, &vendor).unwrap_err(), err);
+            err
+        };
+        assert_eq!(refused_notice(LibraryNotice { version: 0, ..notice.clone() }), LibraryError::Empty);
+        assert_eq!(refused_notice(LibraryNotice { source_count: 0, ..notice.clone() }), LibraryError::Empty);
+        assert_eq!(
+            refused_notice(LibraryNotice { library_sha256: notice.library_sha256.to_uppercase(), ..notice.clone() }),
+            LibraryError::Malformed
+        );
+        assert_eq!(
+            refused_notice(LibraryNotice { library_sha256: "abc".to_owned(), ..notice }),
+            LibraryError::Malformed
+        );
     }
 }

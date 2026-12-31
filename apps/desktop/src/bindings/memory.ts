@@ -172,6 +172,8 @@ export interface MemoryWorld {
   };
   /** The Reference Library on this PC, each source with its text. */
   library?: WireLibrary;
+  libraryNotice?: import("./schema").LibraryNotice | null;
+  libraryCheckFails?: boolean;
   /** Published section draft payloads held in the encrypted store, keyed by version_id. */
   drafts?: Record<string, { content_base64: string; sha256: string; size_bytes: number }>;
   /** Additional Work Packs created or joined during this session. */
@@ -933,6 +935,7 @@ const NEEDS_ENROLMENT = new Set([
   "layout_check",
   "installed_library",
   "install_library_file",
+  "check_library_update",
   "search_mail_archive",
   "submission_quality",
   "winning_history",
@@ -4008,10 +4011,14 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
       if (world.session.role === "department_lead") throw refusal("not_allowed");
       return layoutReply(world.library, world.desk.tender.jurisdiction, world.session.role === "authority");
     },
-    installed_library: () => libraryReply(world.library),
+    installed_library: () => libraryReply(world.library, world.libraryNotice ?? null),
     install_library_file: () => {
       world.library = SAMPLE_LIBRARY;
-      return libraryReply(world.library);
+      return libraryReply(world.library, world.libraryNotice ?? null);
+    },
+    check_library_update: () => {
+      if (world.libraryCheckFails) throw refusal("unavailable");
+      return libraryReply(world.library, world.libraryNotice ?? null);
     },
     search_mail_archive: (args) => {
       const query = String(args?.query ?? "").trim();

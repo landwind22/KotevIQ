@@ -37,7 +37,7 @@ use crate::navigation::is_app_url;
 use crate::owners::SectionOwnerInput;
 use crate::reminders::{Addresses, NotificationRoutesInput, Routes, WINDOW_TICK, WindowTick, default_data_dir};
 use crate::reuse::Warnings;
-use crate::updates::{UpdateState, UpdateView, names_a_server};
+use crate::updates::{UpdateState, UpdateView, library_notice_url_from_updater, names_a_server};
 use crate::views::AttachEvidenceInput;
 
 /// The core every command reaches.
@@ -855,6 +855,20 @@ async fn install_library_file(window: tauri::WebviewWindow, core: State<'_, Core
         return serde_json::to_value(serde_json::Value::Null).map(WireReply).map_err(|_| INVALID);
     };
     on_core(core, move |app| app.install_library_picked_view(&path)).await
+}
+
+#[tauri::command]
+async fn check_library_update(handle: AppHandle, core: State<'_, Core>) -> Result<WireReply, CommandError> {
+    core.0.check_unlocked()?;
+    let url = core
+        .0
+        .configured_library_notice_url()
+        .or_else(|| library_notice_url_from_updater(handle.config().plugins.0.get("updater")));
+    if let (Some(url), Some(vendor)) = (url, crate::licence::vendor_key()) {
+        on_core_passive(core, move |app| app.check_library_update_from_url(&url, &vendor)).await
+    } else {
+        on_core_passive(core, App::installed_library_view).await
+    }
 }
 
 #[tauri::command]
@@ -1827,6 +1841,7 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         layout_check,
         installed_library,
         install_library_file,
+        check_library_update,
         search_mail_archive,
         submission_quality,
         winning_history,

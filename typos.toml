@@ -16,6 +16,8 @@ extend-exclude = [
   ".opengrep/fixtures/",
   # Synthetic tender text: invented place names, and words a PDF hyphenated across lines.
   "eval/golden/",
+  # Verbatim upstream official legislation and open-licensed standards in Reference Library v1 (EN & FR).
+  "reference-library/v1/*.txt",
 ]
 
 [default.extend-words]
@@ -74,3 +76,5 @@ NIN = "NIN"
 datas = "datas"
 # POSIX open flag used by the folder transport.
 WRONLY = "WRONLY"
+# "Union européenne", the French initialism for the European Union.
+UE = "UE"

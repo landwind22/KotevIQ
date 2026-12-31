@@ -64,6 +64,7 @@ const COMMANDS: &[&str] = &[
     "layout_check",
     "installed_library",
     "install_library_file",
+    "check_library_update",
     "search_mail_archive",
     "submission_quality",
     "winning_history",

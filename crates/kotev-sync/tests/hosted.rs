@@ -439,3 +439,68 @@ fn the_server_address_must_be_https_unless_it_is_a_loopback_ip() {
         assert_eq!(build(refused), Err(BAD_BASE_URL), "{refused}");
     }
 }
+
+#[test]
+fn g_40_fetch_signed_notice_is_bounded_no_redirect_and_sends_no_device_headers() {
+    use kotev_sync::hosted::client::{SERVER_UNAVAILABLE, fetch_signed_notice};
+
+    let serve_once = |status: &str, extra_headers: &[(&str, &str)], body: &[u8], with_length: bool| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/reference-library-latest.json", listener.local_addr().unwrap());
+        let status = status.to_owned();
+        let extra: Vec<(String, String)> =
+            extra_headers.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+        let body = body.to_vec();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut header_names = Vec::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let trimmed = line.trim_end();
+                if trimmed.is_empty() {
+                    break;
+                }
+                if let Some((name, _)) = trimmed.split_once(':') {
+                    header_names.push(name.trim().to_ascii_lowercase());
+                }
+            }
+            let mut reply = format!("HTTP/1.1 {status}\r\nConnection: close\r\n");
+            if with_length {
+                let _ = write!(reply, "Content-Length: {}\r\n", body.len());
+            }
+            for (name, value) in extra {
+                let _ = write!(reply, "{name}: {value}\r\n");
+            }
+            reply.push_str("\r\n");
+            let _ = stream.write_all(reply.as_bytes());
+            let _ = stream.write_all(&body);
+            header_names
+        });
+        (url, handle)
+    };
+
+    let payload = b"{\"v\":1,\"notice\":{}}";
+    let (ok_url, ok_handle) = serve_once("200 OK", &[], payload, true);
+    assert_eq!(fetch_signed_notice(&ok_url, 1024, Duration::from_secs(2)).unwrap(), payload);
+    let headers = ok_handle.join().unwrap();
+    assert!(!headers.iter().any(|name| name.starts_with("x-kotev-")), "{headers:?}");
+
+    let (redir_url, redir_handle) = serve_once("302 Found", &[("Location", "https://example.org/other")], &[], true);
+    assert_eq!(fetch_signed_notice(&redir_url, 1024, Duration::from_secs(2)), Err(SERVER_UNAVAILABLE));
+    let _ = redir_handle.join().unwrap();
+
+    let (big_url, big_handle) = serve_once("200 OK", &[], &[b'x'; 65], true);
+    assert_eq!(fetch_signed_notice(&big_url, 64, Duration::from_secs(2)), Err(TOO_LARGE));
+    let _ = big_handle.join().unwrap();
+
+    let (stream_url, stream_handle) = serve_once("200 OK", &[], &[b'x'; 65], false);
+    assert_eq!(fetch_signed_notice(&stream_url, 64, Duration::from_secs(2)), Err(TOO_LARGE));
+    let _ = stream_handle.join().unwrap();
+
+    assert_eq!(
+        fetch_signed_notice("http://updates.example.org/reference-library-latest.json", 1024, Duration::from_secs(1)),
+        Err(BAD_BASE_URL)
+    );
+}

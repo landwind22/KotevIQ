@@ -52,6 +52,11 @@ and no update.
 
    Each app asks for this file when it opens and once a day. The person decides when to install.
 
+   Optionally publish a signed `reference-library-latest.json` beside `latest.json` (made with
+   `kotev-licence library --notice-out reference-library-latest.json`; see
+   [how to make a Reference Library](make-a-reference-library.md)) so installed apps show a banner when a newer
+   Reference Library is ready.
+
 ## When a release is bad
 
 Publish a higher version with the fix. An app never installs a lower version, and the signature names

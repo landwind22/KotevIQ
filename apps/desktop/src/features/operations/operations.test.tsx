@@ -692,7 +692,7 @@ describe("Operations and governance screen", () => {
     const newDirectory = new Uint8Array([123, 125]).buffer;
     const newCode = "4F7KQ-2M9XD-R8TWB-6HJNP-3CVZA-0YE5G-1S";
     await expect(api.withAuthorityVisible()).resolves.toEqual({ visible: true });
-    await expect(api.installedLibrary()).resolves.toEqual({ version: 0, sources: [] });
+    await expect(api.installedLibrary()).resolves.toEqual({ version: 0, sources: [], newer_available: null });
     await expect(api.provenSet()).resolves.toEqual({ items: [] });
     await expect(api.provenSetArchive()).resolves.toEqual([]);
     await expect(api.searchMailArchive({ query: "ISO 14001" })).resolves.toEqual(
