@@ -430,7 +430,7 @@ describe("Authority Desk home", () => {
   it("renders the countdown in French with French time formats", async () => {
     await renderApp({ path: DESK, language: "fr" });
     expect(screen.getByText("Encore 12 jours 6 h")).toBeTruthy();
-    expect(screen.getByText(/^Échéance mer\. 10 mars 2027.* 16:00 .* à Lagos$/)).toBeTruthy();
+    expect(screen.getByText(/^Échéance mer\. 10 mars 2027.* 16:00 .* \(Lagos\)$/)).toBeTruthy();
     expect(screen.getByText(/chez vous \(Londres\)$/)).toBeTruthy();
   });
 

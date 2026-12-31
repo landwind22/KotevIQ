@@ -363,9 +363,14 @@ function DocumentsAndMilestones({
                   <div className="flex flex-col gap-0.5">
                     <p>
                       {t("sourceViewer.readabilitySummary", {
-                        count: doc.readability.pages_scanned,
-                        scanned: formatCount(doc.readability.pages_scanned, lng),
-                        unreadable: formatCount(doc.readability.pages_unreadable, lng),
+                        scanned: t("sourceViewer.readabilityScanned", {
+                          count: doc.readability.pages_scanned,
+                          n: formatCount(doc.readability.pages_scanned, lng),
+                        }),
+                        unreadable: t("sourceViewer.readabilityUnreadable", {
+                          count: doc.readability.pages_unreadable,
+                          n: formatCount(doc.readability.pages_unreadable, lng),
+                        }),
                       })}
                     </p>
                     {doc.readability.pages_unreadable > 0 && (

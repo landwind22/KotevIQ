@@ -99,7 +99,7 @@ describe("App shell", () => {
     await renderApp({ now, language: "fr" });
     const statut = await syncStatus("Pas à jour");
     expect(within(statut).getByText("Pas à jour")).toBeTruthy();
-    expect(statut.textContent).toContain("heure de Londres (il y a 11 jours)");
+    expect(statut.textContent).toContain("26 févr., 08:52 (Londres, il y a 11 jours)");
   });
 
   it("says stale when this PC has never synced", async () => {
