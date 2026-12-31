@@ -3,24 +3,102 @@
 
 mod common;
 
+use std::io::{ErrorKind, Read as _, Write as _};
+use std::net::TcpListener;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
-use common::{Team, tender};
+use common::{Pc, Team, deadline, gate, hse_section, index_files, itt, itt_pages, offer, sign_next, tender};
+use kotev_app::ports::{NotificationRoute, PortResult};
+use kotev_crypto::directory::{DeviceStatus, DirectoryEntry};
+use kotev_crypto::enrolment::RePin;
+use kotev_deadline::delivery::Route;
+use kotev_desktop::polish_drafts::DraftOutcome;
+use kotev_desktop::reminders::{Addresses, NotificationRoutesInput};
+use kotev_desktop::secrets::{SecretName, SecretStore as _};
 use kotev_desktop::views::SyncEnd;
 use kotev_desktop::{CommandError, ErrorCode};
-use kotev_domain::event::{DocumentAdded, EventBody};
+use kotev_domain::event::{DeadlineConfirmed, DocumentAdded, EventBody};
 use kotev_domain::ids::{DeviceId, WorkpackId};
-use kotev_domain::tender::{DocKind, ReadabilityReport};
+use kotev_domain::notification::ExternalPayload;
+use kotev_domain::org::Role;
+use kotev_domain::tender::{Channel, DocKind, ReadabilityReport, Sha256Hex};
 use kotev_testkit::fixtures::{id, sha, text, ts};
-use kotev_workpack_api::{App, MemoryStore, ObjectName, Store as _, router};
+use kotev_workpack_api::{App, IndexEntry, MemoryStore, ObjectName, Put, Store, StoreError, router};
 use tokio::runtime::Runtime;
+
+#[derive(Default)]
+struct CountingStore {
+    inner: MemoryStore,
+    gets: AtomicU64,
+    puts: AtomicU64,
+    fail_gets: AtomicBool,
+    fail_list: AtomicBool,
+}
+
+impl CountingStore {
+    fn reset_counts(&self) {
+        self.gets.store(0, Ordering::Relaxed);
+        self.puts.store(0, Ordering::Relaxed);
+    }
+
+    fn counts(&self) -> (u64, u64) {
+        (self.gets.load(Ordering::Relaxed), self.puts.load(Ordering::Relaxed))
+    }
+}
+
+impl Store for CountingStore {
+    fn put(&self, workpack_id: WorkpackId, name: ObjectName, bytes: &[u8], now: u64) -> Result<Put, StoreError> {
+        self.puts.fetch_add(1, Ordering::Relaxed);
+        self.inner.put(workpack_id, name, bytes, now)
+    }
+
+    fn put_with_sha256(
+        &self,
+        workpack_id: WorkpackId,
+        name: ObjectName,
+        bytes: &[u8],
+        content_sha256: &Sha256Hex,
+        now: u64,
+    ) -> Result<Put, StoreError> {
+        self.puts.fetch_add(1, Ordering::Relaxed);
+        self.inner.put_with_sha256(workpack_id, name, bytes, content_sha256, now)
+    }
+
+    fn size(&self, workpack_id: WorkpackId, name: ObjectName) -> Result<Option<u64>, StoreError> {
+        self.inner.size(workpack_id, name)
+    }
+
+    fn get(&self, workpack_id: WorkpackId, name: ObjectName) -> Result<Option<Vec<u8>>, StoreError> {
+        self.gets.fetch_add(1, Ordering::Relaxed);
+        if self.fail_gets.load(Ordering::Relaxed) {
+            return Err(StoreError(ErrorKind::TimedOut));
+        }
+        self.inner.get(workpack_id, name)
+    }
+
+    fn index(&self, workpack_id: WorkpackId, after: Option<u64>, limit: usize) -> Result<Vec<IndexEntry>, StoreError> {
+        if self.fail_list.load(Ordering::Relaxed) {
+            return Err(StoreError(ErrorKind::TimedOut));
+        }
+        self.inner.index(workpack_id, after, limit)
+    }
+
+    fn set_aside(&self, workpack_id: WorkpackId, name: ObjectName, seen: &[u8]) -> Result<(), StoreError> {
+        self.inner.set_aside(workpack_id, name, seen)
+    }
+
+    fn delete(&self, workpack_id: WorkpackId) -> Result<(), StoreError> {
+        self.inner.delete(workpack_id)
+    }
+}
 
 /// The service with a registry file that the operator can change.
 struct Service {
     registry: PathBuf,
-    store: Arc<MemoryStore>,
+    url: String,
+    store: Arc<CountingStore>,
     now: Arc<AtomicU64>,
     /// How often the service still reads the right time. Afterwards its clock is two hours ahead.
     right_for: Arc<AtomicU64>,
@@ -30,9 +108,18 @@ struct Service {
 impl Service {
     /// Starts the service and points every PC of the team at it.
     fn of(team: &mut Team) -> Self {
+        Self::start(team, false)
+    }
+
+    /// Starts the service with a separate empty `workpack_dir` per PC so nothing can travel over a shared folder.
+    fn of_isolated(team: &mut Team) -> Self {
+        Self::start(team, true)
+    }
+
+    fn start(team: &mut Team, isolated_dirs: bool) -> Self {
         let registry = team.root.path().join("registry.json");
         std::fs::write(&registry, r#"{"devices":[],"workpacks":[]}"#).unwrap();
-        let (store, now) = (Arc::new(MemoryStore::new()), Arc::new(AtomicU64::new(0)));
+        let (store, now) = (Arc::new(CountingStore::default()), Arc::new(AtomicU64::new(0)));
         let right_for = Arc::new(AtomicU64::new(u64::MAX));
         let (clock, left) = (Arc::clone(&now), Arc::clone(&right_for));
         let read_clock = move || {
@@ -44,12 +131,18 @@ impl Service {
         let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         runtime.spawn(axum::serve(listener, router(app)).into_future());
-        for pc in team.pcs_mut() {
+        let root = team.root.path().to_path_buf();
+        for (i, pc) in team.pcs_mut().into_iter().enumerate() {
+            if isolated_dirs {
+                let dir = root.join(format!("isolated-wp-{i}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                pc.workpack_dir = dir;
+            }
             let settings = serde_json::json!({ "workpack_dir": pc.workpack_dir, "workpack_url": url });
             std::fs::write(pc.data_dir.join("settings.json"), settings.to_string()).unwrap();
             pc.restart();
         }
-        Self { registry, store, now, right_for, _runtime: runtime }
+        Self { registry, url, store, now, right_for, _runtime: runtime }
     }
 
     /// The operator lists these PCs for the tender, with the Authority's PC.
@@ -208,4 +301,533 @@ fn n_19_a_pull_that_the_hosted_service_cuts_short_for_the_clock_is_no_sync_and_n
         cut_short += u32::from(synced.failed_workpacks == 0);
     }
     panic!("the sync never finished");
+}
+
+struct RecordingEmail {
+    sent: Mutex<Vec<String>>,
+}
+
+impl RecordingEmail {
+    fn new() -> Self {
+        Self { sent: Mutex::new(Vec::new()) }
+    }
+
+    fn recipients(&self) -> Vec<String> {
+        self.sent.lock().unwrap().clone()
+    }
+}
+
+impl NotificationRoute for RecordingEmail {
+    fn channel(&self) -> Channel {
+        Channel::Email
+    }
+
+    fn send(&self, recipient: &str, _payload: &ExternalPayload) -> PortResult<String> {
+        self.sent.lock().unwrap().push(recipient.to_owned());
+        Ok("ok".to_owned())
+    }
+}
+
+fn open_hosted_tender(team: &Team, service: &Service) -> WorkpackId {
+    service.set_clocks(team, "2027-02-01T09:00:00Z");
+    let [authority, bid_manager, hse, finance] = team.pcs().map(|pc| pc.app().device_id());
+    let wp = team.bid_manager.app().open_work_pack(tender(authority)).unwrap();
+    service.list(team, wp, &[bid_manager, hse, finance]);
+    let pages = itt_pages();
+    team.bid_manager
+        .app()
+        .execute(
+            wp,
+            EventBody::DocumentAdded(DocumentAdded {
+                doc_id: itt(),
+                file_name: text("ITT Volume 1.pdf"),
+                sha256: pages.sha256.clone(),
+                pages: Some(2),
+                kind: DocKind::Main,
+                readability: ReadabilityReport::default(),
+            }),
+        )
+        .unwrap();
+    team.bid_manager.app().extract_requirements(wp, itt(), &pages).unwrap();
+    team.bid_manager.app().sync().unwrap();
+    for pc in [&team.authority, &team.hse_lead, &team.finance_lead] {
+        pc.app().join_work_pack(wp).unwrap();
+    }
+    team.sync_all();
+    service.set_clocks(team, "2027-02-01T10:00:00Z");
+    team.authority
+        .app()
+        .execute(
+            wp,
+            EventBody::DeadlineConfirmed(DeadlineConfirmed {
+                deadline: deadline(),
+                submission_method: text("electronicSubmission"),
+            }),
+        )
+        .unwrap();
+    team.sync_all();
+    wp
+}
+
+fn stored_names(service: &Service, wp: WorkpackId) -> Vec<ObjectName> {
+    service.store.index(wp, None, usize::MAX).unwrap().into_iter().map(|entry| entry.name).collect()
+}
+
+fn contains_bytes(haystack: &[u8], needle: &str) -> bool {
+    haystack.windows(needle.len()).any(|window| window == needle.as_bytes())
+}
+
+#[test]
+fn g_36_hosted_bid_manager_alert_address_receives_reminder_from_authority() {
+    let mut team = Team::enrolled();
+    let service = Service::of_isolated(&mut team);
+    let wp = open_hosted_tender(&team, &service);
+
+    team.authority
+        .app()
+        .save_notification_settings_view(Some("authority@example.org"), None, None, "Africa/Lagos", false)
+        .unwrap();
+    team.bid_manager
+        .app()
+        .save_notification_settings_view(Some("bid@example.org"), None, None, "Africa/Lagos", true)
+        .unwrap();
+
+    let names = stored_names(&service, wp);
+    let alerts: Vec<_> = names.iter().filter(|name| matches!(name, ObjectName::AlertAddress { .. })).collect();
+    assert_eq!(alerts.len(), 2, "both PCs published sealed alert addresses over HTTP: {alerts:?}");
+    for name in alerts {
+        let bytes = service.store.get(wp, *name).unwrap().unwrap();
+        assert!(!contains_bytes(&bytes, "bid@example.org"));
+        assert!(!contains_bytes(&bytes, "authority@example.org"));
+    }
+
+    let email = RecordingEmail::new();
+    let routes: Vec<(Route, &dyn NotificationRoute)> = vec![(Route::Email, &email)];
+    team.authority.app().deliver_due(&routes, &Addresses::new(), ts("2027-02-01T10:00:00Z")).unwrap();
+    let after_first = stored_names(&service, wp).len();
+    service.store.reset_counts();
+    team.bid_manager.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:01:00Z")).unwrap();
+    assert_eq!(service.store.counts(), (0, 0), "idle Bid Manager pass performs zero GETs and zero PUTs");
+    assert_eq!(stored_names(&service, wp).len(), after_first, "idle pass must not spam AlertAddress objects");
+
+    team.authority.app().deliver_due(&routes, &Addresses::new(), ts("2027-02-24T15:01:00Z")).unwrap();
+    let recipients = email.recipients();
+    assert!(recipients.iter().any(|r| r == "authority@example.org"), "{recipients:?}");
+    assert!(recipients.iter().any(|r| r == "bid@example.org"), "{recipients:?}");
+}
+
+#[test]
+fn g_36_hosted_standby_pc_takes_over_and_clearing_standby_wipes_server_credentials() {
+    let mut team = Team::enrolled();
+    let service = Service::of_isolated(&mut team);
+    let wp = open_hosted_tender(&team, &service);
+    let bm_id = team.bid_manager.app().device_id();
+
+    team.authority
+        .app()
+        .save_notification_routes_view(&NotificationRoutesInput {
+            smtp_host: Some("smtp.example.org".to_owned()),
+            smtp_port: Some(587),
+            smtp_user: Some("mailer".to_owned()),
+            smtp_pass: Some("secret-smtp-pass-42".to_owned()),
+            smtp_from: Some("alerts@example.org".to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+    team.authority
+        .app()
+        .save_notification_settings_view(Some("authority@example.org"), None, None, "Africa/Lagos", false)
+        .unwrap();
+    team.bid_manager
+        .app()
+        .save_notification_settings_view(Some("bid@example.org"), None, None, "Africa/Lagos", true)
+        .unwrap();
+    team.authority.app().set_standby_pc_view(Some(bm_id)).unwrap();
+    let authority_email = RecordingEmail::new();
+    let authority_routes: Vec<(Route, &dyn NotificationRoute)> = vec![(Route::Email, &authority_email)];
+    team.authority.app().deliver_due(&authority_routes, &Addresses::new(), ts("2027-02-01T10:00:00Z")).unwrap();
+
+    for name in stored_names(&service, wp) {
+        let bytes = service.store.get(wp, name).unwrap().unwrap();
+        assert!(!contains_bytes(&bytes, "secret-smtp-pass-42"));
+        assert!(!contains_bytes(&bytes, "bid@example.org"));
+    }
+
+    let standby_email = RecordingEmail::new();
+    let standby_routes: Vec<(Route, &dyn NotificationRoute)> = vec![(Route::Email, &standby_email)];
+    team.bid_manager.app().deliver_due(&standby_routes, &Addresses::new(), ts("2027-02-01T10:01:00Z")).unwrap();
+    assert_eq!(team.bid_manager.app().standby_pc_view().unwrap().device_id, Some(bm_id));
+    let secret = team.bid_manager.secrets.load(SecretName::NotificationSecrets).unwrap().unwrap();
+    assert!(contains_bytes(&secret, "secret-smtp-pass-42"), "standby received sealed SMTP secret over HTTP");
+
+    let count_before_idle = stored_names(&service, wp).len();
+    service.store.reset_counts();
+    team.authority.app().deliver_due(&authority_routes, &Addresses::new(), ts("2027-02-01T10:02:00Z")).unwrap();
+    team.bid_manager.app().deliver_due(&standby_routes, &Addresses::new(), ts("2027-02-01T10:02:00Z")).unwrap();
+    assert_eq!(service.store.counts(), (0, 0), "steady-state passes perform zero GETs and zero PUTs");
+    assert_eq!(stored_names(&service, wp).len(), count_before_idle, "steady-state passes upload nothing new");
+
+    // D-14
+    service.set_clocks(&team, "2027-02-24T15:01:00Z");
+    team.authority.app().deliver_due(&authority_routes, &Addresses::new(), ts("2027-02-24T15:01:00Z")).unwrap();
+    let authority_sent = authority_email.recipients();
+    assert!(authority_sent.iter().any(|r| r == "authority@example.org"), "{authority_sent:?}");
+    assert!(authority_sent.iter().any(|r| r == "bid@example.org"), "{authority_sent:?}");
+    let attempts_objs: Vec<_> = stored_names(&service, wp)
+        .into_iter()
+        .filter(|name| matches!(name, ObjectName::ReminderAttempts { .. }))
+        .collect();
+    assert_eq!(attempts_objs.len(), 1);
+    let attempt_bytes = service.store.get(wp, attempts_objs[0]).unwrap().unwrap();
+    assert!(!contains_bytes(&attempt_bytes, "dedupe_key"));
+    assert!(!contains_bytes(&attempt_bytes, "deadline"));
+    assert!(!contains_bytes(&attempt_bytes, "email"));
+
+    team.authority.restart();
+    service.store.reset_counts();
+    team.authority.app().deliver_due(&authority_routes, &Addresses::new(), ts("2027-02-24T15:02:00Z")).unwrap();
+    let attempts_after_restart = stored_names(&service, wp)
+        .into_iter()
+        .filter(|name| matches!(name, ObjectName::ReminderAttempts { .. }))
+        .count();
+    assert_eq!(attempts_after_restart, 1, "persisted reminder-attempts-state prevents --deliver-due re-upload");
+    assert_eq!(service.store.counts(), (0, 0), "post-restart idle pass performs zero GETs and zero PUTs");
+
+    service.set_clocks(&team, "2027-02-24T15:20:00Z");
+    team.bid_manager.app().deliver_due(&standby_routes, &Addresses::new(), ts("2027-02-24T15:20:00Z")).unwrap();
+    assert_eq!(standby_email.recipients(), Vec::<String>::new(), "Authority already sent slot 0");
+
+    // D-7 + 20m
+    service.set_clocks(&team, "2027-03-03T15:20:00Z");
+    team.bid_manager.app().deliver_due(&standby_routes, &Addresses::new(), ts("2027-03-03T15:20:00Z")).unwrap();
+    let taken_over = standby_email.recipients();
+    assert!(taken_over.iter().any(|r| r == "authority@example.org"), "{taken_over:?}");
+    assert!(taken_over.iter().any(|r| r == "bid@example.org"), "{taken_over:?}");
+
+    team.authority.app().set_standby_pc_view(None).unwrap();
+    let remaining_deliveries: Vec<_> = stored_names(&service, wp)
+        .into_iter()
+        .filter(|name| matches!(name, ObjectName::StandbyDelivery { .. }))
+        .collect();
+    assert_eq!(remaining_deliveries, [], "clearing standby deletes server credentials");
+
+    team.bid_manager.app().deliver_due(&standby_routes, &Addresses::new(), ts("2027-03-03T15:21:00Z")).unwrap();
+    assert_eq!(team.bid_manager.app().standby_pc_view().unwrap().device_id, None);
+    assert!(team.bid_manager.secrets.load(SecretName::NotificationSecrets).unwrap().is_none());
+}
+
+fn start_scripted_model(reply_json: String) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let body = serde_json::json!({
+                "choices": [{ "index": 0, "message": { "role": "assistant", "content": reply_json }, "finish_reason": "stop" }],
+                "usage": { "prompt_tokens": 10, "completion_tokens": 5 },
+            })
+            .to_string();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body.as_bytes());
+        }
+    });
+    url
+}
+
+#[test]
+fn g_36_hosted_bid_manager_offered_passage_drafts_for_authority_and_respects_withdrawal() {
+    let mut team = Team::enrolled();
+    let service = Service::of_isolated(&mut team);
+    let wp = open_hosted_tender(&team, &service);
+    let req_id = gate(&team.hse_lead, hse_section());
+    let cert = "Certificate of registration HS-4471. ISO 45001 occupational health and safety. Issued by Bureau Veritas on 4 August 2026, valid until 3 August 2029.";
+    index_files(&team.bid_manager, &team.root.path().join("bm-files"), &[("iso-45001.txt", cert)]);
+
+    let view = offer(&team, wp, req_id, "ISO 45001 certificate").unwrap();
+    assert_eq!((view.closed, view.unsent, view.offers.len()), (None, false, 1));
+    let offer_id = view.offers[0].offer_id;
+
+    let offer_objs: Vec<_> =
+        stored_names(&service, wp).into_iter().filter(|name| matches!(name, ObjectName::Offers { .. })).collect();
+    assert_eq!(offer_objs.len(), 1);
+    let stored_offer = service.store.get(wp, offer_objs[0]).unwrap().unwrap();
+    assert!(!contains_bytes(&stored_offer, "iso-45001"));
+    assert!(!contains_bytes(&stored_offer, "HS-4471"));
+
+    assert_eq!(team.hse_lead.app().offers(wp).unwrap_err().code, ErrorCode::NotAllowed);
+    team.hse_lead.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:05:00Z")).unwrap();
+    assert_eq!(team.hse_lead.store().offers_for_tender(wp).unwrap(), []);
+
+    let authority_view = team.authority.app().offers(wp).unwrap();
+    assert_eq!(authority_view.offers.len(), 1);
+    assert_eq!(authority_view.offers[0].passage.as_str(), cert);
+    let reply = serde_json::json!({
+        "answered": true,
+        "text": "We hold ISO 45001 certificate HS-4471, issued by Bureau Veritas.",
+        "sources": ["S1"],
+    })
+    .to_string();
+    let model_url = start_scripted_model(reply);
+    team.authority.app().attach_mode_a(Some(model_url), None, "session-key-hosted-test".to_owned());
+    let drafted = team.authority.app().draft_suggestion(wp, req_id).unwrap();
+    let DraftOutcome::Suggested { .. } = drafted.outcome else { panic!("{:?}", drafted.outcome) };
+    let source = &drafted.polish.suggestions[0].sources[0];
+    assert_eq!(
+        (source.title.as_str(), source.offered_by.as_ref()),
+        ("iso-45001.txt", Some(&authority_view.offers[0].by_person))
+    );
+
+    let count_before_idle = stored_names(&service, wp).len();
+    service.store.reset_counts();
+    team.bid_manager.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:06:00Z")).unwrap();
+    team.authority.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:06:00Z")).unwrap();
+    assert_eq!(service.store.counts(), (0, 0), "idle offers passes perform zero GETs and zero PUTs");
+    assert_eq!(stored_names(&service, wp).len(), count_before_idle);
+
+    service.set_clocks(&team, "2027-02-01T10:07:00Z");
+    team.bid_manager.app().withdraw_offer(wp, offer_id).unwrap();
+    assert_eq!(team.authority.app().offers(wp).unwrap().offers, []);
+}
+
+#[test]
+fn g_36_hosted_authority_replacement_clears_old_standby_and_transient_errors_preserve_alert_timestamp() {
+    let mut team = Team::enrolled();
+    let service = Service::of_isolated(&mut team);
+    let wp = open_hosted_tender(&team, &service);
+    let bm_id = team.bid_manager.app().device_id();
+
+    team.hse_lead
+        .app()
+        .save_notification_settings_view(Some("hse@example.org"), None, None, "Africa/Lagos", false)
+        .unwrap();
+    let alerts_before: Vec<_> =
+        stored_names(&service, wp).into_iter().filter(|name| matches!(name, ObjectName::AlertAddress { .. })).collect();
+    assert_eq!(alerts_before.len(), 1);
+    let _ = std::fs::remove_file(team.hse_lead.data_dir.join("alert-address-state.json"));
+    service.store.fail_gets.store(true, Ordering::Relaxed);
+    let _ = team.hse_lead.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:01:00Z"));
+    service.store.fail_gets.store(false, Ordering::Relaxed);
+    service.store.fail_list.store(true, Ordering::Relaxed);
+    let _ = team.hse_lead.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:02:00Z"));
+    service.store.fail_list.store(false, Ordering::Relaxed);
+    let alerts_after: Vec<_> =
+        stored_names(&service, wp).into_iter().filter(|name| matches!(name, ObjectName::AlertAddress { .. })).collect();
+    assert_eq!(alerts_after, alerts_before, "transient GET/list failures must not bump AlertAddress saved_at");
+
+    // Restoring an older local state still bumps past max_ts on the server with zero 409 Conflict.
+    let mut row = team.hse_lead.store().notification_addresses().unwrap().remove(0);
+    row.updated_at = ts("2027-02-01T08:30:00Z");
+    team.hse_lead.store().save_notification_address(&row).unwrap();
+    let _ = std::fs::remove_file(team.hse_lead.data_dir.join("alert-address-state.json"));
+    team.hse_lead.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:03:00Z")).unwrap();
+    let alerts_restored: Vec<_> =
+        stored_names(&service, wp).into_iter().filter(|name| matches!(name, ObjectName::AlertAddress { .. })).collect();
+    assert_eq!(alerts_restored.len(), 2, "restored local row bumps to a new AlertAddress timestamp");
+
+    team.authority
+        .app()
+        .save_notification_routes_view(&NotificationRoutesInput {
+            smtp_host: Some("smtp.example.org".to_owned()),
+            smtp_port: Some(587),
+            smtp_user: Some("mailer".to_owned()),
+            smtp_pass: Some("secret-smtp-pass-99".to_owned()),
+            smtp_from: Some("alerts@example.org".to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+    team.authority.app().set_standby_pc_view(Some(bm_id)).unwrap();
+    team.bid_manager.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:04:00Z")).unwrap();
+    assert_eq!(team.bid_manager.app().standby_pc_view().unwrap().device_id, Some(bm_id));
+    assert!(team.bid_manager.secrets.load(SecretName::NotificationSecrets).unwrap().is_some());
+
+    let old_dir = team.directory.clone();
+    let old_code = team.authority.app().fingerprint_code().unwrap();
+    let lost = team.authority.app().device_id();
+    let iso_dir = team.root.path().join("isolated-successor");
+    std::fs::create_dir_all(&iso_dir).unwrap();
+    let mut successor = Pc::new(team.root.path(), "successor", team.authority.key_id, Role::Authority, &iso_dir, 5);
+    let settings = serde_json::json!({ "workpack_dir": successor.workpack_dir, "workpack_url": service.url });
+    std::fs::write(successor.data_dir.join("settings.json"), settings.to_string()).unwrap();
+    successor.restart();
+    for entry in &mut team.listed.devices {
+        if entry.device.device_id == lost {
+            entry.status = DeviceStatus::Inactive;
+        }
+    }
+    team.listed.devices.push(DirectoryEntry {
+        device: successor.app().device_public().unwrap(),
+        key_id: successor.key_id,
+        role: Role::Authority,
+        status: DeviceStatus::Active,
+    });
+    let signed = sign_next(successor.app(), &mut team.listed);
+    let code = successor.app().fingerprint_code().unwrap();
+    for pc in [&team.bid_manager, &team.hse_lead, &team.finance_lead] {
+        pc.app().enrol(&signed, &code, RePin::Confirmed).unwrap();
+    }
+    let devices: Vec<_> =
+        team.pcs().into_iter().chain([&successor]).map(|pc| pc.app().device_public().unwrap()).collect();
+    let registry = serde_json::json!({ "devices": devices, "workpacks": [{
+        "workpack_id": wp,
+        "authority_device_id": successor.app().device_id(),
+        "team_device_ids": [bm_id, team.hse_lead.app().device_id(), team.finance_lead.app().device_id()],
+        "former_device_ids": [lost],
+    }]});
+    std::fs::write(&service.registry, registry.to_string()).unwrap();
+    service.set_clocks(&team, "2027-02-01T10:35:00Z");
+    successor.set_clock(ts("2027-02-01T10:35:00Z"));
+    successor.app().sync().unwrap();
+    let recovered = successor.app().recover_keys(wp, &old_dir, &old_code, &team.kit[0], &team.kit[2]).unwrap();
+    assert!(recovered.epochs.starts_with(&[1]) && recovered.refused.is_empty(), "{recovered:?}");
+    successor.app().sync().unwrap();
+    successor.app().join_work_pack(wp).unwrap();
+    successor.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:35:00Z")).unwrap();
+    team.bid_manager.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:36:00Z")).unwrap();
+    assert_eq!(team.bid_manager.app().standby_pc_view().unwrap().device_id, None);
+    assert!(team.bid_manager.secrets.load(SecretName::NotificationSecrets).unwrap().is_none());
+    let deliveries: Vec<_> = stored_names(&service, wp)
+        .into_iter()
+        .filter(|name| matches!(name, ObjectName::StandbyDelivery { .. }))
+        .collect();
+    assert!(deliveries.is_empty(), "successor clearing standby must leave zero StandbyDelivery objects on server");
+}
+
+#[test]
+fn g_36_hosted_multi_wp_standby_switch_wipes_non_member_wp_and_stays_quiet() {
+    let mut team = Team::enrolled();
+    let service = Service::of_isolated(&mut team);
+    service.set_clocks(&team, "2027-02-01T09:00:00Z");
+    let [authority_id, bm_id, hse_id, _] = team.pcs().map(|pc| pc.app().device_id());
+    let wp1 = team.bid_manager.app().open_work_pack(tender(authority_id)).unwrap();
+    let mut second_tender = tender(authority_id);
+    second_tender.title = text("Offshore Substation EPC, Lot 3");
+    second_tender.reference_no = Some("NEA/2027/099".into());
+    let wp2 = team.hse_lead.app().open_work_pack(second_tender).unwrap();
+    let devices: Vec<_> = team.pcs().into_iter().map(|pc| pc.app().device_public().unwrap()).collect();
+    let registry = serde_json::json!({
+        "devices": devices,
+        "workpacks": [
+            { "workpack_id": wp1, "authority_device_id": authority_id, "team_device_ids": [bm_id] },
+            { "workpack_id": wp2, "authority_device_id": authority_id, "team_device_ids": [hse_id] },
+        ]
+    });
+    std::fs::write(&service.registry, registry.to_string()).unwrap();
+    team.bid_manager.app().sync().unwrap();
+    team.hse_lead.app().sync().unwrap();
+    team.authority.app().join_work_pack(wp1).unwrap();
+    team.authority.app().join_work_pack(wp2).unwrap();
+    team.sync_all();
+    assert_ne!(wp1, wp2);
+
+    service.set_clocks(&team, "2027-02-01T10:00:00Z");
+    team.authority
+        .app()
+        .save_notification_routes_view(&NotificationRoutesInput {
+            smtp_host: Some("smtp.example.org".to_owned()),
+            smtp_port: Some(587),
+            smtp_user: Some("mailer".to_owned()),
+            smtp_pass: Some("secret-smtp-pass-multi".to_owned()),
+            smtp_from: Some("alerts@example.org".to_owned()),
+            ..Default::default()
+        })
+        .unwrap();
+    team.authority.app().set_standby_pc_view(Some(hse_id)).unwrap();
+    team.hse_lead.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:01:00Z")).unwrap();
+    team.bid_manager.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:01:00Z")).unwrap();
+    assert_eq!(team.hse_lead.app().standby_pc_view().unwrap().device_id, Some(hse_id));
+    assert!(team.hse_lead.secrets.load(SecretName::NotificationSecrets).unwrap().is_some());
+    assert_eq!(team.bid_manager.app().standby_pc_view().unwrap().device_id, Some(hse_id));
+
+    service.store.reset_counts();
+    team.authority.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:02:00Z")).unwrap();
+    assert_eq!(service.store.counts(), (0, 0), "non-member wp1 must not cause StandbyPc or StandbyDelivery churn");
+
+    service.set_clocks(&team, "2027-02-01T10:03:00Z");
+    team.authority.app().set_standby_pc_view(Some(bm_id)).unwrap();
+    let wp2_deliveries: Vec<_> = stored_names(&service, wp2)
+        .into_iter()
+        .filter(|name| matches!(name, ObjectName::StandbyDelivery { .. }))
+        .collect();
+    let wp1_deliveries: Vec<_> = stored_names(&service, wp1)
+        .into_iter()
+        .filter(|name| matches!(name, ObjectName::StandbyDelivery { .. }))
+        .collect();
+    assert!(wp2_deliveries.is_empty(), "switching standby away from hse must wipe hse StandbyDelivery on wp2");
+    assert!(
+        wp1_deliveries
+            .iter()
+            .any(|name| matches!(name, ObjectName::StandbyDelivery { device_id, .. } if *device_id == bm_id))
+    );
+
+    team.hse_lead.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:04:00Z")).unwrap();
+    team.bid_manager.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:04:00Z")).unwrap();
+    assert_eq!(team.hse_lead.app().standby_pc_view().unwrap().device_id, Some(bm_id));
+    assert!(team.hse_lead.secrets.load(SecretName::NotificationSecrets).unwrap().is_none());
+    assert_eq!(team.bid_manager.app().standby_pc_view().unwrap().device_id, Some(bm_id));
+    assert!(team.bid_manager.secrets.load(SecretName::NotificationSecrets).unwrap().is_some());
+
+    service.store.reset_counts();
+    team.authority.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:05:00Z")).unwrap();
+    team.bid_manager.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:05:00Z")).unwrap();
+    team.authority.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:06:00Z")).unwrap();
+    team.bid_manager.app().deliver_due(&[], &Addresses::new(), ts("2027-02-01T10:06:00Z")).unwrap();
+    assert_eq!(service.store.counts(), (0, 0), "steady-state multi-WP standby must do zero GETs and zero PUTs");
+}
+
+#[test]
+fn g_36_hosted_offers_missing_epoch_key_retries_instead_of_skipping() {
+    use kotev_crypto::content_key::{ContentKey, ContentKeyId};
+    use kotev_crypto::device::DeviceIdentity;
+    use kotev_crypto::entropy::SeededEntropy;
+    use kotev_crypto::object::seal_object_chunked;
+    use kotev_crypto::team_objects::{OFFERS_SIGNATURE, OffersFile, SealedRoute};
+    use kotev_crypto::vault::KeyVault as _;
+    use kotev_crypto::wrap::seal_bytes;
+
+    let mut team = Team::enrolled();
+    let service = Service::of_isolated(&mut team);
+    let wp = open_hosted_tender(&team, &service);
+    let req_id = gate(&team.hse_lead, hse_section());
+    let cert = "Certificate of registration HS-8801. ISO 45001 valid until 3 August 2029.";
+    index_files(&team.bid_manager, &team.root.path().join("bm-files"), &[("iso-45001.txt", cert)]);
+    offer(&team, wp, req_id, "ISO 45001 certificate").unwrap();
+
+    let bm_id = team.bid_manager.app().device_id();
+    let authority_pub = team.authority.app().device_public().unwrap();
+    let stored_id = team.bid_manager.secrets.load(SecretName::DeviceIdentity).unwrap().unwrap();
+    let mut key_bytes = [0u8; 64];
+    key_bytes.copy_from_slice(&stored_id[16..80]);
+    let bm_identity = DeviceIdentity::from_keystore_bytes(bm_id, &key_bytes);
+
+    let entropy = SeededEntropy::new(77);
+    let epoch2 = ContentKey::from_keystore_bytes(ContentKeyId { workpack_id: wp, epoch: 2 }, &[7u8; 32]);
+    let mut list = team.bid_manager.store().offers_for_tender(wp).unwrap().remove(0);
+    list.offers[0].title = text("epoch-two.txt");
+    list.offers[0].offer_id = id(88);
+    let plain = serde_json::to_vec(&serde_json::json!({ "offers": list.offers, "held": [] })).unwrap();
+    let sealed_obj = seal_object_chunked(&plain, &epoch2, &entropy).unwrap().bytes;
+    let written_at = ts("2027-02-01T10:10:00Z");
+    let written_u64 = u64::try_from(written_at.get()).unwrap();
+    let route = SealedRoute { tender_id: wp, signer_device_id: bm_id, sealed_for: authority_pub.device_id, written_at };
+    let sealed = seal_bytes(&authority_pub, &route.purpose(), &sealed_obj, &entropy).unwrap();
+    let signature = bm_identity.sign(&route.framed(OFFERS_SIGNATURE, sealed.as_bytes()));
+    let bytes = serde_json::to_vec(&OffersFile { route, sealed, signature }).unwrap();
+    service
+        .store
+        .put(wp, ObjectName::Offers { device_id: bm_id, written_at: written_u64 }, &bytes, written_u64)
+        .unwrap();
+
+    let before = team.authority.app().offers(wp).unwrap();
+    assert!(before.offers.is_empty(), "missing epoch-2 key must neither skip nor fall through to epoch-1 offer");
+
+    team.authority.store().store(&epoch2).unwrap();
+    let after = team.authority.app().offers(wp).unwrap();
+    assert_eq!(after.offers.len(), 1);
+    assert_eq!(after.offers[0].title.as_str(), "epoch-two.txt");
 }

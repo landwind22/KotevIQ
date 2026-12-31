@@ -46,8 +46,8 @@ C-19 keeps source files, their names and their text out of every synced event. T
 7. **A PC that is no longer in use offers nothing.** When the Authority marks a PC inactive or withdraws its key, what
    it offered stops counting at once, also when the update of the directory failed after that. A PC that has lost its
    key ring cannot tell who was withdrawn, so no offer counts there until it is back. A Bid Manager with a new PC offers
-   the passages again. After a move to the hosted service no passage counts either, because the news that one was taken
-   back could not arrive.
+   the passages again. On the hosted service, offered passages travel as signed, double-sealed immutable objects inside
+   the Work Pack so updates and withdrawals reach the Authority on its next pull.
 8. **An offer follows its requirement.** When an addendum or a correction replaces the requirement, the offer stands
    beside the new one, and the same passage cannot be offered twice for it.
 9. **After a restore from a backup, both PCs show what the backup holds.** The PC of the Bid Manager cannot open what it
@@ -69,8 +69,8 @@ C-19 keeps source files, their names and their text out of every synced event. T
 - Good: `fr_110_a_pc_that_comes_back_from_a_backup_and_the_authority_show_the_same_passages` and
   `fr_110_a_change_that_did_not_reach_the_shared_folder_says_so_until_it_does` keep the two PCs from telling different
   stories.
-- Bad: the hosted service has no object for the file, so passages need a shared folder for now. The screen says so (gap
-  G-36).
+- Good: the hosted service carries offered passages, alert addresses, standby PC choices, standby delivery credentials,
+  and sealed reminder attempts as signed immutable Work Pack objects (gap G-36, closed).
 - Bad: wiping the index of past bids does not take an offer back. The Bid Manager takes it back on the screen.
 - Bad: once the Authority enters or corrects the names of the organisation, a passage that was offered before counts as "not known"
   until the PC of the Bid Manager has made its next pass.

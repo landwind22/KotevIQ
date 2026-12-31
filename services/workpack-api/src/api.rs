@@ -26,7 +26,7 @@ use http_body_util::channel::Channel;
 use kotev_crypto::content_key::ContentKeyId;
 use kotev_crypto::grant::GrantMeta;
 use kotev_crypto::request::{CLOCK_SKEW_CHALLENGE, request_message_for};
-use kotev_crypto::{digest, directory, envelope, grant, names, object};
+use kotev_crypto::{digest, directory, envelope, grant, names, object, team_objects};
 use kotev_domain::ids::{DeviceId, EventId, WorkpackId};
 use kotev_domain::tender::Sha256Hex;
 use kotev_domain::time::UtcMillis;
@@ -609,6 +609,7 @@ fn object_path(path: Segments<(String, String)>) -> Result<(WorkpackId, ObjectNa
 fn check_contents(
     registry: &Registry,
     workpack_id: WorkpackId,
+    caller_device_id: DeviceId,
     name: ObjectName,
     bytes: &[u8],
 ) -> Result<Option<EventId>, ApiError> {
@@ -641,7 +642,66 @@ fn check_contents(
         ObjectName::SectionVersion(version_id) => {
             object::check_name(bytes, version_id).map(|()| None).map_err(|_| ApiError::BadRequest)
         }
+        ObjectName::Offers { device_id, written_at } => {
+            if caller_device_id != device_id {
+                return Err(ApiError::Forbidden);
+            }
+            team_objects::verify_offers(bytes, workpack_id, device_id, written_at, &registry.members(workpack_id))
+                .map(|_| None)
+                .map_err(team_object_error)
+        }
+        ObjectName::AlertAddress { device_id, saved_at } => {
+            if caller_device_id != device_id {
+                return Err(ApiError::Forbidden);
+            }
+            team_objects::verify_alert_address(bytes, device_id, saved_at, &registry.members(workpack_id))
+                .map(|_| None)
+                .map_err(team_object_error)
+        }
+        ObjectName::StandbyPc { updated_at } => {
+            let authority = registry.authority(workpack_id).ok_or(ApiError::Forbidden)?;
+            if caller_device_id != authority.device_id {
+                return Err(ApiError::Forbidden);
+            }
+            let file = team_objects::verify_standby_pc(bytes, updated_at, authority).map_err(team_object_error)?;
+            if let Some(named) = file.device_id
+                && !registry.is_team_member_of_authority(authority.device_id, named)
+            {
+                return Err(ApiError::BadRequest);
+            }
+            Ok(None)
+        }
+        ObjectName::StandbyDelivery { device_id, updated_at } => {
+            let authority = registry.authority(workpack_id).ok_or(ApiError::Forbidden)?;
+            if caller_device_id != authority.device_id {
+                return Err(ApiError::Forbidden);
+            }
+            let file = team_objects::verify_standby_delivery(bytes, device_id, updated_at, authority)
+                .map_err(team_object_error)?;
+            if registry.role(workpack_id, file.device_id) != Some(Role::Team) {
+                return Err(ApiError::BadRequest);
+            }
+            Ok(None)
+        }
+        ObjectName::ReminderAttempts { device_id, updated_at } => {
+            if caller_device_id != device_id {
+                return Err(ApiError::Forbidden);
+            }
+            team_objects::verify_sealed_attempts(
+                bytes,
+                workpack_id,
+                device_id,
+                updated_at,
+                &registry.members(workpack_id),
+            )
+            .map(|_| None)
+            .map_err(team_object_error)
+        }
     }
+}
+
+const fn team_object_error(error: kotev_crypto::PortError) -> ApiError {
+    if matches!(error.kind, kotev_crypto::PortErrorKind::Denied) { ApiError::Forbidden } else { ApiError::BadRequest }
 }
 
 /// The rule every PC applies before it keeps a granted key (`grant::may_grant`), with the
@@ -829,7 +889,7 @@ async fn put_object(
     // The upload can have taken half an hour, and the PC can have left the team meanwhile.
     let registry = app.registry().await;
     App::role(&registry, workpack_id, caller.device_id)?;
-    if let Some(creation) = check_contents(&registry, workpack_id, name, &bytes)?
+    if let Some(creation) = check_contents(&registry, workpack_id, caller.device_id, name, &bytes)?
         && app.store(&caller, move |store| store.get(workpack_id, ObjectName::Event(creation))).await?.is_some()
     {
         return Err(ApiError::Forbidden);
@@ -899,9 +959,9 @@ async fn set_aside_grant(
             device_id == caller.device_id
                 || role == Role::Authority && App::role(&registry, workpack_id, device_id).is_err()
         }
-        // Nobody holds the recovery key day to day, so its grant follows a change of the kit through the PC that
-        // writes it (ADR-0085).
-        ObjectName::RecoveryGrant { .. } => role == Role::Authority,
+        // Nobody holds the recovery key day to day (ADR-0085), and standby deliveries are sealed by the Authority, so
+        // both follow the PC that writes them.
+        ObjectName::RecoveryGrant { .. } | ObjectName::StandbyDelivery { .. } => role == Role::Authority,
         _ => false,
     };
     if !may {

@@ -280,6 +280,16 @@ pub enum ObjectKind {
     /// One serial of the Authority's signed device directory. It travels with the Work Pack,
     /// so a PC learns of a new or removed PC on its next pull.
     Directory { serial: u64 },
+    /// A Bid Manager's signed, double-sealed list of offered passages for this Work Pack.
+    Offers { device_id: DeviceId, written_at: u64 },
+    /// One device's signed, sealed alert address record carried via a live Work Pack.
+    AlertAddress { device_id: DeviceId, saved_at: u64 },
+    /// The Authority's signed standby sender designation carried via a live Work Pack.
+    StandbyPc { updated_at: u64 },
+    /// The Authority's signed, sealed delivery credentials and addresses for the standby PC.
+    StandbyDelivery { device_id: DeviceId, updated_at: u64 },
+    /// A sender's signed, tender-sealed log of external reminder attempts for this Work Pack.
+    ReminderAttempts { device_id: DeviceId, updated_at: u64 },
 }
 
 /// A name inside a Work Pack folder or bucket. Built only from identifiers, never from user text.
@@ -294,6 +304,15 @@ impl ObjectName {
             ObjectKind::KeyGrant { epoch, device_id } => format!("keys/{epoch}-{device_id}.json"),
             ObjectKind::RecoveryGrant { epoch } => format!("keys/{epoch}-recovery.json"),
             ObjectKind::Directory { serial } => format!("directory/{serial}.json"),
+            ObjectKind::Offers { device_id, written_at } => format!("offers/{device_id}-{written_at}.json"),
+            ObjectKind::AlertAddress { device_id, saved_at } => format!("alerts/{device_id}-{saved_at}.json"),
+            ObjectKind::StandbyPc { updated_at } => format!("standby/pc-{updated_at}.json"),
+            ObjectKind::StandbyDelivery { device_id, updated_at } => {
+                format!("standby/delivery-{device_id}-{updated_at}.json")
+            }
+            ObjectKind::ReminderAttempts { device_id, updated_at } => {
+                format!("attempts/{device_id}-{updated_at}.json")
+            }
         })
     }
 
@@ -317,6 +336,26 @@ impl ObjectName {
         Self::of(ObjectKind::Directory { serial })
     }
 
+    pub fn offers(device_id: DeviceId, written_at: u64) -> Self {
+        Self::of(ObjectKind::Offers { device_id, written_at })
+    }
+
+    pub fn alert_address(device_id: DeviceId, saved_at: u64) -> Self {
+        Self::of(ObjectKind::AlertAddress { device_id, saved_at })
+    }
+
+    pub fn standby_pc(updated_at: u64) -> Self {
+        Self::of(ObjectKind::StandbyPc { updated_at })
+    }
+
+    pub fn standby_delivery(device_id: DeviceId, updated_at: u64) -> Self {
+        Self::of(ObjectKind::StandbyDelivery { device_id, updated_at })
+    }
+
+    pub fn reminder_attempts(device_id: DeviceId, updated_at: u64) -> Self {
+        Self::of(ObjectKind::ReminderAttempts { device_id, updated_at })
+    }
+
     /// Accepts a listed name only if it is exactly what `of` writes for some kind.
     /// Anything else in the folder is not ours and is ignored.
     pub fn parse(name: &str) -> Option<Self> {
@@ -327,6 +366,10 @@ impl ObjectName {
 
     fn read_kind(name: &str) -> Option<ObjectKind> {
         let id = |stem: &str| stem.parse::<Uuid7>().ok();
+        let device_and_time = |stem: &str| {
+            let (device, time) = stem.rsplit_once('-')?;
+            Some((id(device)?.into(), time.parse().ok()?))
+        };
         if let Some(stem) = name.strip_prefix("events/").and_then(|rest| rest.strip_suffix(".json")) {
             return Some(ObjectKind::Event(stem.parse().ok()?));
         }
@@ -335,6 +378,25 @@ impl ObjectName {
         }
         if let Some(stem) = name.strip_prefix("directory/").and_then(|rest| rest.strip_suffix(".json")) {
             return Some(ObjectKind::Directory { serial: stem.parse().ok()? });
+        }
+        if let Some(stem) = name.strip_prefix("offers/").and_then(|rest| rest.strip_suffix(".json")) {
+            let (device_id, written_at) = device_and_time(stem)?;
+            return Some(ObjectKind::Offers { device_id, written_at });
+        }
+        if let Some(stem) = name.strip_prefix("alerts/").and_then(|rest| rest.strip_suffix(".json")) {
+            let (device_id, saved_at) = device_and_time(stem)?;
+            return Some(ObjectKind::AlertAddress { device_id, saved_at });
+        }
+        if let Some(stem) = name.strip_prefix("standby/pc-").and_then(|rest| rest.strip_suffix(".json")) {
+            return Some(ObjectKind::StandbyPc { updated_at: stem.parse().ok()? });
+        }
+        if let Some(stem) = name.strip_prefix("standby/delivery-").and_then(|rest| rest.strip_suffix(".json")) {
+            let (device_id, updated_at) = device_and_time(stem)?;
+            return Some(ObjectKind::StandbyDelivery { device_id, updated_at });
+        }
+        if let Some(stem) = name.strip_prefix("attempts/").and_then(|rest| rest.strip_suffix(".json")) {
+            let (device_id, updated_at) = device_and_time(stem)?;
+            return Some(ObjectKind::ReminderAttempts { device_id, updated_at });
         }
         let (epoch, recipient) =
             name.strip_prefix("keys/").and_then(|rest| rest.strip_suffix(".json"))?.split_once('-')?;
@@ -486,6 +548,14 @@ mod tests {
             (ObjectKind::RecoveryGrant { epoch: 3 }, "keys/3-recovery.json".to_owned()),
             (ObjectKind::Directory { serial: 7 }, "directory/7.json".to_owned()),
             (ObjectKind::Directory { serial: u64::MAX }, "directory/18446744073709551615.json".to_owned()),
+            (ObjectKind::Offers { device_id: id.into(), written_at: 42 }, format!("offers/{ID}-42.json")),
+            (ObjectKind::AlertAddress { device_id: id.into(), saved_at: 43 }, format!("alerts/{ID}-43.json")),
+            (ObjectKind::StandbyPc { updated_at: 44 }, "standby/pc-44.json".to_owned()),
+            (
+                ObjectKind::StandbyDelivery { device_id: id.into(), updated_at: 45 },
+                format!("standby/delivery-{ID}-45.json"),
+            ),
+            (ObjectKind::ReminderAttempts { device_id: id.into(), updated_at: 46 }, format!("attempts/{ID}-46.json")),
         ];
         for (kind, text) in kinds {
             let name = ObjectName::of(kind);
@@ -523,6 +593,17 @@ mod tests {
             "directory/.json".to_owned(),
             format!("directory/{ID}.json"),
             "directories/7.json".to_owned(),
+            format!("offers/{ID}-042.json"),
+            format!("offers/{ID}--42.json"),
+            format!("offers/{}-42.json", ID.to_uppercase()),
+            format!("alerts/{ID}-01.json"),
+            "alerts/not-a-uuid-1.json".to_owned(),
+            "standby/pc-01.json".to_owned(),
+            "standby/pc--1.json".to_owned(),
+            format!("standby/delivery-{ID}-01.json"),
+            format!("standby/delivery-{ID}.json"),
+            format!("attempts/{ID}-01.json"),
+            "attempts/123.json".to_owned(),
             "desktop.ini".to_owned(),
             String::new(),
         ];

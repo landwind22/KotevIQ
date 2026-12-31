@@ -27,8 +27,8 @@ where a passage could prove nothing: in the documents of other companies and in 
 once the bid is released or closed.
 
 Three things stay with the Authority: accepting a text, releasing the bid, and setting the rules of the bid. One person
-answers for what the buyer receives. Offered passages need a shared folder. The hosted service cannot carry them yet
-([gap G-36](production-gaps.md)).
+answers for what the buyer receives. Both shared folders and the hosted service carry offered passages, alert addresses,
+standby PC choices, standby delivery credentials, and sealed reminder attempts ([gap G-36](production-gaps.md), closed).
 
 Records: [ADR-0073](adr/ADR-0073-every-open-item-is-due-on-the-submission-deadline.md),
 [ADR-0078](adr/ADR-0078-the-bid-manager-can-offer-a-passage-from-the-own-files-and-a-draft-rests-on-it-first.md).

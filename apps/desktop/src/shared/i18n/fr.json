@@ -2106,7 +2106,6 @@
     },
     "closed": {
       "released": "L’offre est diffusée, donc plus rien ne peut être proposé.",
-      "hosted_service": "Votre organisation utilise le service hébergé, qui ne peut pas encore transporter de passages. Il faut un dossier partagé.",
       "closed": "L’appel d’offres est clos, donc plus rien ne peut être proposé."
     },
     "sentLater": "Proposé sur ce PC. Le dossier partagé est inaccessible : l’Autorité recevra le passage dès que KotevIQ pourra de nouveau y écrire.",

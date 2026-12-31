@@ -1439,8 +1439,8 @@ const OfferedPassage = z.strictObject({
 
 export const OfferedPassages = z.strictObject({
   /** Why nobody can offer a passage now. Null while the Bid Manager can. */
-  closed: z.enum(["released", "closed", "hosted_service"]).nullable(),
-  /** The last change on this PC is not in the shared folder yet. */
+  closed: z.enum(["released", "closed"]).nullable(),
+  /** The last change on this PC is not in the Work Pack yet. */
   unsent: z.boolean(),
   offers: z.array(OfferedPassage),
 });

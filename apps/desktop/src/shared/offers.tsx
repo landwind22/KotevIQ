@@ -123,7 +123,7 @@ export function OfferedFirst({ tenderId, reqId }: { tenderId: TenderId; reqId: R
   return isOffered ? <p className="max-w-[var(--prose-measure)] text-sm">{t("offers.usedFirst")}</p> : null;
 }
 
-/** What the Authority can do when no file on this PC answers a requirement. Without a shared folder nobody can offer. */
+/** What the Authority can do when no file on this PC answers a requirement. */
 export function AskForOffer({ tenderId }: { tenderId: TenderId }) {
   const { t } = useTranslation();
   const canOffer = useOffers(tenderId).data?.closed === null;

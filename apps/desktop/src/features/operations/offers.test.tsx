@@ -272,16 +272,25 @@ describe("Passages that the Bid Manager offers", () => {
   it.each([
     ["released", "The bid is released, so nothing more can be offered."],
     ["closed", "The tender is closed, so nothing more can be offered."],
-    ["hosted_service", /^Your organisation uses the hosted service, which cannot carry passages yet/],
   ])("fr_110_says_why_nothing_can_be_offered_when_it_is_%s", async (closed, why) => {
     const user = userEvent.setup();
     const world = asBidManager();
     if (closed === "released") releaseSampleBid(world);
     if (closed === "closed") world.finalPolish.tender_status = "closed";
-    world.isHosted = closed === "hosted_service";
     await renderApp({ path: OPS, world });
     expect(await (await region("Offered to the Authority")).findByText(why)).toBeTruthy();
     expect((await search(user, "LTI TRIR")).queryByRole("button", { name: /^Offer / })).toBeNull();
+  });
+
+  it("g_36_a_bid_manager_on_the_hosted_service_can_offer_a_passage", async () => {
+    const user = userEvent.setup();
+    const world = asBidManager();
+    world.isHosted = true;
+    await renderApp({ path: OPS, world });
+    await offerLedger(user);
+    const mine = await region("Offered to the Authority");
+    expect(await mine.findByText(LEDGER)).toBeTruthy();
+    expect(mine.getByText(WORDS)).toBeTruthy();
   });
 
   it("fr_110_a_change_that_waits_for_the_shared_folder_is_not_said_to_have_arrived", async () => {
@@ -632,10 +641,7 @@ describe("Passages that the Bid Manager offers", () => {
     await user.selectOptions(draft.getByLabelText("Requirement"), ids.req.wpsPqr);
     await user.click(draft.getByRole("button", { name: "Draft a suggestion" }));
     expect(await draft.findByText(/nothing in your files fits/)).toBeTruthy();
-    // Nobody can offer a passage on the hosted service.
-    await waitFor(() =>
-      expect(draft.queryAllByText(/^The Bid Manager may have a document/)).toHaveLength(isHosted ? 0 : 1),
-    );
+    await waitFor(() => expect(draft.queryAllByText(/^The Bid Manager may have a document/)).toHaveLength(1));
   });
 
   it("fr_110_the_authority_is_told_when_the_list_cannot_be_read", async () => {
