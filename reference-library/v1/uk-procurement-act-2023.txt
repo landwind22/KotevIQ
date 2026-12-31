@@ -1,0 +1,2023 @@
+Procurement Act 2023
+
+PART 1
+
+Key definitions
+
+Procurement and covered procurement
+In this Act—
+“ procurement ” means the award, entry into and management of a contract;
+“ covered procurement ” means the award, entry into and management of a public contract.
+In this Act, a reference to a procurement or covered procurement includes a reference to—
+any step taken for the purpose of awarding, entering into or managing the contract;
+a part of the procurement;
+termination of the procurement before award.
+In this Act, a reference to a contracting authority carrying out a procurement or covered procurement is a reference to a contracting authority carrying out a procurement or covered procurement—
+on its own behalf, including where it acts jointly with or through another person other than a centralised procurement authority, and
+if the contracting authority is a centralised procurement authority—
+for or on behalf of another contracting authority, or
+for the purpose of the supply of goods, services or works to another contracting authority.
+In this Act, “ centralised procurement authority ” means a contracting authority that is in the business of carrying out procurement for or on behalf of, or for the purpose of the supply of goods, services or works to, other contracting authorities.
+
+Contracting authorities
+In this Act “ contracting authority ” means—
+a public authority, or
+in the case of a utilities contract, a public authority, public undertaking or private utility,
+other than an excluded authority.
+But see also section 83B(5)(b)(i) (which provides for “contracting authority” to have an extended meaning in relation to certain contracts regulated under Part 5A (outsourcing: protection of workers)).
+In this Act—
+“ public authority ” means a person that is—
+wholly or mainly funded out of public funds, or
+subject to public authority oversight,
+and does not operate on a commercial basis (but see subsections (9) and (10));
+“ public undertaking ” means a person that—
+is subject to public authority oversight, and
+operates on a commercial basis;
+“ private utility ” means a person that—
+is not a public authority or public undertaking, and
+carries out a utility activity.
+A person is subject to public authority oversight if the person is subject to the management or control of—
+one or more public authorities, or
+a board more than half of the members of which are appointed by one or more public authorities.
+The following are examples of factors to be taken into account in determining whether a person operates on a commercial basis—
+whether the person operates on the basis that its losses would be borne, or its continued operation secured, by a public authority (whether directly or indirectly);
+whether the person contracts on terms more favourable than those that might reasonably have been available to it had it not been associated with a public authority;
+whether the person operates on a market that is subject to fair and effective competition.
+The following authorities are excluded authorities—
+a devolved Scottish authority , except where a devolved Scottish authority carries out procurement falling within section 115A ;
+the Security Service, the Secret Intelligence Service and the Government Communications Headquarters;
+the Advanced Research and Invention Agency;
+any person that is subject to public authority oversight—
+only by reference to a devolved Scottish authority, or
+by reference to an authority mentioned in paragraph (b) or (c).
+An authority is a “devolved Scottish authority” if its functions are exercisable only in or as regards Scotland, and—
+none of its functions relate to reserved matters, or
+some of its functions relate to reserved matters and some do not.
+A contracting authority that is a public undertaking or private utility is to be treated as a devolved Scottish authority for the purposes of this Act if it operates only in or as regards Scotland, and—
+none of its activities relate to reserved matters, or
+some of its activities relate to reserved matters and some do not.
+In this Act, a reference to a devolved Scottish authority includes a reference to an authority that is to be treated as a devolved Scottish authority for the purposes of this Act.
+In this Act, a reference to a public authority includes a reference to the Common Council of the City of London.
+For the purposes of this Act, a person that operates on a commercial basis but is, as a controlled person, awarded an exempted contract by a public authority in reliance on paragraph 2 of Schedule 2 (vertical arrangements) is to be treated as a public authority in relation to any relevant sub-contract.
+This Act does not apply to His Majesty acting in his private capacity.
+In this section—
+“ relevant sub-contract ” means a contract substantially for the purpose of performing (or contributing to the performance of) all or any part of the exempted contract;
+“ reserved matters ” has the same meaning as in the Scotland Act 1998.
+
+Public contracts
+A “public contract” is a contract of a kind specified in subsection (2), (3) or (4).
+Any contract for the supply, for pecuniary interest, of goods, services or works to a contracting authority which—
+has an estimated value of not less than the threshold amount for the type of contract, and
+is not an exempted contract.
+Any framework which—
+has an estimated value of not less than the threshold amount for the type of contract, and
+is not an exempted contract.
+Any concession contract which—
+has an estimated value of not less than the threshold amount for the type of contract, and
+is not an exempted contract.
+Schedule 1 sets out the threshold amounts.
+Schedule 2 sets out contracts that are exempted contracts for the purposes of this Act.
+
+Valuation of contracts
+For the purposes of this Act, the “estimated value” of a contract is its value for the time being estimated by a contracting authority.
+A contracting authority that estimates the value of a contract must do so in accordance with Schedule 3.
+A contracting authority must not exercise a discretion in connection with estimating the value of a contract with a view to securing that any requirement of this Act does not apply in relation to the contract.
+
+Mixed procurement: above and below threshold
+Subsection (3) applies if, on award of a below-threshold contract other than a framework, a contracting authority considers that—
+certain of the goods, services or works to be supplied under the contract could reasonably be supplied under a separate contract, and
+that contract would have an estimated value of not less than the threshold amount for a contract of its type.
+Subsection (3) applies if, on award of a below-threshold contract that is a framework, a contracting authority considers that—
+certain of the goods, services or works to be supplied under contracts awarded in accordance with the framework could reasonably be supplied under a contract not awarded in accordance with the framework, and
+that contract would have an estimated value of not less than the threshold amount for a contract of its type.
+The contract is to be treated as having an estimated value of not less than the threshold amount for the type of contract.
+In considering whether goods, services or works could reasonably be supplied under a separate contract, a contracting authority may, for example, have regard to the practical and financial consequences of awarding more than one contract.
+In this Act “ below-threshold contract ” means—
+a contract for the supply, for pecuniary interest, of goods, services or works to a contracting authority,
+a framework, or
+a concession contract,
+that has an estimated value of less than the threshold amount for the type of contract.
+This section does not apply to a contract awarded in accordance with a framework.
+
+Utilities contracts
+In this Act, “ utilities contract ” means a contract for the supply of goods, services or works wholly or mainly for the purpose of a utility activity.
+In this Act, “ utility activity ” means an activity that—
+is specified in Part 1 of Schedule 4,
+is not specified in Part 2 of Schedule 4,
+is not carried out wholly outside the United Kingdom, and
+in the case of an activity carried out by a person that is not a public authority or public undertaking, is carried out pursuant to a special or exclusive right.
+A person carries out a utility activity pursuant to a “special or exclusive right” if—
+the person (whether alone or with others) has been granted a right to carry out the activity pursuant to any statutory, regulatory or administrative provision, and
+that provision also substantially limits the ability of persons not granted the right to carry on the activity.
+But a right to carry out a utility activity is not a “special or exclusive right” if it is granted—
+following award under section 19 (competitive award), or
+otherwise pursuant to a procedure in which—
+the opportunity to be granted the right was publicised widely enough to avoid an artificial narrowing of competition, and
+the grant of the right was based on criteria that did not favour or disadvantage certain persons.
+An appropriate authority may by regulations amend Part 2 of Schedule 4 for the purpose of—
+specifying an activity, or
+removing an activity.
+Regulations under subsection (5) may not specify an activity unless the authority is satisfied that—
+the activity is carried out on a market that is subject to fair and effective competition, and
+entry to that market is unrestricted.
+In this Act, a reference to a utilities contract includes a reference to a framework for the future award of contracts for the supply of goods, services or works wholly or mainly for the purpose of a utility activity.
+
+Defence and security contracts
+In this Act, “ defence and security contract ” means a contract for the supply of—
+military equipment;
+sensitive equipment;
+goods, services or works necessary for the development, production, maintenance or decommissioning of military equipment or sensitive equipment;
+logistics services relating to military equipment or sensitive equipment;
+goods, services or works for wholly military purposes;
+sensitive services or sensitive works;
+goods, services or works that are otherwise relevant to the operational capability, effectiveness, readiness for action, safety or security of the armed forces.
+In this Act, a reference to a defence and security contract includes a reference to a framework for the future award of contracts for the supply of goods, services or works of a kind described in subsection (1)(a) to (g).
+A contract that is a defence and security contract only by virtue of subsection (1)(g) is not to be treated as a defence and security contract for the purposes of Schedule 1 (thresholds for application of this Act).
+In this Act, “ defence authority contract ” means a defence and security contract awarded by a defence authority.
+A “defence authority” is a contracting authority specified in regulations made by a Minister of the Crown.
+A Minister of the Crown may only specify a contracting authority for the purposes of subsection (5) if the Minister considers that the authority exercises its functions wholly or mainly for the purposes of defence or national security.
+In this section—
+“ classified information ” means information or other material which—
+in the interests of national security, requires protection from unauthorised access, distribution, or destruction, or from other compromise, and
+on the basis of those interests, has that protection under the law of any part of the United Kingdom;
+“ decommissioning ”, in relation to equipment, includes—
+withdrawal of equipment from use;
+disposal or destruction of equipment;
+“ development ”, in relation to equipment, includes—
+research allowing for the development of equipment, and
+development of industrial processes allowing for the production of equipment;
+“ equipment ” includes any part, component or subassembly of equipment;
+“ maintenance ”, in relation to equipment, includes—
+repair of equipment;
+modernisation of equipment;
+modifications to equipment;
+installing equipment, including after its transport to a new location;
+testing equipment;
+“ military equipment ” means equipment specifically designed or adapted for military purposes, including—
+arms, munitions or war material, and
+any of the military goods, software and technology the export or transfer of which is controlled by virtue of Schedule 2 to the Export Control Order 2008 ( S.I. 2008/3231 ), as amended from time to time;
+“ sensitive equipment ” means equipment for use for security purposes where—
+the use or supply of the equipment may involve dealing with classified information,
+the supply of the equipment requires access to a physical site or to other equipment as a result of which classified information is likely to be accessible to the supplier, or
+the equipment contains classified information;
+“ sensitive services ” means services performed for security purposes where performing the services—
+involves dealing with classified information, or
+requires access to a physical site or to equipment as a result of which sensitive equipment or classified information is likely to be accessible to the supplier,
+and includes the training of personnel to use sensitive equipment;
+“ sensitive works ” means works undertaken for security purposes, where undertaking the works—
+involves dealing with classified information, or
+requires access to a physical site or to equipment as a result of which sensitive equipment or classified information is likely to be accessible to the supplier;
+“ supply ”, in relation to equipment, other goods, services or works, includes the development of the equipment, other goods, services or works for the purposes of their supply to the contracting authority;
+“wholly military purposes” include—
+the transportation of military personnel or military equipment;
+the training of military personnel;
+the training of other personnel to use military equipment;
+the construction of military facilities, including military airfields, military storage facilities or facilities for the maintenance of military equipment.
+
+Concession contracts
+In this Act, “ concession contract ” means a contract for the supply, for pecuniary interest, of works or services to a contracting authority where—
+at least part of the consideration for that supply is a right for the supplier to exploit the works or services, and
+under the contract the supplier is exposed to a real operating risk.
+An “operating risk” is a risk that the supplier will not be able to recover its costs in connection with the supply and operation of the works or services, where the factors giving rise to that risk—
+are reasonably foreseeable at the time of award, and
+arise from matters outside the control of the contracting authority and the supplier.
+
+Light touch contracts
+In this Act, “ light touch contract ” means a contract wholly or mainly for the supply of services of a kind specified in regulations under subsection (2).
+An appropriate authority may by regulations specify services for the purposes of the definition in subsection (1).
+But an appropriate authority may specify services only if, having had regard to the nature of those services, the authority considers that it is appropriate for the award of public contracts for their supply to be exempted from the provisions of this Act that do not apply to light touch contracts.
+In having regard to the nature of services for that purpose, the appropriate authority must, in particular, consider the extent to which—
+suppliers from outside the United Kingdom are likely to want to compete for contracts for the supply of the services;
+the services are supplied for the benefit of individuals (for example, health or social care services) or the community generally;
+proximity between the supplier and the recipient of the services is necessary or expedient for the effective and efficient supply of the services.
+In this Act, a reference to a light touch contract includes a reference to a framework for the future award of contracts wholly or mainly for the supply of services of a kind specified in regulations under subsection (2).
+
+Mixed procurement: special regime contracts
+Subsection (3) applies if, on award of a special regime contract other than a framework, a contracting authority considers that—
+certain of the goods, services or works to be supplied under the contract could reasonably be supplied under a separate contract, and
+that contract—
+would not be a special regime contract of the same kind (or at all), and
+would have an estimated value of not less than the threshold amount for the type of contract.
+Subsection (3) applies if, on award of a special regime contract that is a framework, a contracting authority considers that—
+certain of the goods, services or works to be supplied under contracts awarded in accordance with the framework could reasonably be supplied under a contract not awarded in accordance with the framework, and
+that contract—
+would not be a special regime contract of the same kind (or at all), and
+would have an estimated value of not less than the threshold amount for the type of contract.
+The contract is not to be treated as a special regime contract for the purposes of this Act.
+Subsection (3) does not apply to prevent the contract from being treated as a defence and security contract if the contracting authority has good reasons for not awarding separate contracts.
+In considering whether goods, services or works could reasonably be supplied under a separate contract, a contracting authority may, for example, have regard to the practical and financial consequences of awarding more than one contract.
+A “ special regime contract ” means—
+a concession contract,
+a defence and security contract,
+a light touch contract, or
+a utilities contract,
+and a reference to a special regime contract of a particular kind is a reference to a special regime contract of a kind described in paragraph (a), (b), (c) or (d).
+This section does not apply for the purpose of determining whether a contract is a public contract.
+This section does not apply to a contract awarded in accordance with a framework.
+
+PART 2
+
+Principles and objectives
+
+Covered procurement only in accordance with this Act
+A contracting authority may not carry out a covered procurement except in accordance with this Act.
+Accordingly, a contracting authority may not enter into a public contract unless it is awarded in accordance with—
+section 19 (competitive award);
+section 41 (direct award in special cases);
+section 43 (direct award after switching procedures);
+section 45 (award under frameworks).
+
+Covered procurement: objectives
+In carrying out a covered procurement, a contracting authority must have regard to the importance of—
+delivering value for money;
+maximising public benefit;
+sharing information for the purpose of allowing suppliers and others to understand the authority’s procurement policies and decisions;
+acting, and being seen to act, with integrity.
+In carrying out a covered procurement, a contracting authority must treat suppliers the same unless a difference between the suppliers justifies different treatment.
+If a contracting authority considers that different treatment is justified in a particular case, the authority must take all reasonable steps to ensure it does not put a supplier at an unfair advantage or disadvantage.
+In carrying out a covered procurement, a contracting authority must—
+have regard to the fact that small and medium-sized enterprises may face particular barriers to participation, and
+consider whether such barriers can be removed or reduced.
+
+The national procurement policy statement
+A Minister of the Crown may publish a statement setting out the Government’s strategic priorities in relation to procurement.
+In this section, “ the national procurement policy statement ” means the statement for the time being published under this section.
+Before publishing the national procurement policy statement, a Minister of the Crown must—
+carry out such consultation as the Minister considers appropriate,
+make any changes to the statement that appear to the Minister to be necessary in view of responses to the consultation, and
+lay the statement before Parliament.
+A Minister of the Crown must withdraw the national procurement policy statement if, before the end of the 40-day period, either House of Parliament resolves not to approve it.
+“The 40-day period” is the period of 40 days beginning with the day on which the statement is laid before Parliament (or, if it is not laid before each House of Parliament on the same day, the later of the days on which it is laid).
+When calculating the 40-day period, ignore any period during which Parliament is dissolved or prorogued or during which both Houses are adjourned for more than four days.
+A Minister of the Crown must keep the national procurement policy statement under review.
+The national procurement policy statement may be amended or replaced by a subsequent statement, and this section applies in relation to any amended or replacement statement as it applies in relation to the original statement.
+A contracting authority must have regard to the national procurement policy statement.
+Subsection (9) does not apply—
+to private utilities;
+in relation to the award of a contract—
+in accordance with a framework, or
+by reference to suppliers’ membership of a dynamic market;
+in relation to procurement under a devolved Welsh procurement arrangement or transferred Northern Ireland procurement arrangement;
+to a devolved Welsh authority or transferred Northern Ireland authority, except in relation to procurement under a reserved procurement arrangement (but not an arrangement of a kind mentioned in paragraph (b)).
+
+The Wales procurement policy statement
+The Welsh Ministers may publish a statement setting out the Welsh Government’s strategic priorities in relation to procurement.
+In this section, “ the Wales procurement policy statement ” means the statement for the time being published under this section.
+Before publishing the Wales procurement policy statement, the Welsh Ministers must—
+carry out such consultation as the Welsh Ministers consider appropriate,
+make any changes to the statement that appear to the Welsh Ministers to be necessary in view of responses to the consultation, and
+lay the statement before the Senedd.
+The Welsh Ministers must withdraw the Wales procurement policy statement if, before the end of the period of 40 days beginning with the day on which the statement is laid before the Senedd, the Senedd resolves that the statement be annulled.
+When calculating the period of 40 days for the purposes of subsection (4), ignore any period during which the Senedd is dissolved or in recess for more than four days.
+The Welsh Ministers must keep the Wales procurement policy statement under review.
+The Wales procurement policy statement may be amended or replaced by a subsequent statement, and this section applies in relation to any amended or replacement statement as it applies in relation to the original statement.
+The following contracting authorities must have regard to the Wales procurement policy statement—
+a devolved Welsh authority, except in relation to procurement under a reserved procurement arrangement or transferred Northern Ireland procurement arrangement;
+a contracting authority other than a devolved Welsh authority in relation to procurement under a devolved Welsh procurement arrangement.
+But subsection (8) does not apply—
+to private utilities;
+in relation to the award of a contract—
+in accordance with a framework, or
+by reference to suppliers’ membership of a dynamic market.
+In this section “ the Senedd ” means Senedd Cymru.
+
+PART 3
+
+Award of public contracts and procedures
+
+CHAPTER 1
+
+Preliminary steps
+
+Planned procurement notices
+Before publishing a tender notice, a contracting authority may publish a planned procurement notice.
+A “ planned procurement notice ” means a notice setting out—
+that the contracting authority intends to publish a tender notice, and
+any other information specified in regulations under section 95.
+A “ qualifying planned procurement notice ” means a planned procurement notice published at least 40 days but not more than 12 months before the day on which the tender notice is published.
+See section 54(4) for provision for reduced tendering periods in cases where a qualifying planned procurement notice has been published.
+
+Preliminary market engagement
+Before publishing a tender notice in respect of a public contract, a contracting authority may engage with suppliers and other persons for the purpose of—
+developing the authority’s requirements and approach to the procurement;
+designing a procedure, conditions of participation or award criteria;
+preparing the tender notice and associated tender documents;
+identifying suppliers that may be able to supply the goods, services or works required;
+identifying likely contractual terms;
+building capacity among suppliers in relation to the contract being awarded.
+Engagement under subsection (1) is called “preliminary market engagement”.
+In carrying out preliminary market engagement, a contracting authority must take steps to ensure that—
+suppliers participating in the preliminary market engagement are not put at an unfair advantage, and
+competition in relation to the award of the public contract is not otherwise distorted.
+Subsection (5) applies if a contracting authority considers that—
+a supplier’s participation in preliminary market engagement has put the supplier at an unfair advantage in relation to the award of a public contract, and
+the advantage cannot be avoided.
+The contracting authority must in relation to the award—
+treat the supplier as an excluded supplier for the purpose of—
+assessing tenders under section 19 (competitive award), or
+awarding a contract under section 41 or 43 (direct award), and
+exclude the supplier from participating in, or progressing as part of, any competitive tendering procedure.
+
+Preliminary market engagement notices
+If a contracting authority carries out preliminary market engagement, the authority must—
+publish a preliminary market engagement notice before publishing a tender notice, or
+provide reasons for not doing so in the tender notice.
+A “ preliminary market engagement notice ” means a notice setting out—
+that the contracting authority intends to conduct, or has conducted, preliminary market engagement, and
+any other information specified in regulations under section 95.
+This section does not apply to a private utility, ...
+
+Duty to consider lots
+Before publishing a tender notice in respect of a public contract, a contracting authority must consider—
+whether the goods, services or works to be supplied under the contract could reasonably be supplied under more than one contract, and
+whether such contracts could appropriately be awarded by reference to lots.
+If the contracting authority considers that the goods, services or works could reasonably be supplied under more than one contract and such contracts could appropriately be awarded by reference to lots, the authority must—
+arrange for the award of the contract or contracts by reference to lots, or
+provide reasons for not doing so.
+
+CHAPTER 2
+
+Competitive award
+
+Terms of a procurement
+
+Award of public contracts following a competitive tendering procedure
+A contracting authority may award a public contract to the supplier that submits the most advantageous tender in a competitive tendering procedure.
+The “most advantageous tender” is the tender that the contracting authority considers—
+satisfies the contracting authority’s requirements, and
+best satisfies the award criteria when assessed by reference to—
+the assessment methodology under section 23(3)(a), and
+if there is more than one criterion, the relative importance of the criteria under section 23(3)(b).
+In assessing tenders for the purposes of this section a contracting authority—
+must disregard any tender from a supplier that does not satisfy the conditions of participation;
+may disregard any tender from a supplier that—
+is not a United Kingdom supplier or treaty state supplier, or
+intends to sub-contract the performance of all or part of the contract to a supplier that is not a United Kingdom supplier or treaty state supplier;
+may disregard any tender that offers a price that the contracting authority considers to be abnormally low for performance of the contract;
+may disregard any tender which breaches a procedural requirement set out in the tender notice or associated tender documents.
+Before disregarding a tender under subsection (3)(c) (abnormally low price), a contracting authority must—
+notify the supplier that the authority considers the price to be abnormally low, and
+give the supplier reasonable opportunity to demonstrate that it will be able to perform the contract for the price offered.
+If the supplier demonstrates to the contracting authority’s satisfaction that it will be able to perform the contract for the price offered, the authority may not disregard the tender under subsection (3)(c) (abnormally low price).
+The reference to a tender breaching a procedural requirement includes a reference to a supplier breaching a procedural requirement in relation to the tender.
+In this Act, a reference to a contracting authority’s requirements is a reference to requirements described in the tender notice or associated tender documents (see section 21(5) and (6)).
+See sections 26 and 28 for provision about disregarding tenders from suppliers that are excluded or excludable suppliers or that are sub-contracting to excluded or excludable suppliers.
+See sections 32 and 33 for provision about reserving public contracts to supported employment providers and qualifying public service mutuals.
+See section 34 for provision about disregarding tenders from suppliers that are not members of a dynamic market.
+In this section “ procedural requirement ” includes a requirement that a supplier provide information.
+
+Competitive tendering procedures
+Before awarding a public contract under section 19, a contracting authority must carry out a competitive tendering procedure in accordance with a tender notice and any associated tender documents.
+A “competitive tendering procedure” is—
+a single-stage tendering procedure without a restriction on who can submit tenders (an “open procedure”), or
+such other competitive tendering procedure as the contracting authority considers appropriate for the purpose of awarding the public contract (a “competitive flexible procedure”).
+A contracting authority must ensure that the procedure is a proportionate means of awarding the public contract, having regard to the nature, complexity and cost of the contract.
+A competitive flexible procedure—
+may limit the number of participating suppliers, generally or in respect of particular tendering rounds or other selection processes;
+may provide for the refinement of award criteria in accordance with section 24;
+may not permit the participation of suppliers that did not submit a tender in the first round of tendering or that were excluded following an earlier round.
+A competitive flexible procedure may provide for the exclusion of suppliers—
+by reference to conditions of participation (see section 22);
+by reference to an intermediate assessment of tenders;
+that are not United Kingdom suppliers or treaty state suppliers;
+that intend to sub-contract the performance of all or part of the contract to a supplier that is not a United Kingdom supplier or treaty state supplier.
+The reference in subsection (5)(b) to an intermediate assessment of tenders is a reference to an assessment of which tenders—
+satisfy the contracting authority’s requirements, and
+best satisfy the award criteria at the point of exclusion, when assessed by reference to—
+the assessment methodology under section 23(3)(a), and
+if there is more than one criterion, the relative importance of the criteria under section 23(3)(b),
+in each case, at the point of assessment.
+A competitive tendering procedure may, if a contract is being awarded by reference to lots, limit the number of lots in respect of which any one supplier can submit a tender.
+See sections 27, 28 and 30 for provision about excluding suppliers that are excluded or excludable suppliers, that are sub-contracting to excluded or excludable suppliers or for improper behaviour.
+See sections 32 and 33 for provision about reserving public contracts to sheltered employment providers and qualifying mutual societies.
+See section 34 for provision about excluding suppliers that are not members of a dynamic market.
+
+Tender notices and associated tender documents
+A contracting authority must publish a tender notice for the purpose of—
+inviting suppliers to submit a tender as part of an open procedure, or
+in the case of a competitive flexible procedure—
+inviting suppliers to submit a request to participate in the procedure, or
+where no such invitation is made, inviting suppliers to submit their first, or only, tender as part of the procedure.
+A “ tender notice ” means a notice setting out—
+that a contracting authority intends to award a public contract under section 19, and
+any other information specified in regulations under section 95.
+A contracting authority must provide any associated tender documents in accordance with the tender notice.
+“ Associated tender document ” means, in relation to a tender notice, a document setting out information specified in regulations under section 95 that supplements that set out in the tender notice.
+A contracting authority may not invite suppliers to submit a tender as part of a competitive tendering procedure unless it is satisfied that the tender notice or associated tender documents contain—
+information sufficient to allow suppliers to prepare such a tender, and
+in particular, details of the goods, services or works required by the contracting authority.
+In detailing its requirements, a contracting authority must be satisfied that they—
+are sufficiently clear and specific, and
+do not break the rules on technical specifications in section 56.
+See section 40 for an exception to the duty in subsection (1) for contracts awarded by reference to suppliers’ membership of certain utilities dynamic markets.
+
+Conditions of participation
+A contracting authority may set conditions of participation in relation to the award of a public contract under section 19 only if it is satisfied that the conditions are a proportionate means of ensuring that suppliers have—
+the legal and financial capacity to perform the contract, or
+the technical ability to perform the contract.
+A “condition of participation” is a condition that a supplier must satisfy if the supplier is to be awarded the public contract.
+A condition set under subsection (1)(a) may not—
+require the submission of audited annual accounts, except from suppliers who are, or were, required to have the accounts audited in accordance with Part 16 of the Companies Act 2006 or an overseas equivalent;
+require insurance relating to the performance of the contract to be in place before the award of the contract.
+A condition set under subsection (1)(b) may relate to suppliers’ qualifications, experience or technical ability, but may not—
+require suppliers to have been awarded a contract by a particular contracting authority,
+break the rules on technical specifications in section 56, or
+require particular qualifications without allowing for their equivalents.
+When considering whether a condition is proportionate for the purposes of subsection (1), a contracting authority must have regard to the nature, complexity and cost of the public contract.
+A condition of participation may require the provision of evidence that is verifiable by a person other than the supplier.
+If a supplier does not satisfy a condition of participation, the contracting authority may exclude the supplier from participating in, or progressing as part of, the competitive tendering procedure.
+A supplier is to be treated as satisfying a condition of participation to the extent that a supplier associated with the supplier satisfies the condition.
+For the purposes of this section, a supplier is associated with another supplier if—
+the suppliers are submitting a tender together, or
+the contracting authority is satisfied that the suppliers will enter into legally binding arrangements to the effect that—
+the supplier will sub-contract the performance of all or part of the contract to the other, or
+the other supplier will guarantee the performance of all or part of the contract by the supplier.
+
+Award criteria
+In this Act, “ award criteria ” means criteria set in accordance with this section against which tenders may be assessed for the purpose of awarding a public contract under section 19 (award following competitive tendering procedure).
+In setting award criteria, a contracting authority must be satisfied that they—
+relate to the subject-matter of the contract,
+are sufficiently clear, measurable and specific,
+do not break the rules on technical specifications in section 56, and
+are a proportionate means of assessing tenders, having regard to the nature, complexity and cost of the contract.
+In setting award criteria, a contracting authority must—
+describe how tenders are to be assessed by reference to them and, in particular, specify whether failure to meet one or more criteria would disqualify a tender (the “assessment methodology”), and
+if there is more than one criterion, indicate their relative importance by—
+weighting each as representing a percentage of total importance,
+ranking them in order of importance, or
+describing it in another way.
+In setting award criteria for the assessment of tenders by reference to lots, a contracting authority—
+may limit the number of lots that may be awarded to any one supplier, and
+in doing so, must provide an objective mechanism for supplier selection in circumstances where a supplier would otherwise exceed the limit.
+In subsection (2), the reference to the subject-matter of a contract includes a reference to—
+the goods, services or works to be supplied under the contract, including in respect of any aspect of their production, trading or other stage in their life-cycle;
+how or when those goods, services or works are to be supplied;
+the qualifications, experience, ability, management or organisation of staff where those factors are likely to make a material difference to the quality of goods, services or works being supplied;
+price, other costs or value for money in all the circumstances.
+In the case of a light touch contract, the reference to the subject-matter of the contract also includes a reference to—
+the views of an individual for whose benefit the services are to be supplied (a “service recipient”), or of a person providing care to a service recipient, in relation to—
+who should supply the services, and
+how and when they should be supplied;
+the different needs of different service recipients;
+the importance of proximity between the supplier and service recipients for the effective and efficient supply of the services.
+
+Refining award criteria
+A contracting authority may refine an award criterion as part of a competitive flexible procedure if—
+the tender notice or associated tender documents provide for the refinement of the criterion, and
+the authority is yet to invite suppliers to submit tenders to be assessed under section 19 (award following competitive tendering procedure).
+A contracting authority may, in consequence of refining an award criterion under subsection (1), refine the indication of the relative importance of the award criteria under section 23(3)(b).
+A contracting authority may not make a refinement under this section if it would result in award criteria that would, had the refinement been made earlier, have allowed one or more suppliers that did not progress beyond an earlier round or selection process to have done so.
+A contracting authority must modify and republish or provide again the tender notice and any associated tender documents affected by refinements under this section.
+
+Sub-contracting specifications
+Subsection (2) applies if a contracting authority considers that the authority could award a contract for the supply of certain goods, services or works to a particular supplier under section 41 (direct award in special cases).
+In awarding a contract that is wholly or partly for the supply of those goods, services or works under section 19 (award following competitive tendering procedure), the contracting authority may require that a supplier sub-contracts the supply of those goods, services or works to the particular supplier.
+
+Exclusions and modifications
+
+Excluding suppliers from a competitive award
+In assessing tenders under section 19, a contracting authority must disregard any tender from a supplier that is an excluded supplier.
+Before assessing which tender best satisfies the award criteria for the purposes of section 19, a contracting authority—
+must consider whether a supplier is an excludable supplier, and
+may disregard any tender from an excludable supplier.
+If the supplier is an excluded or excludable supplier only by virtue of an associated person being an excluded or excludable supplier, the contracting authority must, before disregarding a tender—
+notify the supplier of its intention to disregard, and
+give the supplier reasonable opportunity to replace the associated person.
+In this Act, “ associated person ” means a person that the supplier is relying on in order to satisfy the conditions of participation (see section 22(8)), but not a person who is to act as guarantor as described in section 22(9).
+
+Excluding suppliers from a competitive flexible procedure
+Before permitting a supplier to participate in a competitive flexible procedure, a contracting authority must determine whether the supplier is—
+an excluded supplier, or
+an excludable supplier.
+The contracting authority must exclude an excluded supplier from participating in, or progressing as part of, the competitive flexible procedure.
+The contracting authority may exclude an excludable supplier from participating in, or progressing as part of, the competitive flexible procedure.
+Before excluding a supplier that is an excluded supplier or excludable supplier only by virtue of an associated person, a contracting authority must—
+notify the supplier of its intention, and
+provide the supplier with reasonable opportunity to replace the associated person.
+In this section, a reference to a supplier participating in a competitive flexible procedure is a reference to a supplier participating beyond the initial submission of tenders or requests to participate.
+
+Excluding suppliers by reference to sub-contractors
+A contracting authority must as part of a competitive tendering procedure—
+request information about whether a supplier intends to sub-contract the performance of all or part of the public contract, and
+seek to determine whether any intended sub-contractor is on the debarment list.
+A contracting authority may, as part of a competitive tendering procedure, request information for the purpose of determining whether any intended sub-contractor is an excluded or excludable supplier.
+If, after requesting information under subsection (1) or (2), a contracting authority considers that a supplier intends to sub-contract to a supplier that is an excluded supplier, the contracting authority must—
+treat the supplier as an excluded supplier for the purpose of assessing tenders under section 19, and
+exclude the supplier from participating in, or progressing as part of, the competitive tendering procedure.
+If, after requesting information under subsection (1) or (2), a contracting authority considers that a supplier intends to sub-contract to a supplier that is an excludable supplier, the contracting authority—
+must treat the supplier as an excludable supplier for the purpose of assessing tenders under section 19, and
+may exclude the supplier from participating in, or progressing as part of, the competitive tendering procedure.
+Before disregarding a tender or excluding a supplier under subsection (3) or (4), a contracting authority must—
+notify the supplier of its intention, and
+give the supplier reasonable opportunity to find an alternative supplier with which to sub-contract.
+In this section, a reference to a supplier participating in a competitive tendering procedure is a reference to a supplier participating beyond the initial submission of tenders or requests to participate.
+Subsections (3) and (4) do not apply if the intended sub-contractor is an associated person.
+
+Excluding a supplier that is a threat to national security
+This section applies if a relevant contracting authority intends to disregard a tender under section 26 or 28 or exclude a supplier under section 27 or 28 on the basis of the discretionary exclusion ground in paragraph 14 of Schedule 7 (threat to national security).
+The contracting authority may not disregard the tender, exclude the supplier or notify the supplier of its intention unless—
+the authority has notified a Minister of the Crown of its intention, and
+the Minister of the Crown considers that—
+the supplier or an intended sub-contractor is an excludable supplier by reference to paragraph 14 of Schedule 7, and
+the tender should be disregarded or supplier excluded.
+The reference in subsection (2) to a contracting authority notifying a supplier of its intention is a reference to notification in accordance with section 26(3), 27(4) or 28(5).
+In this section, a “ relevant contracting authority ” means a contracting authority other than—
+a Minister of the Crown or a government department,
+the Corporate Officer of the House of Commons, or
+the Corporate Officer of the House of Lords.
+
+Excluding suppliers for improper behaviour
+Subsection (2) applies if a contracting authority determines that—
+a supplier has acted improperly in relation to the award of a public contract,
+in consequence, the supplier is put at an unfair advantage in relation to the award, and
+the unfair advantage cannot be avoided other than by excluding the supplier.
+The contracting authority must in relation to the award—
+treat the supplier as an excluded supplier for the purpose of assessing tenders under section 19, and
+exclude the supplier from participating in, or progressing as part of, any competitive tendering procedure.
+Before making a determination of the kind described in subsection (1), a contracting authority must give the supplier reasonable opportunity to—
+make representations, and
+provide relevant evidence.
+In subsection (1), the reference to a supplier acting improperly is reference to a supplier—
+failing to provide information requested by the contracting authority,
+providing information that is incomplete, inaccurate or misleading,
+accessing confidential information, or
+unduly influencing the contracting authority’s decision-making.
+Subsection (6) applies if—
+a contracting authority has, in relation to the award of a public contract, requested—
+information about a supplier’s connected persons or associated persons for the purpose of determining whether the supplier is an excluded or excludable supplier, or
+other information under section 28(2) (excluding suppliers by reference to sub-contractors), and
+the supplier has—
+failed to provide the information requested, or
+provided information that is incomplete, inaccurate or misleading.
+The contracting authority must in relation to the award—
+treat the supplier as an excluded supplier for the purpose of assessing tenders under section 19, and
+exclude the supplier from participating in, or progressing as part of, any competitive tendering procedure.
+
+Modifying a section 19 procurement
+A contracting authority may modify the terms of a covered procurement before the following deadlines have passed—
+in the case of an open procedure, the deadline for submitting tenders;
+in the case of a competitive flexible procedure—
+the deadline for submitting a request to participate in the procedure, or
+where there has been no invitation to submit such requests, the deadline for submitting a first or only tender.
+In the case of a competitive flexible procedure, a contracting authority may also modify the terms of a covered procurement before the deadline for submitting a tender for assessment under section 19 (award following competitive tendering procedure) has passed if—
+the modification is not substantial, or
+the procurement relates to the award of a light touch contract.
+A modification is “substantial” if—
+it would permit suppliers that are not participating suppliers to submit a tender, or
+the contracting authority considers that, had the modification been reflected in the tender notice or associated tender documents before a deadline referred to in subsection (1)(b) passed—
+one or more participating suppliers would not be a participating supplier, or
+one or more suppliers that are not participating suppliers would be a participating supplier.
+Whenever a contracting authority modifies the terms of a covered procurement, the authority must consider revising applicable tender deadlines and other time limits in accordance with section 54 (time limits).
+If a contracting authority modifies the terms of a covered procurement under subsection (1), the authority must revise and republish or provide again the tender notice and any associated tender documents affected by the modifications or time limit revisions.
+If a contracting authority modifies the terms of a covered procurement under subsection (2), the authority must notify each participating supplier.
+In this section—
+“ terms of a covered procurement ” means anything set out in a tender notice or associated tender documents, including any requirements of a competitive tendering procedure, conditions of participation or award criteria;
+“ participating supplier ” means a supplier that—
+has submitted a request to participate in, or a tender as part of, the competitive tendering procedure, and
+has not been excluded in accordance with the procedure or under this Act.
+See section 43 for provision about switching to direct award.
+
+Reserving contracts to certain suppliers
+
+Reserving contracts to supported employment providers
+A competitive flexible procedure may provide for suppliers that are not supported employment providers to be excluded from participating in, or progressing as part of, the procedure.
+Subsection (3) applies in relation to the award of a public contract under section 19 if the competitive flexible procedure provides for suppliers to be excluded as set out in subsection (1).
+In assessing tenders under section 19, a contracting authority must disregard any tender from a supplier that is not a supported employment provider.
+A “ supported employment provider ” means an organisation that operates wholly or partly for the purpose of providing employment, or employment-related support, to disabled or disadvantaged individuals where—
+disabled or disadvantaged individuals represent at least 30 per cent of the workforce of the organisation,
+if a particular part of the organisation is to perform the contract, disabled or disadvantaged individuals represent at least 30 per cent of the workforce of that part of the organisation, or
+if more than one organisation is to perform the contract, disabled or disadvantaged individuals represent at least 30 per cent of the combined workforce of—
+those organisations,
+where a particular part of each organisation is to perform the contract, those parts, or
+where a combination of organisations and parts is to perform the contract, those organisations and parts.
+
+Reserving contracts to public service mutuals
+This section applies in relation to the award of a public contract under section 19 if the contract—
+is for reservable light touch services, and
+has a maximum term of five years or less.
+A competitive flexible procedure may provide for suppliers that are not qualifying public service mutuals to be excluded from participating in, or progressing as part of, the procedure.
+Subsection (4) applies in relation to the award of a public contract under section 19 if the competitive flexible procedure provides for suppliers to be excluded as set out in subsection (2).
+In assessing tenders under section 19, a contracting authority must disregard any tender from a supplier that is not a qualifying public service mutual.
+A “ qualifying public service mutual ” means a public service mutual that has not entered into a comparable contract during the period of three years ending with the day on which the contract referred to in subsection (1) is awarded.
+A “ public service mutual ” means a body that—
+operates for the purpose of delivering public services and mainly for the purpose of delivering one or more reservable light touch services,
+is run on a not-for-profit basis or provides for the distribution of profits only to members, and
+is under the management and control of its employees.
+In this section—
+“ comparable contract ” means a contract that was—
+a contract for the same kind of services,
+awarded by the same contracting authority, and
+awarded in reliance on this section;
+“ reservable light touch services ” means services of a kind specified in regulations under subsection (8).
+An appropriate authority may by regulations specify services of a kind specified in regulations of the authority under section 9 (light touch contracts).
+
+Awarding contracts by reference to dynamic markets
+
+Competitive award by reference to dynamic markets
+A competitive flexible procedure may provide for the following suppliers to be excluded from participating in, or progressing as part of, the procedure—
+suppliers that are not members of an appropriate dynamic market, or
+suppliers that are not members of an appropriate part of an appropriate dynamic market.
+Subsection (3) applies in relation to the award of a public contract under section 19 if the competitive flexible procedure provides for suppliers to be excluded as set out in subsection (1).
+In assessing tenders under section 19, a contracting authority must disregard any tender from a supplier that is not a member of—
+the appropriate dynamic market, or
+the appropriate part of the appropriate dynamic market.
+A contracting authority must, before excluding suppliers or disregarding tenders under this section, consider any applications for membership of the market or part of the market from suppliers that have submitted a request to participate in the competitive flexible procedure, or submitted a tender as part of the competitive flexible procedure.
+Subsection (4) does not apply in relation to an application for membership if, due to exceptional circumstances arising from the complexity of the particular procurement, a contracting authority is unable to consider the application before—
+the deadline for submitting a request to participate in the procedure, or
+where there has been no invitation to submit such requests, the deadline for submitting a first or only tender.
+A dynamic market or part of a dynamic market is “ appropriate ” for the purposes of this section if its terms permit the award of the contract by the contracting authority.
+This section does not apply in relation to the award of a concession contract, unless the concession contract is also a utilities contract.
+In this Act—
+“ dynamic market ” means arrangements established under section 35(1);
+references to a contract being awarded by reference to suppliers’ membership of a dynamic market are references to a contract being awarded in reliance on this section;
+references to suppliers’ membership of a dynamic market are references to suppliers’ participation in arrangements established under section 35(1).
+
+Dynamic markets: establishment
+A contracting authority may establish arrangements for the purpose of a contracting authority awarding public contracts by reference to suppliers’ participation in the arrangements.
+In this Act a “ utilities dynamic market ” means a dynamic market established only for the purpose of the award of utilities contracts by utilities.
+If arrangements established by any person comply with the requirements of this Act that apply in relation to a utilities dynamic market established by a private utility—
+the arrangements are to be treated for the purposes of this Act as a utilities dynamic market established by a private utility, and
+a utility may award public contracts that are utilities contracts by reference to suppliers’ membership of the market.
+In this Act, “ utility ” means—
+a public authority, or public undertaking, that carries out a utility activity;
+a private utility.
+Documents establishing or modifying a dynamic market are not a contract for the purposes of this Act.
+
+Dynamic markets: membership
+A contracting authority may set conditions for membership of a dynamic market or part of a dynamic market only if it is satisfied that the conditions are a proportionate means of ensuring that members—
+have the legal and financial capacity to perform contracts awarded by reference to membership of the market or the part of the market;
+have the technical ability to perform such contracts.
+A condition set under subsection (1)(a) may not—
+require the submission of audited annual accounts, except from suppliers who are, or were, required to have the accounts audited in accordance with Part 16 of the Companies Act 2006 or an overseas equivalent;
+require insurance relating to the performance of the contract to be in place before the award of the contract.
+A condition set under subsection (1)(b) may relate to suppliers’ qualifications, experience or technical ability, but may not—
+require suppliers to have been awarded a contract by a particular contracting authority,
+break the rules on technical specifications in section 56, or
+require particular qualifications without allowing for their equivalents.
+When considering whether a condition is proportionate for the purposes of subsection (1) a contracting authority must have regard to the nature, complexity and cost of contracts to be awarded by reference to suppliers’ membership of the market.
+A condition for membership may require the provision of evidence that is verifiable by a person other than the supplier.
+A contracting authority must—
+accept applications for membership of a dynamic market or part of a dynamic market at any time during the term of the market;
+consider such applications within a reasonable period;
+admit to the market or the part of the market, as soon as reasonably practicable, any supplier that—
+is not an excluded or excludable supplier, and
+satisfies the conditions for membership;
+consider whether to admit to the market or the part of the market any supplier that—
+is an excludable supplier, and
+satisfies the conditions for membership;
+inform a supplier of the outcome of their application, together with reasons for the decision, as soon as reasonably practicable.
+A contracting authority may not—
+limit the number of suppliers that can be admitted to a dynamic market or part of a market, or
+modify the conditions for membership of a dynamic market or part of a market during the term of the market.
+
+Dynamic markets: removing members from the market
+A contracting authority must remove a supplier from a dynamic market if the authority considers that the supplier is an excluded supplier under section 57(1)(b) (debarment by reference to mandatory exclusion ground).
+A contracting authority may remove a supplier from a dynamic market if—
+the authority considers that the supplier—
+is an excluded supplier under section 57(1)(a),
+does not satisfy the conditions for membership, or
+has, since becoming a member, become an excludable supplier, or
+the authority discovers that, on becoming a member, the supplier was an excludable supplier.
+The reference to a supplier becoming an excludable supplier includes a reference to a supplier becoming an excludable supplier by virtue of a discretionary exclusion ground that—
+did not apply before the supplier became a member, or
+applied before the supplier became a member by reference to different circumstances.
+Before removing a supplier from a dynamic market, a contracting authority must inform the supplier of its decision to do so, together with reasons for the decision.
+
+Dynamic markets: fees
+Documents establishing a dynamic market other than a utilities dynamic market may provide for the charging of fees to suppliers that are awarded a contract by reference to their membership of the market.
+Fees charged by virtue of subsection (1) must be set as a fixed percentage to be applied to the estimated value of the awarded contract.
+Documents establishing a utilities dynamic market may provide for the charging of fees to suppliers in connection with obtaining and maintaining membership of the market.
+
+Dynamic market notices
+A notice under this section is called a “dynamic market notice”.
+Before establishing a dynamic market, a contracting authority must publish a notice setting out—
+that the authority intends to establish a dynamic market, and
+any other information specified in regulations under section 95.
+As soon as reasonably practicable after establishing a dynamic market, the contracting authority must publish a notice setting out—
+that the dynamic market has been established, and
+any other information specified in regulations under section 95.
+As soon as reasonably practicable after modifying a dynamic market, the contracting authority must publish a notice setting out—
+the modifications made to the market, and
+any other information specified in regulations under section 95.
+As soon as reasonably practicable after a dynamic market ceases to operate, the contracting authority that established the market must publish a notice setting out—
+that the dynamic market has ceased to operate, and
+any other information specified in regulations under section 95.
+Subsection (5) does not apply to private utilities.
+
+Qualifying utilities dynamic market notices: no duty to publish a tender notice
+The duty to publish a tender notice in section 21(1) does not apply in relation to the award of a contract by reference to suppliers’ membership of—
+a utilities dynamic market established by reference to a qualifying utilities dynamic market notice, or
+a part of such a market.
+A contracting authority must instead provide a tender notice to members of the market, or part of the market, for the purposes set out in section 21(1).
+A contracting authority may also provide a tender notice to suppliers that have applied for membership of the market, or part of the market, but have yet to be accepted or rejected.
+The reference in section 21(5) to a tender notice or associated tender documents includes a reference to a qualifying utilities dynamic market notice.
+Section 34(4) (duty to consider applications for membership) does not apply in relation to the award of a contract by reference to suppliers’ membership of—
+a utilities dynamic market established by reference to a qualifying utilities dynamic market notice, or
+a part of such a market.
+In this section, “ a qualifying utilities dynamic market notice ” means a dynamic market notice under section 39(2) (dynamic market notices) that—
+relates to the establishment of a utilities dynamic market, and
+sets out—
+that only members of the market will be notified of a future intention to award a contract by reference to suppliers’ membership of the market, and
+any other information specified in regulations under section 95.
+In this Act, a reference to publication of a tender notice includes a reference to provision of a tender notice under subsection (2) or (3).
+
+CHAPTER 3
+
+Direct award
+
+Direct award in special cases
+If a direct award justification applies, a contracting authority may award a public contract directly—
+to a supplier that is not an excluded supplier, or
+in accordance with subsection (2).
+A contracting authority may award a contract to a supplier that is an excluded supplier if the contracting authority considers that there is an overriding public interest in awarding the contract to that supplier.
+A contracting authority may carry out a selection process or take such other preliminary steps as it considers appropriate for the purpose of awarding a contract under this section.
+Before awarding a contract to a supplier under this section, a contracting authority must consider whether the supplier is an excludable supplier.
+There is an overriding public interest in awarding a public contract to an excluded supplier if—
+it is necessary in order to construct, maintain or operate critical national infrastructure,
+it is necessary in order to ensure the proper functioning of a sector on which the defence, security or economic stability of the United Kingdom relies,
+failure to do so would prejudice the conduct of military or security operations, or the effective operation of the armed forces or intelligence services, or
+the contract is being awarded by reference to paragraph 13 of Schedule 5 (extreme and unavoidable urgency) and cannot be awarded to, or performed by, a supplier that is not an excluded supplier within the necessary time frame.
+The direct award justifications are set out in Schedule 5.
+In this section, “ intelligence services ” means the Security Service, the Secret Intelligence Service and the Government Communications Headquarters.
+
+Direct award to protect life, etc
+If a Minister of the Crown considers it necessary, the Minister may by regulations provide that specified public contracts may be awarded under section 41 as if a direct award justification applies.
+In subsection (1), “ necessary ” means necessary to—
+protect human, animal or plant life or health, or
+protect public order or safety.
+Provision under subsection (1) may—
+specify contracts or classes of contract, or otherwise describe contracts by reference to purpose, subject-matter or contracting authority;
+include other conditions or limitations;
+confer a discretion.
+A Minister of the Crown must—
+keep regulations made under subsection (1) under review, and
+if the Minister considers that direct award under section 41 is no longer necessary, revoke the regulations.
+
+Switching to direct award
+A contracting authority may award a public contract directly to a supplier that is not an excluded supplier if—
+the authority has invited suppliers to submit tenders as part of, or requests to participate in, a competitive tendering procedure in respect of the contract,
+it has not received any suitable tenders or requests in response, and
+it considers that award under section 19 is not possible in the circumstances.
+A tender or request is not suitable if the contracting authority considers that—
+it would be disregarded in an assessment of tenders under section 19(3)(a), (b) or (c);
+it does not satisfy the contracting authority’s requirements or the award criteria when assessed by reference to the assessment methodology and the relative importance of the criteria indicated under section 23(3);
+there is evidence of corruption or collusion between suppliers or between suppliers and contracting authorities;
+it materially breaches a procedural requirement in the tender notice or associated tender documents.
+A reference to a tender breaching a procedural requirement includes a reference to a supplier breaching a procedural requirement in relation to the tender.
+A breach is material if the contracting authority considers that ignoring it would put the tender at an unfair advantage.
+A contracting authority may carry out a selection process or take such other preliminary steps as it considers appropriate for the purpose of awarding a contract under subsection (1).
+Before awarding a contract to a supplier under this section, a contracting authority must consider whether the supplier—
+is an excludable supplier, or
+submitted an unsuitable tender or request in response to the invitation referred to in subsection (1)(a).
+
+Transparency notices
+Before awarding a contract under section 41 or 43 a contracting authority must publish a transparency notice.
+A “ transparency notice ” means a notice setting out—
+that a contracting authority intends to award a contract directly, and
+any other information specified in regulations under section 95.
+This section does not apply in relation to the award of a contract under section 41 by virtue of paragraph 15 of Schedule 5 (direct award: user choice contracts).
+
+CHAPTER 4
+
+Award under frameworks
+
+Frameworks
+A contracting authority may award a public contract in accordance with a framework.
+A “framework” is a contract between a contracting authority and one or more suppliers that provides for the future award of contracts by a contracting authority to the supplier or suppliers.
+Unless subsection (4) applies, a framework may only provide for the future award of a public contract following a competitive selection process.
+A framework may provide for the future award of a public contract without competition between suppliers—
+in circumstances where only one supplier is party to the framework, or
+if the framework sets out—
+the core terms of the public contract, and
+an objective mechanism for supplier selection.
+A framework must include the following information—
+a description of goods, services or works to be provided under contracts awarded in accordance with the framework;
+the price payable, or mechanism for determining the price payable, under such contracts;
+the estimated value of the framework;
+any selection process to be applied on the award of contracts;
+the term of the framework (see section 47);
+the contracting authorities entitled to award public contracts in accordance with the framework;
+whether the framework is awarded under an open framework (see section 49).
+A framework may not—
+permit the award of a public contract to an excluded supplier, or
+prevent a contracting authority from requesting additional information from suppliers before awarding a contract.
+A framework may provide for the charging of fees at a fixed percentage of the estimated value of any contract awarded to the supplier in accordance with the framework.
+This section does not apply in relation to the award of—
+a concession contract, or
+a framework.
+Subsections (3) to (5) do not apply to a framework that is a light touch contract (see section 9(5)).
+
+Frameworks: competitive selection process
+A competitive selection process may provide for conditions of participation only if the contracting authority is satisfied that the conditions are a proportionate means of ensuring that suppliers party to the framework have—
+the legal and financial capacity to perform the contract, or
+the technical ability to perform the contract.
+In this section, a “ condition of participation ” means a condition that a supplier must satisfy in order to be awarded a public contract in accordance with the framework.
+A condition set under subsection (1)(a) may not—
+require the submission of audited annual accounts, except from suppliers who are, or were, required to have the accounts audited in accordance with Part 16 of the Companies Act 2006 or an overseas equivalent;
+require insurance relating to the performance of the contract to be in place before the award of the contract.
+A condition set under subsection (1)(b) may relate to suppliers’ qualifications, experience or technical ability, but may not—
+require suppliers to have been awarded a contract under the framework or by a particular contracting authority,
+break the rules on technical specifications in section 56, or
+require particular qualifications without allowing for their equivalents.
+When considering whether a condition is proportionate for the purposes of subsection (1), a contracting authority must have regard to the nature, complexity and cost of the public contract.
+A condition of participation may require the provision of evidence that is verifiable by a person other than the supplier.
+If a supplier does not satisfy a condition of participation, the contracting authority may exclude the supplier from participating in, or progressing as part of, the competitive selection process.
+A competitive selection process may provide for the assessment of proposals, but only by reference to one or more of the award criteria against which tenders were assessed in awarding the framework.
+The award criteria may be refined for the purposes of subsection (8).
+In this section, a “ competitive selection process ” means a competitive selection process for the award of a public contract in accordance with a framework.
+This section does not apply to a framework that is a light touch contract.
+
+Frameworks: maximum term
+The term of a framework may not exceed—
+in the case of a defence and security framework or a utilities framework, eight years, and
+otherwise, four years.
+Subsection (1) does not apply if the contracting authority considers the nature of the goods, services or works to be supplied under contracts awarded in accordance with the framework means that a longer term is required.
+If a contracting authority relies on subsection (2) in awarding a framework with a term exceeding four or eight years, the contracting authority must set out its reasons in the tender or transparency notice for the framework.
+In this section—
+“a defence and security framework” is a framework which does not provide for the future award of public contracts other than defence and security contracts;
+“a utilities framework” is a framework which does not provide for the future award of public contracts other than utilities contracts.
+This section does not apply in relation to—
+a framework awarded under an open framework (see section 49),
+a framework awarded by a private utility, or
+a framework that is a light touch contract (see section 9(5)).
+
+Frameworks: implied terms
+It is an implied term of every framework that a contracting authority may exclude a supplier that is an excluded supplier or has, since the award of the framework, become an excludable supplier from participating in any selection process run in relation to the award of a contract under the framework.
+For the purposes of the term in subsection (1), the reference to a supplier becoming an excludable supplier includes a reference to—
+a supplier becoming an excludable supplier on the basis of a discretionary exclusion ground that—
+did not apply before award of the contract, or
+applied before award of the contract by reference to different circumstances, and
+a contracting authority discovering that, before award of the contract, the supplier was an excludable supplier.
+Before excluding a supplier that is an excluded or excludable supplier only by virtue of an associated person, the contracting authority must give the supplier reasonable opportunity to replace the associated person.
+Any term purporting to restrict or override the term implied by subsection (1) is without effect.
+
+Open frameworks
+An “open framework” is a scheme of frameworks that provides for the award of successive frameworks on substantially the same terms.
+An open framework must provide—
+for the award of a framework at least once during—
+the period of three years beginning with the day of the award of the first framework in the scheme, and
+each period of five years beginning with the day of the award of the second framework in the scheme;
+for the expiry of one framework on the award of the next (but see subsection (3));
+for the final framework to expire at the end of the period of eight years beginning with the day on which the first framework under the scheme is awarded.
+An open framework may provide that, if a framework expires in accordance with subsection (2)(b) while a process for the award of a contract in accordance with the framework is ongoing, the contracting authority may continue the process and award the contract as though the framework had not expired.
+If there is no limit on the number of suppliers that can be party to a framework under an open framework, a contracting authority may award the framework to an existing supplier by reference to—
+the fact that the supplier has already been awarded a framework under the scheme,
+a tender relating to an earlier award under the scheme, or
+a tender relating to the current award.
+Otherwise, a contracting authority may award a framework under an open framework to an existing supplier by reference to—
+a tender relating to an earlier award of a framework under the scheme, or
+a tender relating to the current award.
+If a framework under an open framework is awarded to only one supplier, the framework, and the open framework, must expire before the end of the period of four years beginning with the day on which the framework is awarded.
+Subsection (6) applies despite subsection (2)(c) and any term of the framework or open framework.
+In this section, an “ existing supplier ” means a supplier that is party to a framework under the open framework.
+A reference to an award on substantially the same terms is a reference to an award that could be made by reference to the same tender or transparency notice without substantial modification (see section 31).
+A framework under an open framework may not be awarded under section 41 (direct award in special cases) or 43 (switching to direct award).
+
+CHAPTER 5
+
+After award, standstill periods and notices
+
+Contract award notices and assessment summaries
+Before entering into a public contract, a contracting authority must publish a contract award notice.
+A “ contract award notice ” means a notice setting out—
+that the contracting authority intends to enter into a contract, and
+any other information specified in regulations under section 95.
+Before publishing a contract award notice in respect of a contract awarded under section 19 (award following competitive tendering procedure), a contracting authority must provide an assessment summary to each supplier that submitted an assessed tender.
+An “ assessment summary ” means, in relation to an assessed tender, information about the contracting authority’s assessment of—
+the tender, and
+if different, the most advantageous tender submitted in respect of the contract.
+In this section, an “assessed tender” is a tender which—
+was submitted in respect of the contract and assessed for the purposes of determining the most advantageous tender under section 19(1), and
+was not disregarded in the assessment of tenders.
+Subsection (1) does not apply in relation to—
+a defence and security contract awarded under a defence and security framework;
+a contract awarded under section 41 by reference to paragraph 15 of Schedule 5 (direct award: user choice contracts).
+
+Standstill periods on the award of contracts
+A contracting authority may not enter into a public contract before—
+the end of the mandatory standstill period, or
+if later, the end of another standstill period provided for in the contract award notice.
+The “mandatory standstill period” is the period of eight working days beginning with the day on which a contract award notice is published in respect of the contract.
+Subsection (1) does not apply in relation to a contract that is—
+awarded under section 41 by reference to paragraph 13 of Schedule 5 (direct award: extreme and unavoidable urgency);
+awarded under section 41 by reference to regulations under section 42 (direct award to protect life, etc);
+awarded under section 41 or 43 (direct award and switching to direct award) by a private utility;
+awarded in accordance with a framework;
+awarded by reference to a dynamic market;
+a light touch contract.
+If a contract is of a kind described in subsection (3), a contracting authority may not enter into the contract before the end of any standstill period (a “voluntary standstill period”) provided for in the contract award notice.
+A voluntary standstill period may not be less than a period of eight working days beginning with the day on which the contract award notice is published.
+
+Key performance indicators
+Before entering into a public contract with an estimated value of more than £5 million, a contracting authority must set at least three key performance indicators in respect of the contract.
+Subsection (1) does not apply if the contracting authority considers that the supplier’s performance under the contract could not appropriately be assessed by reference to key performance indicators.
+A contracting authority must publish any key performance indicators set under subsection (1).
+A “key performance indicator” is a factor or measure against which a supplier’s performance of a contract can be assessed during the life-cycle of the contract.
+An appropriate authority may by regulations amend this section for the purpose of changing the financial threshold.
+This section does not apply in relation to a public contract that is—
+a framework,
+a utilities contract awarded by a private utility,
+a concession contract, or
+a light touch contract.
+See section 71 for provision about assessing performance against, and publishing information about, key performance indicators.
+
+Contract details notices and publication of contracts
+A contracting authority that enters into a public contract must publish a contract details notice—
+if the contract is a light touch contract, before the end of the period of 120 days beginning with the day on which the contract is entered into;
+otherwise, before the end of the period of 30 days beginning with the day on which the contract is entered into.
+A “ contract details notice ” means a notice setting out—
+that the contracting authority has entered into a contract, and
+any other information specified in regulations under section 95.
+A contracting authority that enters into a public contract with an estimated value of more than £5 million must publish a copy of the contract—
+if the contract is a light touch contract, before the end of the period of 180 days beginning with the day on which the contract is entered into;
+otherwise, before the end of the period of 90 days beginning with the day on which the contract is entered into.
+Subsection (3) does not apply in relation to a contract—
+awarded by a devolved Welsh authority or a transferred Northern Ireland authority, unless it is awarded under a reserved procurement arrangement, or
+awarded under a devolved Welsh procurement arrangement or a transferred Northern Ireland procurement arrangement.
+A Minister of the Crown may by regulations amend this section for the purpose of changing the financial threshold.
+This section does not apply—
+to private utilities, or
+in relation to a contract awarded under section 41 by reference to paragraph 15 of Schedule 5 (direct award: user choice contracts).
+
+CHAPTER 6
+
+General provision about award and procedures
+
+Time limits and termination
+
+Time limits
+In setting time limits for the purposes of this Part, a contracting authority must, where relevant, have regard to—
+the nature and complexity of the contract being awarded;
+the need for site visits, physical inspections and other practical steps;
+the need for sub-contracting;
+the nature and complexity of any modification of the tender notice or any associated tender documents;
+the importance of avoiding unnecessary delay.
+Time limits set for the purposes of this Part must be the same for each supplier.
+A participation period set under this Part must equal or exceed the shortest minimum period specified in an entry in the second column of the following table that corresponds with an entry in the first column which applies to the circumstances of the case—
+A tendering period set under this Part must equal or exceed the shortest minimum period specified in an entry in the second column of the following table that corresponds with an entry in the first column that applies to the circumstances of the case—
+The contract—
+being awarded is a utilities contract, or
+is being awarded by a contracting authority that is not a central government authority,
+and is subject to a negotiated tendering period
+The contract—
+being awarded is a utilities contract, or
+is being awarded by a contracting authority that is not a central government authority,
+and tenders may be submitted only by preselected suppliers
+In this section—
+“ central government authority ” has the meaning given in paragraph 5 of Schedule 1;
+“ negotiated tendering period ” means a tendering period agreed between a contracting authority and pre-selected suppliers in circumstances where tenders may be submitted only by those pre-selected suppliers;
+“ qualifying planned procurement notice ” has the meaning given in section 15;
+“ participation period ” means the period beginning with the day following the day on which a contracting authority invites the submission of requests to participate in a competitive flexible procedure and ending with the day by which those requests must be submitted;
+“ pre-selected supplier ” means a supplier that—
+has been assessed as satisfying conditions of participation before being invited to submit a tender as part of a competitive tendering procedure, or
+in the case of a contract that is being awarded by reference to suppliers’ membership of a dynamic market, is a member of that market;
+“ tendering period ” means the period beginning with the day following the day on which a contracting authority invites the submission of tenders as part of a competitive tendering procedure and ending with the day by which tenders must be submitted.
+
+Procurement termination notices
+This section applies if, after publishing a tender or transparency notice in respect of a public contract, a contracting authority decides not to award the contract.
+As soon as reasonably practicable after making the decision, the contracting authority must give notice to that effect.
+This section does not apply to private utilities.
+
+Technical specifications
+
+Technical specifications
+This section applies in relation to—
+a competitive tendering procedure;
+an award of a public contract in accordance with a framework;
+a process to become a member of a dynamic market.
+The procurement documents may not refer to design, a particular licensing model or a description of characteristics in circumstances where they could appropriately refer to performance or functional requirements.
+The procurement documents may not refer to a United Kingdom standard unless—
+the standard adopts an internationally-recognised equivalent, or
+there is no internationally-recognised equivalent.
+If the procurement documents refer to a United Kingdom standard, they must provide that tenders, proposals or applications that the contracting authority considers satisfy an equivalent standard from another state, territory or organisation of states or territories will be treated as having satisfied the United Kingdom standard.
+In considering whether a standard is equivalent to a United Kingdom standard for the purposes of subsection (4), a contracting authority may have regard to the authority’s purpose in referring to the standard.
+A contracting authority may require certification, or other evidence, for the purpose of satisfying itself that a standard is satisfied or equivalent.
+Unless the contracting authority considers it necessary in order to make its requirements understood, the procurement documents may not refer to a particular—
+trademark, trade name, patent, design or type,
+place of origin, or
+producer or supplier.
+If the matters mentioned in subsection (7) are referred to, the procurement documents must also provide that tenders, proposals or applications demonstrating equivalent quality or performance will not be disadvantaged.
+In this section—
+“ procurement documents ” means—
+the tender notice or associated tender documents, including any requirements of a competitive tendering procedure, conditions of participation or award criteria;
+documents inviting suppliers to participate in a competitive selection process under a framework, including details of the process, any conditions of participation or criteria for the award of the contract;
+documents inviting suppliers to apply for membership of a dynamic market, including any conditions for membership;
+“ United Kingdom standard ” means a standard that is—
+set by the British Standards Institution, or
+primarily developed for use in the United Kingdom, or part of the United Kingdom.
+
+Excluding suppliers
+
+Meaning of excluded and excludable supplier
+A supplier is an “excluded supplier” if—
+the contracting authority considers that—
+a mandatory exclusion ground applies to the supplier or an associated person, and
+the circumstances giving rise to the application of the exclusion ground are continuing or likely to occur again, or
+the supplier or an associated person is on the debarment list by virtue of a mandatory exclusion ground.
+A supplier is an “excludable supplier” if—
+the contracting authority considers that—
+a discretionary exclusion ground applies to the supplier or an associated person, and
+the circumstances giving rise to the application of the exclusion ground are continuing or likely to occur again, or
+the supplier or an associated person is on the debarment list by virtue of a discretionary exclusion ground.
+If a supplier is an excluded supplier on the basis of the supplier or an associated person being on the debarment list only by virtue of paragraph 35 of Schedule 6 (threat to national security), the supplier is to be treated as an excluded supplier only in relation to public contracts of a kind described in the relevant entry.
+For the purposes of a covered procurement carried out by a private utility—
+an excluded supplier is to be regarded as an excludable supplier, and
+a reference in this Act to an excludable supplier includes a reference to such an excluded supplier.
+In this Act “ debarment list ” means the list kept under section 62.
+The mandatory exclusion grounds are set out in Schedule 6.
+The discretionary exclusion grounds are set out in Schedule 7.
+
+Considering whether a supplier is excluded or excludable
+In considering, for the purposes of section 57(1)(a) or (2)(a), whether the circumstances giving rise to the application of an exclusion ground are continuing or likely to occur again, a contracting authority may have regard to the following matters—
+evidence that the supplier, associated person or connected person has taken the circumstances seriously, for example by paying compensation;
+steps that the supplier, associated person or connected person has taken to prevent the circumstances continuing or occurring again, for example by changing staff or management, or putting procedures and training in place;
+commitments that such steps will be taken, or to provide information or access to allow verification or monitoring of such steps;
+the time that has elapsed since the circumstances last occurred;
+any other evidence, explanation or factor that the authority considers appropriate.
+Before determining whether a supplier is an excluded supplier under section 57(1)(a) or an excludable supplier under section 57(2)(a), a contracting authority must give the supplier reasonable opportunity to—
+make representations, and
+provide evidence as to whether exclusion grounds apply and whether the circumstances giving rise to any application are likely to occur again (including information of a kind referred to in subsection (1)).
+But a contracting authority may not require particular evidence or information unless the authority is satisfied that the requirements are proportionate in the circumstances, having regard to—
+the nature and complexity of the matters being assessed, and
+where relevant, the preliminary nature of a consideration under section 27(3).
+
+Debarment
+
+Notification of exclusion of supplier
+This section applies where—
+a contracting authority—
+has disregarded a tender from an excluded or excludable supplier under section 26 or 28,
+has excluded an excluded or excludable supplier from participating in, or progressing as part of, a competitive tendering procedure under section 27 or 28,
+is aware of an associated person or sub-contractor having been replaced under section 26(3), 27(4) or 28(5) (replacing an excluded or excludable associated person or sub-contractor),
+has rejected an application from a supplier for membership of a dynamic market on the basis that the supplier is an excluded or excludable supplier (see section 36), or
+has removed an excluded or excludable supplier from a dynamic market under section 37, and
+the supplier was an excluded or excludable supplier—
+under section 57(1)(a) or (2)(a) by virtue of a relevant exclusion ground, or
+on the basis of being on the debarment list by virtue of paragraph 35 of Schedule 6 (threat to national security).
+The contracting authority must, before the end of the period of 30 days beginning with the day on which the tender was disregarded or the supplier excluded, replaced or removed, give notice of that fact to the relevant appropriate authority.
+A notice under subsection (2) must set out—
+any relevant exclusion ground that the authority considers applies to the supplier, and
+any other information specified in regulations under section 95.
+If any proceedings under Part 9 are brought in respect of the disregard, exclusion, replacement or removal, the contracting authority must give notice to the relevant appropriate authority of—
+the commencement of those proceedings or any appeal proceedings;
+the outcome of any proceedings within paragraph (a).
+Notice under subsection (4)(a) or (b) must be given before the end of the period of 30 days beginning with the day the proceedings concerned are commenced or determined.
+In this section—
+“ exclusion ground ” means a mandatory exclusion ground or a discretionary exclusion ground;
+“ relevant exclusion ground ” means any exclusion ground except the one listed in paragraph 43 of Schedule 6 (failure to cooperate with investigation);
+“ relevant appropriate authority ” means—
+if the contracting authority is a devolved Welsh authority, the Welsh Ministers;
+if the contracting authority is a transferred Northern Ireland authority, the Northern Ireland department that the contracting authority considers it most appropriate to notify;
+in any other case, a Minister of the Crown.
+
+Investigations of supplier: exclusion grounds
+An appropriate authority may, for the purpose of considering whether an entry could be added to the debarment list in respect of a supplier, investigate whether a supplier is, by virtue of the application to the supplier of a relevant exclusion ground—
+an excluded supplier under section 57(1)(a), or
+an excludable supplier under section 57(2)(a).
+A Minister of the Crown must—
+have regard to the fact that contracting authorities may be unknowingly awarding public contracts to suppliers that—
+could be excludable suppliers by virtue of paragraph 14 of Schedule 7 (threat to national security), or
+are sub-contracting to suppliers that could be excludable suppliers by virtue of that paragraph, and
+in light of that fact, keep under review whether particular suppliers or sub-contractors should be investigated under this section.
+If an appropriate authority decides to investigate under this section, the authority must give the supplier concerned a notice setting out—
+the relevant exclusion grounds in respect of which the investigation is being conducted,
+how and when the supplier may make representations to the appropriate authority, and
+any other information specified in regulations under section 95.
+The appropriate authority may by notice require a contracting authority—
+to provide such relevant documents as the appropriate authority may reasonably require for the purposes of the investigation, in the form or manner specified in the notice;
+to give such other assistance in connection with the investigation as is reasonable in the circumstances and is specified in the notice.
+A contracting authority must comply with a notice under subsection (4) before the end of the period specified in the notice.
+The appropriate authority may by notice request that the supplier concerned, or a connected person in relation to the supplier—
+provide such relevant documents as the appropriate authority may reasonably require for the purposes of the investigation, in the form or manner, and before the end of the period, specified in the notice;
+give such other assistance in connection with the investigation as is reasonable in the circumstances and is specified in the notice, before the end of the period so specified.
+A notice under subsection (6) must set out the potential consequences for the supplier of non-compliance with the request (see paragraph 43 of Schedule 6).
+In this section—
+“ relevant documents ” means documents or other information that—
+are specified or described in a notice under subsection (4) or (6), and
+are in the possession or control of the recipient of the notice;
+“ relevant exclusion ground ” has the meaning given in section 59.
+
+Investigations under section 60: reports
+This section applies where an appropriate authority has conducted an investigation under section 60.
+The Welsh Ministers or a Northern Ireland department—
+may refer the case to a Minister of the Crown for the Minister’s consideration for the purposes of section 62(1), and
+if they do so, must provide the Minister with all information relevant to their findings.
+A Minister of the Crown who has conducted, or considered the findings of, an investigation must—
+prepare a report in relation to the findings of the investigation,
+give a copy to the supplier concerned as soon as reasonably practicable after the report is prepared, and
+publish it.
+Paragraphs (b) and (c) are subject to subsection (5).
+The report must, in particular, set out whether the Minister is satisfied that the supplier is, by virtue of a relevant exclusion ground, an excluded or excludable supplier, and if the Minister is so satisfied—
+in respect of each applicable relevant exclusion ground—
+whether it is a mandatory or discretionary ground,
+the date on which the Minister expects the ground to cease to apply (see paragraph 44 of Schedule 6 and paragraph 15 of Schedule 7), and
+whether the Minister intends to make an entry to the debarment list,
+in respect of the exclusion ground in paragraph 35 of Schedule 6 (if applicable), the description of contracts in relation to which the Minister—
+is satisfied the ground applies, and
+intends to refer to in a relevant entry in the debarment list, and
+in each case, the Minister’s reasons.
+If the Minister considers it necessary to do so for a purpose mentioned in subsection (6), the Minister may—
+remove information from a report before publishing it or giving it to the supplier concerned;
+decide not to publish the report;
+decide not to give the report to the supplier;
+disclose the report only to such persons as the Minister considers appropriate.
+The purposes are—
+safeguarding national security;
+preventing the publication of information that is sensitive commercial information where there is an overriding public interest in it being withheld from publication or other disclosure.
+In this section—
+“ relevant exclusion ground ” has the meaning given by section 59;
+“ sensitive commercial information ” has the meaning given by section 94.
+
+Debarment list
+Subsection (3) applies where a Minister of the Crown—
+has conducted an investigation under section 60 or considered the findings of such an investigation conducted by the Welsh Ministers or a Northern Ireland department, and
+is satisfied that the supplier is, by virtue of the application of a relevant exclusion ground, an excluded or excludable supplier.
+Subsection (3) also applies where a Minister of the Crown has made a determination as mentioned in paragraph 43 of Schedule 6 in relation to a supplier (mandatory exclusion ground for failing to cooperate with investigation).
+The Minister may enter the supplier’s name on a list kept by a Minister of the Crown for the purposes of this section and, as part of that entry, must include the relevant debarment information.
+In this section, the “ relevant debarment information ” means—
+the exclusion ground to which the entry relates;
+whether the exclusion ground is mandatory or discretionary;
+in the case of an entry made on the basis of paragraph 35 of Schedule 6 (threat to national security), a description of the contracts in relation to which the supplier is to be an excluded supplier;
+the date on which the Minister expects the exclusion ground to cease to apply (see paragraph 44 of Schedule 6 and paragraph 15 of Schedule 7).
+Before entering a supplier’s name on the debarment list, the Minister must give notice to the supplier setting out—
+the decision to do so,
+an explanation of the supplier’s rights under sections 63 to 65, and
+any other information specified in regulations under section 95.
+The Minister may not enter a supplier’s name on the debarment list before the end of the period of eight working days beginning with the day on which the Minister gives notice to the supplier in accordance with subsection (5) (the “debarment standstill period”).
+The Minister may not enter a supplier’s name on the debarment list if—
+during the debarment standstill period—
+proceedings under section 63(1) (interim relief) are commenced, and
+the Minister is notified of that fact, and
+the proceedings have not been determined, discontinued or otherwise disposed of.
+A Minister of the Crown—
+must keep the debarment list under review,
+may remove an entry from the debarment list,
+in the case of an entry added on the basis of paragraph 35 of Schedule 6 (threat to national security), may revise an entry to remove a description of contracts, and
+may revise a date indicated under subsection (4)(d).
+If a Minister of the Crown voluntarily removes or revises an entry in connection with proceedings under section 65 (debarment decisions: appeals), a Minister of the Crown may reinstate the entry only after the proceedings have been determined, discontinued or otherwise disposed of.
+A Minister of the Crown must—
+remove an entry if the Minister is satisfied that the supplier is not an excluded or excludable supplier by virtue of the ground stated in the entry;
+in the case of an entry added on the basis of paragraph 35 of Schedule 6 (threat to national security), revise the entry to remove a description of contracts if the Minister is satisfied the exclusion ground in that paragraph does not apply in relation to contracts of that description.
+A Minister of the Crown must publish the debarment list (including any amended list).
+A Minister of the Crown must consult the Welsh Ministers and the Northern Ireland department that the Minister considers most appropriate before—
+entering a supplier’s name on the debarment list, or
+removing or revising an entry pursuant to an application under section 64.
+In this section, “ relevant exclusion ground ” has the meaning given by section 59.
+
+Debarment decisions: interim relief
+A supplier may apply to the court for suspension of the Minister’s decision to enter the supplier’s name on the debarment list.
+Proceedings under subsection (1) must be brought during the debarment standstill period.
+The court may make an order to—
+suspend the Minister’s decision to enter the supplier’s name on the debarment list until—
+the period referred to in subsection (2)(c) of section 65 (appeals) ends without proceedings having been brought, or
+proceedings under that section are determined, discontinued or otherwise disposed of, and
+if relevant, require that an entry in respect of the supplier be temporarily removed from the debarment list.
+In considering whether to make an order under subsection (3), the court must have regard to—
+the public interest in, among other things, ensuring that public contracts are not awarded to suppliers that pose a risk,
+the interest of the supplier, including in relation to the likely financial impact of not suspending the decision, and
+any other matters that the court considers appropriate.
+In this section—
+“ the court ” means—
+in England and Wales, the High Court,
+in Northern Ireland, the High Court, and
+in Scotland, the Court of Session;
+“ debarment standstill period ” has the meaning given in subsection (6) of section 62 (debarment list).
+
+Debarment list: application for removal
+A supplier may at any time apply to a Minister of the Crown for the removal or revision of an entry made on the debarment list in respect of the supplier.
+The Minister is only required to consider such an application if—
+in the opinion of the Minister, there has been a material change of circumstances—
+since the entry was made or, where relevant, revised, or
+in a case where the supplier has made a previous application under subsection (1) in relation to the entry or, where relevant, revision, since the most recent application that was considered by the Minister was made, or
+the application is otherwise accompanied by significant information that has not previously been considered by a Minister of the Crown.
+After considering an application under subsection (1), the Minister must—
+notify the supplier of the Minister’s decision, and
+give reasons for the decision.
+
+Debarment decisions: appeals
+A supplier may appeal to the court against a decision of a Minister of the Crown—
+to enter the supplier’s name on the debarment list,
+to indicate contracts of a particular description as part of an entry made in respect of the supplier on the basis of paragraph 35 of Schedule 6 (threat to national security),
+to indicate a particular date as part of an entry in respect of the supplier under section 62(4)(d), or
+not to remove or revise an entry made in respect of the supplier following an application under section 64 (application for removal).
+Proceedings under subsection (1)—
+may only be brought by a United Kingdom supplier or a treaty state supplier,
+may only be brought on the grounds that, in making the decision, the Minister made a material mistake of law, and
+must be commenced before the end of the period of 30 days beginning with the day on which the supplier first knew, or ought to have known, about the Minister’s decision.
+Subsection (4) applies if, in proceedings under subsection (1)(a) or (b), the court is satisfied that—
+the Minister made a material mistake of law, and
+in consequence of the mistake, a contracting authority excluded the supplier from participating in a competitive tendering procedure, or other selection process, in reliance on section 57(1)(b) or (2)(b).
+The court may make one or more of the following orders—
+an order setting aside the Minister’s decision;
+an order to compensate the supplier for any costs incurred by the supplier in relation to participating in the procedure or process referred to in subsection (3)(b).
+Otherwise, if the court is satisfied that the Minister made a material mistake of law, the court may make an order setting aside the Minister’s decision.
+In this section—
+“ the court ” has the meaning given in section 63 (interim relief);
+the reference to a supplier being excluded includes a reference to—
+the supplier’s tender being disregarded under section 26;
+the supplier becoming an excluded supplier for the purposes of section 41(1)(a), 43(1) or 45(6)(a).
+
+Debarment proceedings and closed material procedure
+Part 2 of the Justice and Security Act 2013 (disclosure of sensitive material) applies in relation to proceedings under sections 63(1) (interim relief) and 65 (appeals) as if, in each of the following provisions, each reference to the Secretary of State included a reference to the Minister for the Cabinet Office—
+section 6(2)(a), (7) and (9)(a) and (c);
+section 7(4)(a);
+section 8(1)(a);
+section 11(3);
+section 12(2)(a) and (b).
+
+PART 4
+
+Management of public contracts
+
+Terms implied into public contracts
+
+Electronic invoicing: implied term
+The term set out in subsection (2) is implied into every public contract entered into by a contracting authority.
+The contracting authority must accept and process for payment any electronic invoice issued to the authority for payment under the contract which is—
+in the required electronic form, and
+not disputed by the authority.
+For the purposes of the term in subsection (2)—
+“ electronic invoice ” means an invoice which is issued, transmitted and received in a structured electronic format that allows for its automatic and electronic processing;
+“ required electronic form ” means a form that—
+complies with the standard for electronic invoicing approved and issued by the British Standards Institution in the document numbered BS EN 16931-1:2017 (Electronic invoicing - Part 1: Semantic data model of the core elements of an electronic invoice), and
+uses a syntax which is listed as a syntax that complies with that standard in the document numbered PD CEN/TS 16931-2:2017 (Electronic invoicing - Part 2: List of syntaxes that comply with EN 16931-1) approved and issued by the British Standards Institution.
+A reference to a standard or document is a reference to the standard or document as it stands—
+on the day that the contract is entered into, or
+if the parties agree, on the day on which the invoice is issued.
+Any term purporting to restrict or override the implied term is of no effect.
+The implied term does not prevent a contracting authority—
+requiring the use of a particular system in relation to electronic invoices;
+in the case of a defence authority (as defined in section 7(5)), requiring the use of a system that requires the payment of fees by the supplier.
+An appropriate authority may by regulations amend this section for the purpose of changing what it means for an invoice to be in the required electronic form.
+Before making regulations under subsection (7), an appropriate authority must consult such persons as the authority considers appropriate.
+
+Implied payment terms in public contracts
+The terms in subsections (2) to (5) are implied into every public contract entered into by a contracting authority, except a public contract that is—
+a concession contract,
+a utilities contract awarded by a private utility, or
+a contract awarded by a school.
+Any sum due to be paid under the public contract by the contracting authority must be paid before the end of the period of 30 days beginning with—
+the day on which an invoice is received by the contracting authority in respect of the sum, or
+if later, the day on which the payment falls due in accordance with the invoice.
+The term in subsection (2) does not apply if the contracting authority—
+considers the invoice invalid, or
+disputes the invoice.
+On receiving an invoice from a payee, the contracting authority must notify the payee without undue delay if—
+it considers the invoice invalid, or
+it disputes the invoice.
+A contracting authority may rely on a payment made by a third party to satisfy the term in subsection (2) only with the agreement of the payee.
+Any term purporting to restrict or override the terms implied by this section is without effect.
+But nothing in this section prohibits the parties to a contract from agreeing that a sum due under the contract must be paid earlier than would be required by the term in subsection (2).
+For the purposes of the terms in subsections (2) to (5), an invoice is valid if—
+it is an electronic invoice issued in the required electronic form, or
+it sets out the minimum required information and meets any other requirement set out in the contract.
+The minimum required information is—
+the name of the invoicing party,
+a description of the goods, services or works supplied,
+the sum requested, and
+a unique identification number.
+An appropriate authority may by regulations amend this section for the purpose of changing the period within which a sum due under a contract must be paid, but the period may not exceed 30 days.
+In this section—
+“electronic invoice” and “required electronic form” have the meanings given in section 67(3);
+“ payee ” means the person due to be paid under the invoice concerned;
+a reference to a contracting authority receiving an invoice includes a reference to an invoice being delivered to an address, or through an electronic invoicing system, specified in the contract for the purpose.
+
+Notices about payments and performance
+
+Payments compliance notices
+Before the end of the period of 30 days beginning with the last day of a reporting period, a contracting authority must publish a payments compliance notice if during that period—
+the authority made a payment under a public contract;
+a sum owed by the authority under a public contract became payable.
+A “ payments compliance notice ” means a notice setting out—
+specified information about the contracting authority’s compliance with the term set out in section 68(2) (payment within 30 days), and
+any other specified information.
+For the purposes of this section, a reporting period is—
+the period beginning with the day on which this section comes into force and ending with the 31 March or 30 September following that day, whichever is earlier, and
+each successive period of six months.
+A Minister of the Crown or the Welsh Ministers may by regulations make provision about the preparation of a payments compliance notice, including provision requiring that the notice must be approved by a person of a description specified in the regulations.
+In subsection (2), “ specified information ” means information specified in regulations under section 95.
+This section does not apply—
+to a transferred Northern Ireland authority,
+to private utilities,
+in relation to a public contract awarded by a school, or
+in relation to a concession contract.
+
+Information about payments under public contracts
+A contracting authority must publish specified information about any payment of more than £30,000 made by the authority under a public contract.
+The information must be published before the end of the period of 30 days beginning with the last day of the quarter in which the payment was made.
+A Minister of the Crown or the Welsh Ministers may by regulations amend this section for the purpose of changing—
+the financial threshold;
+the time limit for publication.
+This section does not apply in relation to a public contract that is—
+a utilities contract awarded by a private utility,
+a concession contract,
+awarded by a school,
+awarded by a transferred Northern Ireland authority, unless it is awarded as part of a procurement under a reserved procurement arrangement or devolved Welsh procurement arrangement, or
+awarded as part of a procurement under a transferred Northern Ireland procurement arrangement.
+In this section—
+“ quarter ” means a period of three months ending with 31 March, 30 June, 30 September or 31 December in any year;
+“ specified information ” means information specified in regulations under section 95.
+
+Assessment of contract performance
+Subsection (2) applies where a contracting authority has set key performance indicators in accordance with section 52(1).
+At least once in every period of twelve months during the life-cycle of the contract and on termination of the contract the contracting authority must —
+assess performance against the key performance indicators, and
+publish information specified in regulations under section 95 in relation to that assessment.
+Subsection (5) applies if—
+a supplier has breached a public contract, and
+the breach results in—
+termination (or partial termination) of the contract,
+the award of damages, or
+a settlement agreement between the supplier and the contracting authority.
+Subsection (5) also applies if a contracting authority considers that a supplier—
+is not performing a public contract to the authority’s satisfaction,
+has been given proper opportunity to improve performance, and
+has failed to do so.
+Before the end of the period of 30 days beginning with the day on which this subsection first applies in relation to a particular breach or failure to perform, the contracting authority concerned must publish the following information—
+that this subsection applies,
+the circumstances giving rise to its application, and
+any other information specified in regulations under section 95.
+Subsection (5) does not apply in relation to a light touch contract.
+This section does not apply to private utilities.
+
+Sub-contracting
+
+Sub-contracting: directions
+This section applies in relation to a supplier if—
+a contracting authority, as a condition of awarding a public contract, required that the supplier sub-contract the supply of certain goods, services or works to another supplier, or
+the supplier—
+indicated to a contracting authority that it intended to sub-contract all or part of a public contract to another supplier, and
+relied on that other supplier to satisfy any conditions of participation (see section 22(8)).
+The contracting authority may direct that the supplier enter into a legally binding arrangement with the other supplier for the purpose of that supplier performing all or part of the contract (as required or indicated).
+If a supplier fails to enter into a legally binding arrangement as directed by the contracting authority, the contracting authority may—
+choose not to enter into the contract with the supplier,
+where subsection (1)(b) applies, direct the supplier to enter into a legally binding arrangement with another appropriate supplier, or
+if the contract has already been entered into, terminate the contract.
+In subsection (3), an “ appropriate supplier ” means a supplier that—
+is not an excluded supplier, and
+could have been relied on in place of the supplier referred to in subsection (1)(b)(ii).
+In subsection (1)(a), the reference to a condition of award includes, in the case of a direct award, any condition attaching to the award of a contract.
+For the purposes of subsection (1), a supplier is not to be treated as having relied on another supplier to satisfy conditions of participation if the conditions were satisfied by the first supplier alone.
+
+Implied payment terms in sub-contracts
+The terms in subsections (2) to (5) of section 68 (implied payment terms in public contracts) are implied into every public sub-contract.
+But for the purposes of subsection (1)—
+references in those terms to the contracting authority are to be read as references to the person to whom goods, services or works are supplied under the public sub-contract, and
+section 68(8)(a) (electronic invoices) does not apply.
+Any term purporting to restrict or override the terms implied by this section is without effect.
+But nothing in this section prohibits the parties to a public sub-contract from agreeing that a sum due under the contract must be paid earlier than would be required by the term in section 68(2).
+In this section, “ public sub-contract ” means a contract substantially for the purpose of performing (or contributing to the performance of) all or any part of a public contract.
+This section does not apply in relation to a public sub-contract that is for the purpose of performing (or contributing to the performance of) all or any part of—
+a concession contract,
+a utilities contract awarded by a private utility, or
+a contract awarded by a school.
+
+Modifying public contracts
+
+Modifying a public contract
+A contracting authority may modify a public contract or a contract that, as a result of the modification, will become a public contract (a “convertible contract”) if the modification—
+is a permitted modification under Schedule 8 (permitted modifications),
+is not a substantial modification, or
+is a below-threshold modification.
+A contracting authority may also modify a public contract or a convertible contract if the contract is a light touch contract.
+A “substantial modification” is a modification which would—
+increase or decrease the term of the contract by more than 10 per cent of the maximum term provided for on award,
+materially change the scope of the contract, or
+materially change the economic balance of the contract in favour of the supplier.
+A modification is a “below-threshold modification” if—
+the modification would not itself increase or decrease the estimated value of the contract by more than—
+in the case of a contract for goods or services, 10 per cent;
+in the case of a contract for works, 15 per cent,
+the aggregated value of below-threshold modifications would be less than the threshold amount for the type of contract,
+the modification would not materially change the scope of the contract, and
+the modification is not within subsection (1)(a) or (b).
+In this section, a reference to a modification changing the scope of a contract is a reference to a modification providing for the supply of goods, services or works of a kind not already provided for in the contract.
+For the purposes of subsection (4), the “aggregated value of below-threshold modifications” is the amount of the estimated value of the contract after modification that is attributable to below-threshold modifications.
+Subsection (8) applies if, on modifying a public contract under this section, a contracting authority considers that—
+the modification could reasonably have been made together with another modification made to the contract under this section, and
+that single modification would not have been permitted under subsection (1).
+The modification is to be treated as not within subsection (1).
+Except as provided for in paragraph 9 of Schedule 8 (modification permitted on corporate restructuring), a contracting authority may not modify a public contract so as to change the supplier.
+Part 3 does not apply in relation to a contract to modify a contract where the modification is made in accordance with this section.
+
+Contract change notices
+Before modifying a public contract or a convertible contract (see section 74(1)), a contracting authority must publish a contract change notice.
+Subsection (1) does not apply if—
+the modification increases or decreases the estimated value of the contract by—
+in the case of a contract for goods or services, 10 per cent or less,
+in the case of a contract for works, 15 per cent or less, or
+the modification increases or decreases the term of the contract by 10 per cent or less of the maximum term provided for on award,
+unless the modification is a permitted modification under paragraph 9 of Schedule 8 (novation or assignment on corporate restructuring).
+A “contract change notice” is a notice setting out—
+that the contracting authority intends to modify the contract;
+any other information specified in regulations under section 95.
+Subsection (5) applies if, on making a modification within subsection (2)(a) or (2)(b), a contracting authority considers that—
+the modification could reasonably have been made together with an earlier modification of the contract, and
+subsection (1) would have applied to that single modification.
+Subsection (1) is to be treated as applying to the modification.
+This section does not apply in relation to a modification of a contract that—
+is a defence and security contract,
+is a light touch contract,
+was awarded by a private utility,
+was awarded by a transferred Northern Ireland authority, unless it was awarded as part of a procurement under a reserved procurement arrangement or a devolved Welsh procurement arrangement, or
+was awarded as part of a procurement under a transferred Northern Ireland procurement arrangement.
+A Minister of the Crown or the Welsh Ministers may by regulations amend this section for the purpose of changing the percentage thresholds.
+
+Voluntary standstill period on the modification of contracts
+A contracting authority may not modify a public contract or a convertible contract before the end of any standstill period (“a voluntary standstill period”) provided for in a contract change notice in respect of the contract.
+A voluntary standstill period may not be less than a period of eight working days beginning with the day on which the contract change notice is published.
+
+Publication of modifications
+Before the end of the period of 90 days beginning with the day on which a contracting authority makes a qualifying modification under section 74(1), the authority must publish a copy of—
+the contract as modified, or
+the modification.
+A “qualifying modification” is a modification—
+in respect of which the contracting authority is required to publish a contract change notice under section 75, and
+which modifies, or results in, a public contract with an estimated value of more than £5 million.
+Subsection (1) does not apply in relation to a modification of a contract that—
+was awarded by a devolved Welsh authority, unless it was awarded as part of a procurement under a reserved procurement arrangement, or
+was awarded as part of a procurement under a devolved Welsh procurement arrangement.
+A Minister of the Crown may by regulations amend this section for the purpose of changing the financial threshold.
+
+Terminating public contracts
+
+Implied right to terminate public contracts
+It is an implied term of every public contract that the contract can, if a termination ground applies, be terminated by the contracting authority in accordance with this section.
+Each of the following circumstances is a termination ground—
+the contracting authority considers that the contract was awarded or modified in material breach of this Act or regulations made under it;
+a supplier has, since the award of the contract, become an excluded supplier or excludable supplier (including by reference to an associated person);
+a supplier (other than an associated person) to which the supplier is sub-contracting the performance of all or part of the public contract is an excluded or excludable supplier.
+The termination ground in subsection (2)(c) is not available unless—
+the contracting authority requested information under section 28(1)(a) (information about sub-contractors) in relation to the award of the public contract, and
+subsection (4), (5) or (6) applies.
+This subsection applies if, before awarding the public contract, the contracting authority did not know the supplier intended to sub-contract the performance of all or part of the contract.
+This subsection applies if—
+the sub-contractor is an excluded or excludable supplier under section 57(1)(b) or (2)(b) (the debarment list), and
+before awarding the contract the contracting authority—
+sought to determine whether that was the case in accordance with section 28(1)(b), but
+did not know that it was.
+This subsection applies if—
+the sub-contractor is an excluded or excludable supplier under section 57(1)(a) or (2)(a),
+the contracting authority requested information about the sub-contractor under section 28(2), and
+before awarding the contract, the contracting authority did not know that the sub-contractor was an excluded or excludable supplier.
+Before terminating a contract by reference to the term implied by subsection (1), a contracting authority must—
+notify the supplier of its intention to terminate,
+specify which termination ground applies and why the authority has decided to terminate the contract,
+give the supplier reasonable opportunity to make representations about—
+whether a termination ground applies, and
+the authority’s decision to terminate.
+Before terminating a contract by reference to the fact that a supplier to which the supplier is sub-contracting is an excluded or excludable supplier (whether under subsection (2)(b) or (c)), a contracting authority must give the supplier reasonable opportunity to—
+cease sub-contracting to the excluded or excludable supplier, and
+if necessary, find an alternative supplier to which to sub-contract.
+A public contract may contain provision about restitution and other matters ancillary to the termination of the contract by reference to the term implied by subsection (1).
+But any term purporting to restrict or override the implied term is without effect.
+In subsection (2)(b), the reference to a supplier becoming an excludable supplier includes a reference to—
+a supplier becoming an excludable supplier on the basis of a discretionary exclusion ground that—
+did not apply before award of the contract, or
+applied before award of the contract by reference to different circumstances, and
+a contracting authority discovering that, before award of the contract, the supplier was an excludable supplier.
+In this section, “ material breach ” means a breach that the contracting authority considers could reasonably result in a successful legal challenge under Part 9 or otherwise.
+
+Terminating public contracts: national security
+A relevant contracting authority may not terminate a contract by reference to the implied term in section 78 on the basis of the discretionary exclusion ground in paragraph 14 of Schedule 7 (threat to national security) unless—
+the authority has notified a Minister of the Crown of its intention, and
+the Minister considers that—
+the supplier or sub-contractor is an excludable supplier by reference to paragraph 14 of Schedule 7, and
+the contract should be terminated.
+A relevant contracting authority may not terminate a contract by reference to the implied term in section 78 on the basis of the mandatory exclusion ground in paragraph 35 of Schedule 6 (threat to national security) unless the authority has notified a Minister of the Crown of its intention.
+In this section, a “ relevant contracting authority ” means a contracting authority other than—
+a Minister of the Crown or a government department,
+the Corporate Officer of the House of Commons, or
+the Corporate Officer of the House of Lords.
+
+Contract termination notices
+Before the end of the period of 30 days beginning with the day on which a public contract is terminated, a contracting authority must publish a contract termination notice.
+A “contract termination notice” is a notice setting out—
+that the contract has been terminated, and
+any other information specified in regulations under section 95.
+In this section, a reference to termination includes a reference to—
+discharge,
+expiry,
+termination by a party,
+rescission, or
+set aside by court order (whether or not under Part 9).
+This section does not apply—
+to private utilities, or
+in relation to a contract awarded under section 41 by reference to paragraph 15 of Schedule 5 (direct award: user choice contracts).
+
+PART 1
+
+Counterparty exempted contracts
+
+General
+A contract is an exempted contract if it is a contract of a kind listed in this Part of this Schedule.
+
+Vertical arrangements
+A contract between a contracting authority and a person that is controlled by—
+the contracting authority,
+the contracting authority acting jointly with one or more other contracting authorities,
+another contracting authority, where that authority also controls the contracting authority referred to in paragraph (a), or
+another contracting authority acting jointly with one or more other contracting authorities, where the authorities acting jointly also control the contracting authority referred to in paragraph (a).
+A contracting authority, or a contracting authority acting jointly with one or more other contracting authorities, controls a person if—
+the contracting authority is a parent undertaking, or the contracting authorities are parent undertakings, in relation to the person,
+no person other than the authority, or authorities, exerts a decisive influence on the activities of the person (either directly or indirectly),
+more than 80 per cent of the activities carried out by the person are carried out for or on behalf of—
+the contracting authority or authorities, or
+another person that is, or other persons that are, controlled by the authority or the authorities acting jointly, and
+in the case of joint control—
+each of the contracting authorities is represented on the person’s board, or equivalent decision-making body, and
+the person does not carry out any activities that are contrary to the interests of one or more of the contracting authorities.
+A person is not to be regarded as controlled by a contracting authority, or a contracting authority acting jointly with other contracting authorities, if any person that is not a public authority holds shares in the person.
+In sub-paragraph (2)(a)—
+“ parent undertaking ” has the meaning given in section 1162 of the Companies Act 2006, save that an “ undertaking ” includes any person;
+“ parent undertakings ” means two or more contracting authorities acting jointly that would, if they were a single undertaking, be a parent undertaking.
+For the purposes of sub-paragraph (2)(b), a person does not exercise a decisive influence on the activities of a person only by reason of being a director, officer or manager of the person acting in that capacity.
+An appropriate authority may by regulations make provision about how a calculation as to the percentage of activities carried out by a person is to be made for the purposes of sub-paragraph (2)(c).
+For the purposes of sub-paragraph (2)(d)(i), one representative may represent more than one contracting authority.
+In this paragraph, references to a contracting authority do not include references to a public undertaking or a private utility.
+A contract between a local government pension scheme manager acting in its capacity as a local government pension scheme manager and an asset pool company providing for the company—
+to manage the funds and other assets for which the scheme manager is responsible,
+to make and manage investments on behalf of the scheme manager, and
+if the contract so provides, to carry out other investment management activities for or on behalf of the scheme manager,
+if each of the conditions set out in sub-paragraph (2) is met.
+The conditions are—
+that more than 80% of the activities of the company are investment management activities carried out for or on behalf of local government pension scheme managers acting in their capacity as local government pension scheme managers;
+that no person exercises a decisive influence on the activities of the company (either directly or indirectly) other than—
+the participating scheme managers in the company, acting in their capacity as local government pension scheme managers, and
+where the only shareholder in the company is another company (see section 1(9)(a) of the Pension Schemes Act 2026), that other company;
+that the company does not carry out any activities that are contrary to the interests of—
+the participating scheme managers in the company, in their capacity as local government pension scheme managers, or
+where the only shareholder in the company is another company, that other company.
+The contracts covered by this paragraph include a contract where the local government pension scheme manager concerned is already a participating scheme manager in the company (as well as one where the scheme manager concerned will become a participating scheme manager in the company as a result of entering into it).
+An appropriate authority may by regulations make provision about how a calculation as to the percentage of activities carried out by an asset pool company is to be made for the purposes of sub-paragraph (2)(a).
+For the purposes of sub-paragraph (2)(b), a person does not exercise a decisive influence on the activities of the asset pool company only by reason of—
+being a director, officer or manager of the company, acting in that capacity, or
+where the only shareholder in the company is another company, being a director, officer or manager of that other company.
+In this paragraph—
+“ asset pool company ” has the meaning given by section 1(9)(a) of the Pension Schemes Act 2026;
+“ investment management activities ” means activities involved in or connected with the management of funds or other assets for which a local government pension scheme manager is responsible (including making and managing investments on behalf of the scheme manager);
+“ local government pension scheme manager ” means a person who is, by virtue of section 4(5) of the Public Service Pensions Act 2013, a scheme manager for a pension scheme for local government workers in England and Wales;
+“ participating scheme manager ”, in relation to an asset pool company, means a local government pension scheme manager who participates in the company within the meaning of section 1(9)(b) of the Pension Schemes Act 2026.
+
+Horizontal arrangements
+A contract between contracting authorities only that relates to a horizontal arrangement between those authorities.
+A “ horizontal arrangement ” means an arrangement—
+entered into—
+with the aim of achieving objectives the authorities have in common in connection with the exercise of their public functions;
+solely in the public interest;
+in which no more than 20 per cent of the activities contemplated by the arrangement are intended to be carried out other than for the purposes of the authorities’ public functions.
+An appropriate authority may by regulations make provision about how a calculation as to the percentage of activities carried out by a person is to be made for the purposes of sub-paragraph (2)(b).
+In this paragraph, references to a contracting authority do not include references to a public undertaking or a private utility.
+
+Defence and security contracts
+A defence and security contract where the supplier is the government of another state or territory.
+In this Schedule “ government ” includes—
+any governing authority;
+the government of a region or locality within a state or territory.
+
+Utilities contracts
+A utilities contract between a utility and a relevant joint venture to which that utility is party, where—
+the joint venture was formed for the purpose of carrying out a utility activity for at least three years, and
+the parties to the joint venture are committed, by way of a written agreement, to continue to be parties to the joint venture for a period of three years following the date of that agreement.
+In this Schedule, “ relevant joint venture ” means a joint venture—
+formed for the purpose of carrying out a utility activity;
+where each party to the joint venture is a utility.
+A utilities contract awarded for the supply of goods, services or works—
+by a utility to a person affiliated with the utility, or
+where the utility in question is a relevant joint venture, by the utility to a person affiliated with any member of the joint venture,
+but only if the turnover test is met by the affiliated person in relation to goods, services or (as the case may be) works.
+A person is “affiliated” with another if the person is in the position of a group undertaking of the other person, within the meaning given in section 1161(5) of the Companies Act 2006, whether or not either of them is an undertaking within the meaning given in section 1161(1) of that Act.
+The “turnover test” is met in relation to goods, services or works if the affiliated person’s turnover deriving from the supply of goods, services or (as the case may be) works to the utility and other persons affiliated with the utility (their “ affiliated turnover amount ”) exceeds 80 per cent of their total turnover amount deriving from the supply of goods, services or works.
+An appropriate authority may by regulations make provision about how to calculate a person’s affiliated turnover amount and total turnover amount for the purposes of sub-paragraph (3).
+The regulations may, in particular, make provision—
+for those amounts to be calculated by reference to—
+an average amount for a period specified in the regulations;
+another reasonable method so specified;
+to secure that, in calculating those amounts in relation to a person (“ A ”), turnover of a person who is an affiliated person in relation to A is to be treated as part of A’s turnover.
+
+PART 2
+
+Subject-matter exempted contracts
+
+General
+A contract is an exempted contract if it is—
+a contract of a kind listed in this Part of this Schedule;
+a framework for the future award of contracts only of a kind listed in this Part of this Schedule.
+But a Part 2-only contract is not an exempted contract if, on award of the contract, a contracting authority considers that—
+the goods, services or works representing the main purpose of the contract could reasonably be supplied under a separate contract, and
+that contract would not be a contract of a kind listed in this Part of this Schedule.
+In considering whether goods, services or works could reasonably be supplied under a separate contract, a contracting authority may, for example, have regard to the practical and financial consequences of awarding more than one contract.
+In this paragraph “ Part 2-only contract ” means a contract of a kind listed in this Part of this Schedule that is not of a kind listed in Part 1 of this Schedule.
+
+Land and buildings etc
+A contract—
+for the acquisition, by whatever means, of land, buildings or any other complete work, or of an interest in or right over any of them, or
+which concerns an interest in or right over any of them.
+In this paragraph “ complete work ” has the meaning given in Schedule 1.
+
+Broadcasting
+A contract for the acquisition, development, production or co-production of material intended for broadcast (by any means) by a contracting authority to the general public.
+A contract for the broadcast (by any means) by a contracting authority to the general public of material (including, for example, a programme or an advertisement) supplied by the supplier.
+
+Electronic communications services
+A contract the main purpose of which is facilitating the provision by a contracting authority to the general public of an electronic communications service (within the meaning given in section 32 of the Communications Act 2003).
+A contract the main purpose of which is permitting a contracting authority to provide, maintain or use a public electronic communications network (within the meaning given in section 151 of the Communications Act 2003).
+
+Alternative dispute resolution
+A contract for the provision to a contracting authority of arbitration, mediation or conciliation services, or of any other similar services.
+
+Legal services
+A contract for the provision of exempt legal services to a contracting authority.
+The following services are “exempt legal services”—
+legal representation by a lawyer in judicial proceedings or other dispute resolution proceedings, whether in or outside the United Kingdom;
+the giving of legal advice by a lawyer in connection with, or in contemplation of, any such proceedings;
+document certification or authentication services provided by a notary in circumstances where the certification or authentication is required under an enactment or other rule of law to be performed by a notary;
+legal services provided by a person required to provide them under an enactment or an order of a court or tribunal.
+In this paragraph—
+“ judicial proceedings ” includes proceedings before a court, tribunal or public authority;
+“ lawyer ” means—
+a person who is an authorised person or an exempt person in relation to a reserved legal activity for the purposes of the Legal Services Act 2007 (see sections 18 and 19 of that Act);
+a solicitor or advocate in Scotland;
+a solicitor or barrister in Northern Ireland;
+a person who is a member, and entitled to practise as such, of a legal profession regulated in a jurisdiction outside the United Kingdom;
+“ other dispute resolution proceedings ” includes arbitration, mediation and conciliation.
+
+Financial services
+A contract for the lending of money in any currency to a contracting authority.
+A contract for the provision or carrying out of an investment service or activity, or of an ancillary service, in relation to a financial instrument by an investment firm or a qualifying credit institution.
+In this paragraph—
+“ ancillary service ” means a service listed as such in Part 3A of Schedule 2 to the Financial Services and Markets Act 2000 (Regulated Activities) Order 2001 ( S.I. 2001/544 );
+“ financial instrument ”, “ investment firm ” and “ qualifying credit institution ” have the meanings given in Article 3 of that Order;
+“ investment service or activity ” means a service or activity listed as such in Part 3 of Schedule 2 to that Order.
+A contract for the provision of services by the Bank of England.
+
+Employment
+A contract of employment or a worker’s contract.
+In this paragraph, the expressions “contract of employment” and “worker’s contract”—
+in the case of a contract awarded by a transferred Northern Ireland contracting authority or awarded as part of a procurement under a transferred Northern Ireland procurement arrangement, have the meanings given in Article 3 of the Employment Rights (Northern Ireland) Order 1996 ( S.I. 1996/1919 (N.I. 16) );
+in any other case, have the meanings given in section 230 of the Employment Rights Act 1996.
+Any other contract between a contracting authority and an individual for the remuneration or compensation of that individual where they are appointed to a public office by the contracting authority, including as a—
+non-executive director of a public authority, or
+member of a public inquiry.
+
+Emergency services
+A contract for the provision by an organisation or association not run for profit of one or more of the following services—
+services relating to the promotion of fire safety;
+fire extinguishing services;
+services for the protection of life and property in the event of fires;
+search and rescue services;
+civil defence services;
+nuclear safety services;
+ambulance services provided in respect of medical emergencies.
+
+Public passenger transport services
+A contract that is required to be awarded in accordance with the public service obligations regulations.
+In this paragraph, “ the public service obligations regulations ” has the meaning given by section 136(11) of the Railways Act 1993.
+
+Research and development services
+A contract for the provision of research and development services to a contracting authority, where—
+the services are intended by the authority to be for, or to result in, benefit to the public, and
+the contract does not also provide for the provision of goods or works.
+In this paragraph, “ research and development services ” means services that consist of one or more of the following activities—
+research to acquire new scientific or technical knowledge without any particular application or use in view;
+research directed mainly at generating scientific or technical knowledge for the purposes of a particular objective;
+development which uses existing knowledge to initiate the manufacture of new materials or products, establish new processes, systems or services, or to achieve a substantial improvement in existing materials, products, processes, systems or services;
+the manufacture and testing of prototypes.
+But services are not “research and development services” if they include—
+the production of tools for manufacture, or
+the development of industrial processes to manufacture goods or works arising from research or development.
+
+International agreements and organisations
+A contract awarded under a procedure specified in an international agreement of which the United Kingdom is a signatory relating to—
+the stationing of military personnel, or
+the implementation of a joint project between the signatories to that agreement.
+A contract awarded under a procedure—
+adopted by an international organisation of which the United Kingdom is a member, and
+that is inconsistent in any material respect with the procedure for the award of the contract in accordance with this Act.
+But this paragraph does not apply to a defence and security contract (as to which, see paragraph 29 ).
+
+National security
+A contract that the contracting authority determines should not, in the interests of national security, be subject to this Act or a part of this Act.
+
+Intelligence activities
+A contract for the purposes of carrying out, facilitating or supporting intelligence activities.
+
+Defence and security contracts
+A defence and security contract where—
+the supplier is located in an area outside the United Kingdom in which the armed forces are deployed, and
+the operational needs of the armed forces require the contract to be awarded to that supplier.
+A defence and security contract where—
+the supplier is located in a state or territory outside the United Kingdom in which the armed forces maintain a military presence,
+that state or territory requires, in connection with that presence, that the supplier supplies the goods, services or works to which the contract relates.
+A defence and security contract awarded under a procedure adopted by an international organisation of which the United Kingdom is a member.
+A defence and security contract awarded under an arrangement between the United Kingdom and one or more other states or territories, where the purpose of that arrangement is, or is in connection with—
+the joint development of a new product by or on behalf of the parties to the arrangement, or
+the exploitation of that product once developed.
+
+Utilities contracts
+A utilities contract for the supply of goods, services or works to a utility other than one acting as a centralised procurement authority, where—
+the purpose of the contract is to allow the further sale or lease of those goods, services or works to a third party,
+the utility does not have a special or exclusive right, within the meaning given by section 6(3), to sell or lease those goods, services or works, and
+other persons may sell or lease those goods, services or works under the same conditions as the utility.
+A utilities contract for the supply of water to a utility carrying out a utility activity referred to in paragraph 3(1)(a) or (b) of Schedule 4.
+A utilities contract for the supply of energy, or fuel for the production of energy, to a utility carrying out a utility activity referred to in paragraph 1, 2 or 6 of Schedule 4.
+A contract for the supply of goods, services or works wholly or mainly for the purpose of an activity that would be a utility activity if it were not specified in Part 2 of Schedule 4.
+
+Concession contracts
+A concession contract for the carrying out of a utility activity within paragraph 3(1) or (2) of Schedule 4 (water services), ignoring for this purpose the effect of paragraph 3(4) of that Schedule.
+A concession contract that—
+confers an exclusive right to operate a relevant scheduled air service for a period of four years or a series of periods falling within a period of four years, and
+imposes minimum service requirements in respect of that service during those periods.
+In this paragraph—
+“ air service ” means a flight, or a series of flights, carrying passengers or cargo (including mail);
+“ airport ” means any area especially adapted for air services;
+“ relevant scheduled air service ” means an air service that—
+operates between two airports within the United Kingdom or within the United Kingdom and Gibraltar, and
+the Secretary of State considers to be necessary in order to maintain sufficient transport links between the areas served by the airports.
+A concession contract for the provision of public passenger transport services.
+
+Commercial contracts of the City of London
+A contract for the supply of goods, services or works to the Common Council of the City of London other than for the purposes of its functions as a local authority, police authority or port health authority.
+
+PART 1
+
+Activities that are utility activities
+
+Gas and heat
+The following are utility activities—
+the provision or operation of a fixed network for the provision of a service to the public in connection with the production, transport or distribution of gas or heat;
+the supply of gas or heat to such a network.
+But the supply of gas or heat to a network is not a utility activity if—
+the person supplying it (the “operator”) is a private utility or a public undertaking,
+the production of gas or heat by the operator is a necessary consequence of carrying out an activity other than a specified activity, and
+the amount of gas or heat supplied to the network represents not more than 20 per cent of the operator’s turnover amount.
+An appropriate authority may by regulations make provision about how to calculate an amount referred to in sub-paragraph (2)(c).
+The regulations may, in particular, make provision for such an amount to be calculated by reference to—
+an average amount for a period specified in the regulations;
+another reasonable method so specified.
+
+Electricity
+The following are utility activities—
+the provision or operation of a fixed network for the provision of a service to the public in connection with the production, transport or distribution of electricity;
+the supply of electricity to such a network.
+But the supply of electricity to a network is not a utility activity if—
+the person supplying it (the “operator”) is a private utility or a public undertaking,
+the operator produces electricity because it needs electricity to carry out an activity other than a specified activity,
+the supply consists only of electricity that was produced by the operator as mentioned in paragraph (b) but which it has not consumed, and
+the amount of electricity supplied represents not more than 30 per cent of the amount of energy produced by the operator.
+An appropriate authority may by regulations make provision about how to calculate an amount referred to in sub-paragraph (2).
+The regulations may, in particular, make provision for such an amount to be calculated by reference to—
+an average amount for a period specified in the regulations;
+another reasonable method so specified.
+
+Water
+The following are utility activities—
+the provision or operation of a fixed network for the provision of a service to the public in connection with the production, transport or distribution of drinking water;
+the supply of drinking water to such a network.
+The following are utility activities to the extent that they are carried out by a person who also carries out activities within sub-paragraph (1)—
+any activity connected with a hydraulic engineering project, irrigation or land drainage in circumstances where the condition in sub-paragraph (3) is met;
+any activity connected with the disposal or treatment of sewage.
+The condition is that a person carrying out the activity would reasonably expect that more than 20 per cent of the water made available by the project, irrigation or land drainage is to be supplied as drinking water to a network within sub-paragraph (1)(a).
+The supply of drinking water as mentioned in sub-paragraph (1)(b) is not a utility activity if—
+the person supplying it (the “operator”) is a private utility or a public undertaking,
+the operator produces drinking water because it needs drinking water to carry out an activity that is not a specified activity,
+the supply consists only of drinking water that was produced by the operator as mentioned in paragraph (b) but which it has not consumed, and
+the amount of drinking water supplied represents not more than 30 per cent of the amount of drinking water produced by the operator.
+An appropriate authority may by regulations make provision about how to calculate an amount referred to in sub-paragraph (4).
+The regulations may, in particular, make provision for such an amount to be calculated by reference to—
+an average amount for a period specified in the regulations;
+another reasonable method so specified.
+
+Transport
+An activity is a utility activity if it relates to the provision or operation of a network for the provision of a service to the general public for transport, whether by rail, tram, bus or other means.
+
+Ports and airports
+An activity relating to the exploitation of a geographical area for the following purposes is a utility activity—
+the provision of an airport to carriers of passengers or goods by air;
+the provision of a port or other terminal facilities to carriers of passengers or goods by sea or inland waterway.
+In this paragraph “ airport ” has the same meaning as in Part 1 of the Civil Aviation Act 2012 (see section 66 of that Act).
+
+Extraction of oil and gas and exploration for, or extraction of, coal or other solid fuels
+An activity relating to the exploitation of a geographical area for the following purposes is a utility activity—
+extracting oil or gas;
+searching for or extracting coal or other solid fuels.
+
+Interpretation of Schedule
+In this Part of this Schedule—
+“ specified activity ” means an activity specified in paragraph 1(1) , 2(1) , 3(1) or 4;
+“ supply ” includes—
+production, but not the production of gas in the form of extraction (as to which, see paragraph 6 ), and
+generation and wholesale or retail sale.
+
+PART 2
+
+Activities that are not utility activities
+Generation of electricity in England, Scotland or Wales.
+Production of electricity in England, Scotland or Wales.
+Wholesale or retail sale of electricity in England, Scotland or Wales.
+Wholesale or retail sale of gas in England, Scotland or Wales.
+Exploration for oil in England, Scotland or Wales.
+Exploration for natural gas in England, Scotland or Wales.
+Production of oil in England, Scotland or Wales.
+Production of natural gas in England, Scotland or Wales.
+Development of infrastructure for production of oil in England, Scotland or Wales.
+Development of infrastructure for production of natural gas in England, Scotland or Wales.
+
+PART 1
+
+Offences
+A mandatory exclusion ground applies to a supplier if the supplier or a connected person has been convicted of an offence referred to in this Part of this Schedule.
+
+Corporate manslaughter or corporate homicide
+An offence under section 1 of the Corporate Manslaughter and Corporate Homicide Act 2007 (corporate manslaughter or corporate homicide).
+
+Terrorism
+An offence listed in section 41 or 42 of the Counter-Terrorism Act 2008 (terrorism offences, and offences having a terrorist connection, in respect of which the notification requirements under Part 4 of that Act apply), other than an offence under section 54 of that Act.
+
+Theft, fraud, bribery etc
+An offence at common law in Scotland of theft, fraud, extortion, robbery, theft by housebreaking, housebreaking with intent to steal, uttering, embezzlement, or reset.
+An offence at common law of conspiracy to defraud.
+An offence under any of the following sections of the Theft Act 1968—
+sections 1 to 13 (theft, robbery, burglary, etc);
+sections 17 to 21 (fraud and blackmail);
+sections 22 and 23 (offences relating to stolen goods);
+section 24A (dishonestly retaining a wrongful credit);
+section 25 (going equipped for stealing etc).
+An offence under any of the following sections of the Theft Act (Northern Ireland) 1969 (c. 16 (N.I.)) —
+sections 1 to 13 (theft, robbery, burglary, etc);
+sections 17 to 20 (fraud and blackmail);
+sections 21 and 22 (offences relating to stolen goods);
+section 23A (dishonestly retaining a wrongful credit);
+section 24 (going equipped for stealing etc).
+An offence under section 3 of the Theft Act 1978 (making off without payment).
+An offence under section 5 of the Theft (Northern Ireland) Order 1978 ( S.I. 1978/1407 (N.I. 23) ) (making off without payment).
+An offence under Article 172 or 172A of the Road Traffic (Northern Ireland) Order 1981 ( S.I. 1981/154 (N.I. 1) ) (taking vehicle without authority etc).
+An offence under section 58 of the Civic Government (Scotland) Act 1982 (convicted thief in possession).
+An offence under section 113 of the Representation of the People Act 1983 (bribery of electors).
+An offence under section 178 of the Road Traffic Act 1988 (taking motor vehicle without authority etc).
+An offence under section 327, 328 or 329 of the Proceeds of Crime Act 2002 (money laundering offences).
+An offence under section 2, 3, 4, 6 or 7 of the Fraud Act 2006 (fraud offences).
+An offence under section 993 of the Companies Act 2006 (fraudulent trading).
+An offence under section 1, 2 or 6 of the Bribery Act 2010 (bribery offences).
+An offence under section 49 of the Criminal Justice and Licensing (Scotland) Act 2010 (asp 13) (offences relating to articles for use in fraud).
+
+Labour market, slavery and human trafficking offences
+An offence under the Employment Agencies Act 1973 (offences relating to employment agencies) other than an offence under section 9(4)(b) of that Act.
+An offence under the Employment (Miscellaneous Provisions) (Northern Ireland) Order 1981 ( S.I. 1981/839) (N.I. 20)) (offences relating to employment agencies) other than an offence under Article 7B(11) of that Order.
+An offence under section 31(1) of the National Minimum Wage Act 1998 (refusal or wilful neglect to pay the national minimum wage).
+An offence under the Gangmasters (Licensing) Act 2004 (offences relating to gangmasters).
+An offence under section 1, 2, 4 or 30 of the Modern Slavery Act 2015 (slavery and human trafficking offences).
+An offence under section 1, 4 or 32 of the Human Trafficking and Exploitation (Scotland) Act 2015 (asp 12) (slavery and human trafficking offences).
+An offence under section 1, 2 or 4 of the Human Trafficking and Exploitation (Criminal Justice and Support for Victims) Act (Northern Ireland) 2015 (c. 2) (N.I.)) , or paragraph 16 of Schedule 3 to that Act (slavery and human trafficking offences).
+An offence under section 139 of the Employment Rights Act 2025 (failure to comply with labour market enforcement order).
+
+Organised crime
+An offence under section 28 of the Criminal Justice and Licensing (Scotland) Act 2010 (agreeing to become involved in serious organised crime).
+An offence under section 45 of the Serious Crime Act 2015 (participating in activities of organised crime group).
+
+Tax offences
+An offence at common law of cheating the public revenue.
+An offence under the law of any part of the United Kingdom consisting of being knowingly concerned in, or in taking steps with a view to, the fraudulent evasion of a tax.
+In this paragraph, “ tax ” means a tax imposed under the law of any part of the United Kingdom, including national insurance contributions under—
+Part 1 of the Social Security Contributions and Benefits Act 1992, or
+Part 1 of the Social Security Contributions and Benefits (Northern Ireland) Act 1992.
+An offence under section 45 or 46 of the Criminal Finances Act 2017 (failure to prevent facilitation of tax evasion).
+
+Cartel offence
+An offence under section 188 of the Enterprise Act 2002 (cartel offence).
+
+Ancillary offences
+In relation to an offence otherwise referred to in this Part, any of the following offences—
+aiding, abetting, counselling or procuring the commission of the offence;
+in Scotland, being art and part in the commission of the offence;
+an offence under Part 2 of the Serious Crime Act 2007 (encouraging or assisting crime) in relation to the offence;
+inciting a person to commit the offence;
+attempting or conspiring to commit the offence.
+
+Offences committed outside the United Kingdom
+An offence under the law of a country or territory outside the United Kingdom which would be an offence otherwise referred to in this Part of this Schedule if the conduct constituting that offence was carried out in any part of the United Kingdom.
+For the purposes of this paragraph, an act punishable under the law of a country or territory outside the United Kingdom constitutes an offence under that law, however it is described in that law.
+
+PART 2
+
+Other mandatory exclusion grounds
+
+National security
+A mandatory exclusion ground applies to a supplier in relation to contracts of a particular description if an appropriate authority determines that the supplier or a connected person—
+poses a threat to the national security of the United Kingdom, and
+would pose such a threat in relation to public contracts of that description.
+In sub-paragraph (1)—
+the reference to an appropriate authority is a reference to the appropriate authority that is considering whether the exclusion ground applies;
+the reference to a particular description includes, for example, a description by reference to—
+the goods, services or works being supplied;
+the location of the supply;
+the contracting authority concerned.
+Sub-paragraph (1) applies only for the purpose of an appropriate authority’s functions under sections 59 to 66 (debarment), and cannot otherwise be relied on by a contracting authority when considering whether a supplier is an excluded supplier under section 57(1)(a).
+
+Misconduct in relation to tax
+A mandatory exclusion ground applies to a supplier if the supplier or a connected person has been liable to a penalty under—
+section 69C of the Value Added Tax Act 1994 (transactions connected with VAT fraud) except where the penalty is reduced under section 70 of that Act, or
+section 25 of the Finance Act 2003 (evasion of tax or duty).
+The supplier or connected person is not to be treated as having been liable to such a penalty unless HMRC has assessed the amount of the penalty and the time for any appeal or further appeal relating to the penalty has expired or, if later, any appeal or final appeal relating to it has been finally determined.
+A mandatory exclusion ground applies to a supplier if a penalty has been payable by the supplier or a connected person under—
+Schedule 24 to the Finance Act 2007 (errors in tax documentation), or
+Schedule 41 to the Finance Act 2008 (failure to notify and certain VAT and excise wrongdoing),
+but only where the conduct giving rise to that penalty was deliberate.
+Such a penalty is not to be treated as having been payable unless—
+if the penalty has been assessed, the time for any appeal or further appeal relating to the penalty has expired or, if later, any appeal or final appeal relating to it has been finally determined, or
+a contract has been made between HMRC and the supplier or connected person, under which HMRC undertook not to assess the penalty or (if it was assessed) not to take proceedings to recover it.
+A mandatory exclusion ground applies to a supplier if—
+the supplier or a connected person has entered into or carried out tax arrangements that are abusive (within the meaning given in section 207 of the Finance Act 2013), and
+adjustments have accordingly been made under section 209 of that Act (countering tax advantages), including as it applies under section 10 of the National Insurance Contributions Act 2014.
+Adjustments are not to be treated as having been made until they can no longer be challenged, whether on appeal or otherwise.
+A mandatory exclusion ground applies to a supplier if the supplier or a connected person has been found by HMRC, in exercise of its powers in respect of VAT, to have engaged in an abusive practice.
+The supplier or connected person is not to be treated as having been found by HMRC to have engaged in those arrangements or practices until the finding can no longer be challenged, whether on appeal or otherwise.
+A mandatory exclusion ground applies to a supplier if the supplier or a connected person has incurred a defeat in respect of notifiable tax arrangements they have entered into.
+In this paragraph—
+“ defeat ” means that—
+Condition A in paragraph 5 of Schedule 16 to the Finance (No. 2) Act 2017, or
+Condition B in paragraph 6 of that Schedule,
+is met in respect of the arrangements (where “T” in those paragraphs is taken to mean the supplier or connected person entering into the arrangements);
+“ notifiable tax arrangements ” means tax arrangements in respect of which a reference number—
+has been notified to the supplier or connected person under section 311A, 312 or 312ZA of the Finance Act 2004 (disclosure of tax avoidance schemes) or paragraph 22A, 23 or 23A of Schedule 17 to the Finance (No. 2) Act 2017 (disclosure of tax avoidance schemes: VAT and other indirect taxes), and
+has not been withdrawn;
+“ tax arrangements ” has the meaning given in paragraph 3(1) of Schedule 16 to the Finance (No. 2) Act 2017.
+
+Competition law infringements
+A mandatory exclusion ground applies to a supplier if the CMA has made a decision under the Competition Act 1998 that the Chapter I prohibition (within the meaning given by section 2 of that Act) has been infringed by an agreement or concerted practice—
+to which the supplier or a connected person was party, and
+which was a cartel (within the meaning given by paragraph 4(1) of Schedule 8A to that Act).
+Sub-paragraph (1) does not apply if the CMA did not impose a penalty on the supplier or connected person in respect of the infringement because the supplier or connected person was an immunity recipient (within the meaning given by paragraph 14 of Schedule 8A to the Competition Act 1998).
+In this paragraph, references to the CMA include references to a regulator referred to in section 54(1) of the Competition Act 1998 in circumstances where it exercises functions concurrently with the CMA in accordance with that Act.
+
+Equivalents outside the United Kingdom
+A mandatory exclusion ground applies to a supplier if the supplier or a connected person—
+has been subject to a penalty or a decision by a regulator, court or other authority outside the United Kingdom, where the conduct giving rise to that penalty or decision is conduct that would give rise to a penalty or decision referred to in any of paragraphs 36 to 41 if committed in the United Kingdom, in circumstances where the penalty or decision would be a mandatory exclusion ground, or
+has had a tax advantage counteracted outside the United Kingdom, in circumstances where the supplier or connected person would have incurred a defeat of the kind referred to in paragraph 40 had the tax advantage arisen in respect of tax payable in the United Kingdom.
+
+Failure to cooperate with investigation
+A mandatory exclusion ground applies to a supplier if—
+an appropriate authority has given the supplier or a connected person notice under section 60(6) (requests for documents or other assistance in connection with investigation),
+the supplier or connected person has failed to comply with the notice to the satisfaction of the authority before the end of the period specified in the notice, and
+a Minister of the Crown has made a determination that the failure to do so was sufficiently serious so as to warrant constituting a mandatory exclusion ground.
+
+PART 3
+
+General
+
+Excluded matters
+In determining whether a mandatory exclusion ground applies to a supplier, the decision-maker must ignore any event that occurred before the five-year period ending with the date on which the determination is made.
+This is subject to sub-paragraphs (2) to (4) .
+In determining whether a mandatory exclusion ground listed in any of the following paragraphs applies to a supplier, sub-paragraph (1) applies whether the event occurred before or after the coming into force of this Schedule—
+paragraph 3 (terrorism offences);
+paragraph 12 or 17 (bribery);
+paragraph 14 (money laundering offences);
+paragraph 23 , where the ground in that paragraph applies by virtue of an offence under section 1, 2 or 4 of the Modern Slavery Act 2015 (slavery and trafficking offences);
+paragraph 24 , where the ground in that paragraph applies by virtue of an offence under section 1 or 4 of the Human Trafficking and Exploitation (Scotland) Act 2015 (slavery and trafficking offences);
+paragraph 25 , where the ground in that paragraph applies by virtue of an offence under section 1, 2 or 4 of the Human Trafficking and Exploitation (Criminal Justice and Support for Victims) Act (Northern Ireland) 2015 (slavery and trafficking offences);
+paragraph 27 or 28 (organised crime);
+paragraph 33 or 34 , so far as relating to any offence that constitutes a mandatory exclusion ground listed in any of the paragraphs within paragraph (a) to (g) above (inchoate offences and corresponding offences outside the United Kingdom).
+In determining whether a mandatory exclusion ground listed in any of the following paragraphs applies to a supplier, the decision-maker must also ignore any event that occurred before the coming into force of this Schedule—
+paragraph 2 (corporate manslaughter or homicide);
+paragraph 4 , 5, 6 (a) or (c) to (e), 7 (a) or (c) to (e), 8 to 11 or 13 (theft, robbery, burglary etc);
+paragraph 33 or 34 , so far as relating to any offence that constitutes a mandatory exclusion ground listed in any of the paragraphs within paragraph (a) and (b) above (inchoate offences and corresponding offences outside the United Kingdom);
+paragraph 35 (threat to national security).
+In determining whether a mandatory exclusion ground listed in any of the following paragraphs applies to a supplier, the decision-maker must also ignore any event that occurred before the three-year period ending with the coming into force of this Schedule—
+paragraph 6 (b) or 7 (b) (blackmail);
+paragraph 15 , 16 or 18 (fraud and fraudulent trading);
+paragraphs 19 to 22 (labour market offences);
+paragraph 23 , where the ground in that paragraph applies by virtue of an offence under section 30 of the Modern Slavery Act 2015 (breach of orders under that Act);
+paragraph 24 , where the ground in that paragraph applies by virtue of an offence under section 32 of the Human Trafficking and Exploitation (Scotland) Act 2015 (breach of orders under that Act);
+paragraph 25 , where the ground in that paragraph applies by virtue of an offence under paragraph 16 of Schedule 3 to the Human Trafficking and Exploitation (Criminal Justice and Support for Victims) Act (Northern Ireland) 2015 (breach of orders under that Act);
+paragraph 26 (breach of labour market enforcement order);
+paragraphs 29 to 31 (tax offences);
+paragraph 32 (cartel offence);
+paragraph 33 or 34 , so far as relating to any offence that constitutes a mandatory exclusion ground listed in any of the paragraphs within paragraphs (a) to (i) above;
+paragraphs 36 to 40 (tax misconduct);
+paragraph 41 (competition law infringements);
+paragraph 42 (equivalents to tax misconduct and competition law infringements outside the United Kingdom).
+
+Definitions
+In this Schedule—
+the “ CMA ” means the Competition and Markets Authority;
+“ conduct ” includes acts and omissions;
+“ connected person ”, in relation to a supplier, means any of the following—
+a person with “significant control” over the supplier (within the meaning given by section 790C(2) of the Companies Act 2006 (“CA 2006”));
+a director or shadow director of the supplier;
+a parent undertaking or a subsidiary undertaking of the supplier;
+a predecessor company;
+any other person who it can reasonably be considered stands in an equivalent position in relation to the supplier as a person within paragraph (a) to (d);
+any person with the right to exercise, or who actually exercises, significant influence or control over the supplier;
+any person over which the supplier has the right to exercise, or actually exercises, significant influence or control;
+“ court ” includes a tribunal;
+“ decision-maker ”, in relation to a supplier, means a contracting authority or an appropriate authority that is considering whether a mandatory exclusion ground applies to the supplier;
+“ director ” has the meaning given in section 250 of CA 2006;
+“ event ” means a conviction, decision, ruling, failure or other event by virtue of which a mandatory exclusion ground would apply to a supplier;
+“ HMRC ” means His Majesty’s Revenue and Customs;
+“parent undertaking” and “subsidiary undertaking” have the meanings given in section 1162 of CA 2006;
+“ predecessor company ” means a company which—
+became insolvent and ceased to trade,
+before it ceased to trade, carried on the same or substantially the same business as the supplier,
+has transferred all or substantially all of its assets to the supplier, and
+had at least one director or shadow director who is or has been a director or shadow director of the supplier;
+“ shadow director ” has the meaning given in section 251 of CA 2006.

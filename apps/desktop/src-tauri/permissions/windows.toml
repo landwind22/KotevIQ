@@ -64,6 +64,7 @@ permissions = [
   "allow-layout-check",
   "allow-installed-library",
   "allow-install-library-file",
+  "allow-check-library-update",
   "allow-search-mail-archive",
   "allow-submission-quality",
   "allow-winning-history",

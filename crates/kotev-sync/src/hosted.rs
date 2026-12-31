@@ -129,6 +129,23 @@ pub mod client {
         name: String,
     }
 
+    fn build_client(timeout: Duration) -> PortResult<Client> {
+        // reqwest is built without a crypto provider so the whole graph uses `ring`.
+        // An error here only means a provider was already installed.
+        #[expect(
+            deprecated,
+            reason = "ring lacks PQ key exchange; kept while tauri-plugin-updater 2.14.1 enables rustls/ring to avoid adding aws-lc-rs (CMake)"
+        )]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        Client::builder()
+            .timeout(timeout)
+            .connect_timeout(timeout)
+            // A redirect would send a signed request or notice fetch to an address nobody configured.
+            .redirect(Policy::none())
+            .build()
+            .map_err(|_| CLIENT_UNAVAILABLE)
+    }
+
     impl HostedTransport {
         /// `base_url` is the API root, such as `https://workpack.example.org`. It must be
         /// https, except on a loopback address. `identity` is this PC, whose public part the
@@ -140,21 +157,7 @@ pub mod client {
             clock: Arc<dyn Clock>,
             timeout: Duration,
         ) -> PortResult<Self> {
-            // reqwest is built without a crypto provider so the whole graph uses `ring`.
-            // An error here only means a provider was already installed.
-            #[expect(
-                deprecated,
-                reason = "ring lacks PQ key exchange; kept while tauri-plugin-updater 2.14.1 enables rustls/ring to avoid adding aws-lc-rs (CMake)"
-            )]
-            let _ = rustls::crypto::ring::default_provider().install_default();
-            let client = Client::builder()
-                .timeout(timeout)
-                .connect_timeout(timeout)
-                // A redirect would send a signed request to an address nobody configured.
-                .redirect(Policy::none())
-                .build()
-                .map_err(|_| CLIENT_UNAVAILABLE)?;
-            Ok(Self { base: base_url_of(base_url)?, client, identity, clock, timeout })
+            Ok(Self { base: base_url_of(base_url)?, client: build_client(timeout)?, identity, clock, timeout })
         }
 
         fn url(&self, workpack_id: WorkpackId, tail: &[&str]) -> PortResult<Url> {
@@ -225,17 +228,29 @@ pub mod client {
 
         fn get_bounded(&self, url: Url, limit: usize) -> PortResult<Vec<u8>> {
             let response = self.send(Method::GET, url, &[])?;
-            if response.status() != StatusCode::OK {
-                return Err(refusal(&response));
-            }
-            let limit_u64 = u64::try_from(limit).unwrap_or(u64::MAX);
-            if response.content_length().is_some_and(|length| length > limit_u64) {
-                return Err(TOO_LARGE);
-            }
-            let mut bytes = Vec::new();
-            response.take(limit_u64.saturating_add(1)).read_to_end(&mut bytes).map_err(|_| SERVER_UNAVAILABLE)?;
-            if bytes.len() > limit { Err(TOO_LARGE) } else { Ok(bytes) }
+            read_bounded(response, limit)
         }
+    }
+
+    fn read_bounded(response: Response, limit: usize) -> PortResult<Vec<u8>> {
+        if response.status() != StatusCode::OK {
+            return Err(refusal(&response));
+        }
+        let limit_u64 = u64::try_from(limit).unwrap_or(u64::MAX);
+        if response.content_length().is_some_and(|length| length > limit_u64) {
+            return Err(TOO_LARGE);
+        }
+        let mut bytes = Vec::new();
+        response.take(limit_u64.saturating_add(1)).read_to_end(&mut bytes).map_err(|_| SERVER_UNAVAILABLE)?;
+        if bytes.len() > limit { Err(TOO_LARGE) } else { Ok(bytes) }
+    }
+
+    /// Fetches raw bytes (HTTPS, or HTTP on a loopback IP) without `X-Kotev-*` headers or redirects, bounded by `max_bytes`. Callers must verify any signature.
+    pub fn fetch_signed_notice(url: &str, max_bytes: usize, timeout: Duration) -> PortResult<Vec<u8>> {
+        let parsed = base_url_of(url)?;
+        let client = build_client(timeout)?;
+        let response = client.get(parsed).send().map_err(|_| SERVER_UNAVAILABLE)?;
+        read_bounded(response, max_bytes)
     }
 
     impl Transport for HostedTransport {

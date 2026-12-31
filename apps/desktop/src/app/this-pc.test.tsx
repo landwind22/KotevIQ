@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { leadWorld, sampleWorld } from "../bindings/memory";
-import type { ErrorCode } from "../bindings/schema";
+import { type ErrorCode, PlainDate } from "../bindings/schema";
 import { expectNoAxeViolations, renderApp } from "../test/render";
 
 const ORG = "/organisation";
@@ -135,6 +135,52 @@ describe("the Reference Library of this PC", () => {
     await waitFor(() => expect(panel.getByRole("alert").textContent).toBe(""));
     expect(panel.queryByText("The library was installed.")).toBeNull();
     expect(panel.getByText("No library is installed on this PC.")).toBeTruthy();
+  });
+
+  it("g_40_shows_a_newer_library_banner_and_clears_it_once_installed", async () => {
+    const user = userEvent.setup();
+    const world = leadWorld();
+    world.libraryNotice = {
+      version: 3,
+      source_count: 6,
+      published_on: PlainDate.parse("2026-12-31"),
+      library_sha256: "a".repeat(64),
+    };
+    const { core } = await renderApp({ world, path: ORG });
+    const banner = await screen.findByRole("region", { name: "Reference Library update" });
+    expect(within(banner).getByText(/Reference Library version 3 \(6 sources, 31 Dec 2026\) is available/)).toBeTruthy();
+    expect(core.calls.some((call) => call.command === "check_library_update")).toBe(true);
+    const panel = await library(user);
+    expect(panel.getByText(/SHA-256 checksum prefix: aaaaaaaaaaaa/)).toBeTruthy();
+    await expectNoAxeViolations();
+
+    await user.click(panel.getByRole("button", { name: "Choose a library file" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Reference Library update" })).toBeNull());
+    await user.click(panel.getByRole("button", { name: "Check for a newer library" }));
+    expect(await panel.findByText("No newer library was found.")).toBeTruthy();
+
+    world.libraryCheckFails = true;
+    await user.click(panel.getByRole("button", { name: "Check for a newer library" }));
+    expect(await panel.findByText("KotevIQ could not check for a newer library. Try again.")).toBeTruthy();
+
+    await user.click(panel.getByRole("button", { name: "Choose a library file" }));
+    await waitFor(() =>
+      expect(panel.queryByText("KotevIQ could not check for a newer library. Try again.")).toBeNull(),
+    );
+  });
+
+  it("g_40_keeps_cached_notice_visible_offline_and_pluralises_one_source", async () => {
+    const world = leadWorld();
+    world.libraryCheckFails = true;
+    world.libraryNotice = {
+      version: 2,
+      source_count: 1,
+      published_on: PlainDate.parse("2026-12-31"),
+      library_sha256: "b".repeat(64),
+    };
+    await renderApp({ world, path: ORG });
+    const banner = await screen.findByRole("region", { name: "Reference Library update" });
+    expect(within(banner).getByText(/Reference Library version 2 \(1 source, 31 Dec 2026\) is available/)).toBeTruthy();
   });
 });
 

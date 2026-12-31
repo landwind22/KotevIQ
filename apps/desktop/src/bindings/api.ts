@@ -464,6 +464,7 @@ export interface Api {
   layoutCheck(args: { tenderId: TenderId }): Promise<LayoutCheck>;
   installedLibrary(): Promise<InstalledLibrary>;
   installLibraryFile(): Promise<InstalledLibrary | null>;
+  checkLibraryUpdate(): Promise<InstalledLibrary>;
   searchMailArchive(args: { query: string }): Promise<MailHit[] | null>;
   submissionQuality(args: { tenderId: TenderId }): Promise<QualityLearning>;
   winningHistory(args: { tenderId: TenderId }): Promise<WinningHistory>;
@@ -672,6 +673,7 @@ export function createApi(raw: Transport): Api {
     layoutCheck: (args) => call(transport, LayoutCheck, "layout_check", args),
     installedLibrary: () => call(transport, InstalledLibrary, "installed_library"),
     installLibraryFile: () => call(transport, InstalledLibrary.nullable(), "install_library_file"),
+    checkLibraryUpdate: () => call(transport, InstalledLibrary, "check_library_update"),
     searchMailArchive: (args) => call(transport, z.array(MailHit).nullable(), "search_mail_archive", args),
     submissionQuality: (args) => call(transport, QualityLearning, "submission_quality", args),
     winningHistory: (args) => call(transport, WinningHistory, "winning_history", args),

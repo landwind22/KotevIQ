@@ -7,17 +7,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::process::ExitCode;
 
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use kotev_crypto::{Entropy, OsEntropy, SigningKey};
+use kotev_crypto::{Entropy, OsEntropy, SigningKey, VerifyingKey, digest};
 use kotev_domain::ids::{OrgId, Uuid7};
 use kotev_domain::org::Package;
 use kotev_domain::time::UtcMillis;
-use kotev_licensing::{ActivationChallenge, Library, LibrarySource, Licence, issue, sign_library};
+use kotev_licensing::library::{MAX_LIBRARY_BYTES, MAX_LIBRARY_NOTICE_BYTES};
+use kotev_licensing::{
+    ActivationChallenge, Library, LibraryNotice, LibrarySource, Licence, issue, read_library, read_library_notice,
+    sign_library, sign_library_notice,
+};
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
@@ -27,7 +31,8 @@ const USAGE: &str = "usage:
   kotev-licence issue --key <private key file> --code <activation code> --package core|extended
                       --until <YYYY-MM-DD> --out <licence file> [--organisation <ID>]
   kotev-licence library --key <private key file> --from <folder> --number <number of this library>
-                      --out <library file>";
+                      --out <library file> [--notice-out <notice file>] [--published-on <YYYY-MM-DD>]
+  kotev-licence verify-library --pubkey <hex public key> --file <library file> [--notice <notice file>]";
 
 /// Lists the sources of a library, in the folder that holds their texts.
 const MANIFEST: &str = "sources.json";
@@ -52,7 +57,8 @@ fn run(args: &[String], now: jiff::Timestamp, entropy: &dyn Entropy) -> Result<S
         ["new-key", file] => new_key(Path::new(file), entropy),
         ["public-key", file] => Ok(public_key(&read_key(Path::new(file))?)),
         ["issue", options @ ..] => issue_licence(options, now, entropy),
-        ["library", options @ ..] => make_library(options),
+        ["library", options @ ..] => make_library(options, now),
+        ["verify-library", options @ ..] => verify_library_cmd(options),
         _ => Err(USAGE.to_owned()),
     }
 }
@@ -170,8 +176,8 @@ struct Listed {
 
 /// Signs the texts in a folder as one library. Each file in it must be in the manifest, so no text goes out without its
 /// licence and its rights on record.
-fn make_library(words: &[&str]) -> Result<String, String> {
-    let options = Options::read(words, &["--key", "--from", "--number", "--out"])?;
+fn make_library(words: &[&str], now: jiff::Timestamp) -> Result<String, String> {
+    let options = Options::read(words, &["--key", "--from", "--number", "--out", "--notice-out", "--published-on"])?;
     let key = read_key(Path::new(options.needed("--key")?))?;
     let folder = Path::new(options.needed("--from")?);
     let version = options.needed("--number")?.parse().map_err(|_| "--number is a whole number such as 3".to_owned())?;
@@ -198,8 +204,70 @@ fn make_library(words: &[&str]) -> Result<String, String> {
     let library = Library { version, sources };
     let file = sign_library(&library, &key).map_err(|e| e.to_string())?;
     let out = options.needed("--out")?;
-    write_new(Path::new(out), &file, false)?;
-    Ok(format!("Wrote {out}: library {version} with {} sources.", library.sources.len()))
+    let notice_report = if let Some(notice_out) = options.0.get("--notice-out") {
+        let published_on: Date = match options.0.get("--published-on") {
+            Some(day) => day.parse().map_err(|_| "--published-on is a date such as 2026-12-31".to_owned())?,
+            None => now.to_zoned_datetime(TimeZone::UTC).date(),
+        };
+        if Path::new(notice_out).exists() {
+            return Err(format!("{notice_out}: file already exists"));
+        }
+        let notice = LibraryNotice::for_signed_library(&library, &file, published_on).map_err(|e| e.to_string())?;
+        let notice_bytes = sign_library_notice(&notice, &key).map_err(|e| e.to_string())?;
+        write_new(Path::new(out), &file, false)?;
+        write_new(Path::new(notice_out), &notice_bytes, false)?;
+        format!(" Wrote notice {notice_out} (published {published_on}, sha256 {}).", notice.library_sha256)
+    } else {
+        if options.0.contains_key("--published-on") {
+            return Err("--published-on requires --notice-out".to_owned());
+        }
+        write_new(Path::new(out), &file, false)?;
+        String::new()
+    };
+    Ok(format!("Wrote {out}: library {version} with {} sources.{notice_report}", library.sources.len()))
+}
+
+fn read_bounded(path: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    let file = fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    file.take(max_bytes as u64 + 1).read_to_end(&mut bytes).map_err(|e| format!("{path}: {e}"))?;
+    if bytes.len() > max_bytes {
+        return Err(format!("{path}: exceeds maximum size of {max_bytes} bytes"));
+    }
+    Ok(bytes)
+}
+
+fn verify_library_cmd(words: &[&str]) -> Result<String, String> {
+    let options = Options::read(words, &["--pubkey", "--file", "--notice"])?;
+    let pubkey_hex = options.needed("--pubkey")?.trim();
+    let raw_key = hex::decode(pubkey_hex).map_err(|_| "--pubkey must be 64 hexadecimal characters".to_owned())?;
+    let key_bytes: [u8; 32] =
+        raw_key.try_into().map_err(|_| "--pubkey must be 64 hexadecimal characters".to_owned())?;
+    let vendor = VerifyingKey::from_bytes(&key_bytes).map_err(|_| "--pubkey is not a valid Ed25519 key".to_owned())?;
+    let lib_path = options.needed("--file")?;
+    let lib_bytes = read_bounded(lib_path, MAX_LIBRARY_BYTES)?;
+    let library = read_library(&lib_bytes, &vendor).map_err(|e| e.to_string())?;
+    let lib_sha = hex::encode(digest::sha256(&lib_bytes));
+    if let Some(notice_path) = options.0.get("--notice") {
+        let notice_bytes = read_bounded(notice_path, MAX_LIBRARY_NOTICE_BYTES)?;
+        let notice = read_library_notice(&notice_bytes, &vendor).map_err(|e| e.to_string())?;
+        if notice.version != library.version
+            || usize::try_from(notice.source_count).ok() != Some(library.sources.len())
+            || notice.library_sha256 != lib_sha
+        {
+            return Err(format!("{notice_path} does not match {lib_path}"));
+        }
+        return Ok(format!(
+            "Verified {lib_path} and {notice_path}: library {} with {} sources (sha256 {lib_sha}).",
+            library.version,
+            library.sources.len()
+        ));
+    }
+    Ok(format!(
+        "Verified {lib_path}: library {} with {} sources (sha256 {lib_sha}).",
+        library.version,
+        library.sources.len()
+    ))
 }
 
 /// The first instant after `day`, in UTC milliseconds.
@@ -310,5 +378,128 @@ mod tests {
         assert!(tool(&["issue", "--from", "folder"]).unwrap_err().starts_with("unknown option --from"));
         assert!(tool(&["issue", "--out", "a", "--out", "b"]).unwrap_err().starts_with("--out was given twice"));
         assert!(tool(&["issue", "--out", "a"]).unwrap_err().starts_with("--key is missing"));
+    }
+
+    #[test]
+    fn g_40_library_notice_and_verify_library_roundtrip_and_reject_tampering() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+        let (key, other_key, folder, out, notice_out) =
+            (at("vendor.key"), at("other.key"), at("texts"), at("ref.library"), at("ref.notice.json"));
+        tool(&["new-key", &key]).unwrap();
+        let other_args: Vec<String> = ["new-key", other_key.as_str()].into_iter().map(str::to_owned).collect();
+        run(&other_args, "2027-01-10T09:00:00Z".parse().unwrap(), &SeededEntropy::new(6)).unwrap();
+        let public = tool(&["public-key", &key]).unwrap();
+        let other_public = tool(&["public-key", &other_key]).unwrap();
+        assert_ne!(public, other_public);
+        fs::create_dir(&folder).unwrap();
+        fs::write(
+            Path::new(&folder).join("sources.json"),
+            r#"[{"file":"act.txt","name":"Procurement Act","licence":"CC-BY-4.0","redistribution":"allowed","jurisdiction":"Exampleland","effective_date":"2025-07-01"}]"#,
+        )
+        .unwrap();
+        fs::write(Path::new(&folder).join("act.txt"), "Bids stay sealed.").unwrap();
+
+        let made = tool(&[
+            "library",
+            "--key",
+            &key,
+            "--from",
+            &folder,
+            "--number",
+            "2",
+            "--out",
+            &out,
+            "--notice-out",
+            &notice_out,
+            "--published-on",
+            "2026-12-31",
+        ])
+        .unwrap();
+        assert!(made.contains("published 2026-12-31"));
+        assert!(
+            tool(&["verify-library", "--pubkey", &public, "--file", &out, "--notice", &notice_out])
+                .unwrap()
+                .contains("library 2")
+        );
+        assert!(tool(&["verify-library", "--pubkey", &other_public, "--file", &out, "--notice", &notice_out]).is_err());
+
+        let other_out = at("other.library");
+        tool(&["library", "--key", &key, "--from", &folder, "--number", "3", "--out", &other_out]).unwrap();
+        assert!(tool(&["verify-library", "--pubkey", &public, "--file", &other_out, "--notice", &notice_out]).is_err());
+
+        let rejected_out = at("rejected.library");
+        assert!(
+            tool(&[
+                "library",
+                "--key",
+                &key,
+                "--from",
+                &folder,
+                "--number",
+                "4",
+                "--out",
+                &rejected_out,
+                "--published-on",
+                "2026-12-31",
+            ])
+            .is_err()
+        );
+        assert!(!Path::new(&rejected_out).exists());
+        assert!(
+            tool(&[
+                "library",
+                "--key",
+                &key,
+                "--from",
+                &folder,
+                "--number",
+                "4",
+                "--out",
+                &rejected_out,
+                "--notice-out",
+                &notice_out,
+            ])
+            .is_err()
+        );
+        assert!(!Path::new(&rejected_out).exists());
+    }
+
+    #[test]
+    fn g_40_repo_reference_library_v1_signs_and_verifies_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+        let (key, out, notice_out) = (at("vendor.key"), at("ref-v1.library"), at("ref-v1.notice.json"));
+        let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference-library/v1");
+        tool(&["new-key", &key]).unwrap();
+        let public = tool(&["public-key", &key]).unwrap();
+        let made = tool(&[
+            "library",
+            "--key",
+            &key,
+            "--from",
+            corpus.to_str().unwrap(),
+            "--number",
+            "1",
+            "--out",
+            &out,
+            "--notice-out",
+            &notice_out,
+            "--published-on",
+            "2026-12-31",
+        ])
+        .unwrap();
+        assert!(made.contains("library 1 with 6 sources"), "{made}");
+        let verified = tool(&["verify-library", "--pubkey", &public, "--file", &out, "--notice", &notice_out]).unwrap();
+        assert!(verified.contains("library 1 with 6 sources"), "{verified}");
+        let vendor = VerifyingKey::from_bytes(&hex::decode(public).unwrap().try_into().unwrap()).unwrap();
+        let parsed = read_library(&fs::read(&out).unwrap(), &vendor).unwrap();
+        assert!(parsed.sources.len() >= 5);
+        assert!(
+            parsed
+                .sources
+                .iter()
+                .all(|s| !s.text.trim().is_empty() && !s.licence.is_empty() && !s.redistribution.is_empty())
+        );
     }
 }

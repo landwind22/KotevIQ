@@ -143,6 +143,8 @@ struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workpack_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    library_notice_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     embedder_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     generator_url: Option<String>,
@@ -166,6 +168,7 @@ impl Settings {
         Self {
             workpack_dir,
             workpack_url: None,
+            library_notice_url: None,
             embedder_url: None,
             generator_url: None,
             worker_program: None,
@@ -427,6 +430,7 @@ pub struct App {
     diagnostics: Diagnostics,
     data_dir: PathBuf,
     pub(crate) place: Arc<WorkPackPlace>,
+    pub(crate) library_notice_url: Option<String>,
     embedder_url: Mutex<Option<String>>,
     generator_url: Mutex<Option<String>>,
     mode_a_key: Mutex<Option<zeroize::Zeroizing<String>>>,
@@ -548,6 +552,7 @@ impl App {
         let service = WorkPackService::new(deps, Bus::default());
         let settings = read_local_json::<Settings>(&config.data_dir.join(SETTINGS_FILE))?;
         let place = open_place(&config.workpack_dir, settings.as_ref(), &identity, &platform.clock)?;
+        let library_notice_url = settings.as_ref().and_then(|s| s.library_notice_url.clone());
         let embedder_url = settings.as_ref().and_then(|s| s.embedder_url.clone());
         let generator_url = settings
             .as_ref()
@@ -579,6 +584,7 @@ impl App {
             diagnostics: Diagnostics::in_folder(&config.data_dir),
             data_dir: config.data_dir.clone(),
             place,
+            library_notice_url,
             embedder_url: Mutex::new(embedder_url),
             generator_url: Mutex::new(generator_url),
             mode_a_key: Mutex::new(None),
@@ -2311,6 +2317,17 @@ fn purge_release_files(data_dir: &Path, workpack_id: WorkpackId) -> PortResult<(
         }
     }
     Ok(())
+}
+
+pub(crate) fn discover_bundled_library_notice() -> Option<PathBuf> {
+    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let candidates = [
+        exe_dir.join("reference-library.notice.json"),
+        exe_dir.join("resources").join("reference-library.notice.json"),
+        #[cfg(target_os = "linux")]
+        PathBuf::from("/usr/lib/KotevIQ/reference-library.notice.json"),
+    ];
+    candidates.into_iter().find(|path| path.is_file())
 }
 
 fn discover_bundled_worker() -> Option<WorkerCommand> {

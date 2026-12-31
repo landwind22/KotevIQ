@@ -639,3 +639,140 @@ fn uc_03_indexing_pauses_while_the_user_was_recently_active() {
     team.authority.set_clock(kotev_testkit::fixtures::ts("2027-02-01T08:00:31Z"));
     assert!(!team.authority.app().user_recently_active());
 }
+
+#[test]
+fn g_40_reference_library_v1_signs_verifies_installs_and_answers_en_and_fr_searches() {
+    use kotev_licensing::{Library, LibraryNotice, LibrarySource, sign_library, sign_library_notice};
+
+    #[derive(serde::Deserialize)]
+    struct ManifestEntry {
+        file: String,
+        name: String,
+        licence: String,
+        redistribution: String,
+        jurisdiction: Option<String>,
+        effective_date: Option<String>,
+    }
+
+    let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../reference-library/v1");
+    let entries: Vec<ManifestEntry> =
+        serde_json::from_str(&fs::read_to_string(corpus.join("sources.json")).unwrap()).unwrap();
+    assert_eq!(entries.len(), 6);
+    let sources: Vec<_> = entries
+        .into_iter()
+        .map(|entry| LibrarySource {
+            name: entry.name,
+            licence: entry.licence,
+            redistribution: entry.redistribution,
+            jurisdiction: entry.jurisdiction,
+            effective_date: entry.effective_date.map(|day| day.parse().unwrap()),
+            text: fs::read_to_string(corpus.join(entry.file)).unwrap(),
+        })
+        .collect();
+    let signing = SigningKey::generate(&SeededEntropy::new(140)).unwrap();
+    let vendor = signing.verifying_key();
+    let lib = Library { version: 1, sources };
+    let lib_bytes = sign_library(&lib, &signing).unwrap();
+    let notice = LibraryNotice::for_signed_library(&lib, &lib_bytes, "2026-12-31".parse().unwrap()).unwrap();
+    let notice_bytes = sign_library_notice(&notice, &signing).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let lib_path = dir.path().join("reference-library-v1.library");
+    fs::write(&lib_path, &lib_bytes).unwrap();
+
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let lead = team.hse_lead.app();
+    lead.record_library_notice_view(&notice_bytes, &vendor).unwrap();
+    let before = lead.installed_library_for_vendor_view(Some(&vendor)).unwrap();
+    assert_eq!(before.newer_available.as_ref().map(|n| n.version), Some(1));
+
+    let installed = lead.install_library_file_view(&lib_path, &vendor).unwrap();
+    assert_eq!((installed.version, installed.sources.len(), installed.newer_available), (1, 6, None));
+    let en_hits = lead.heritage_search(wp, "hazardous").unwrap();
+    assert!(!en_hits.library.is_empty(), "English OSHA search should return library passages");
+    assert!(en_hits.hits.is_empty(), "library passages must never enter own-record hits");
+    let fr_hits = lead.heritage_search(wp, "attribution du marché").unwrap();
+    assert!(
+        fr_hits.library.iter().any(|hit| hit.source.name.contains("2014/24/UE")),
+        "French search should return the EU Directive 2014/24/UE passage"
+    );
+    assert_eq!(fr_hits.hits, [] as [kotev_desktop::views::HeritageHitView; 0]);
+    assert_eq!(team.authority.app().installed_library_view().unwrap().version, 0, "library stays local to each PC");
+}
+
+#[test]
+fn g_40_a_pc_says_when_a_newer_signed_library_exists_and_clears_once_installed() {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    use kotev_licensing::{Library, LibraryNotice, sign_library, sign_library_notice};
+
+    let signing = SigningKey::generate(&SeededEntropy::new(141)).unwrap();
+    let vendor = signing.verifying_key();
+    let other_vendor = SigningKey::generate(&SeededEntropy::new(142)).unwrap().verifying_key();
+    let dir = tempfile::tempdir().unwrap();
+
+    let mk = |version: u32, text: &str| {
+        let lib = Library { version, sources: vec![library_source("Procurement Act", Some("Nigeria"), text)] };
+        let lib_bytes = sign_library(&lib, &signing).unwrap();
+        let notice = LibraryNotice::for_signed_library(&lib, &lib_bytes, "2026-12-31".parse().unwrap()).unwrap();
+        let notice_bytes = sign_library_notice(&notice, &signing).unwrap();
+        let path = dir.path().join(format!("lib-v{version}.library"));
+        fs::write(&path, &lib_bytes).unwrap();
+        (path, notice, notice_bytes)
+    };
+    let (_, _, n1_bytes) = mk(1, "Version 1 text.");
+    let (v2_path, n2, n2_bytes) = mk(2, "Version 2 text.");
+    let (_, _, n3_bytes) = mk(3, "Version 3 text.");
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/reference-library-latest.json", listener.local_addr().unwrap());
+    let seen_headers = Arc::new(Mutex::new(Vec::<String>::new()));
+    let headers_out = seen_headers.clone();
+    let body = n2_bytes.clone();
+    let server_handle = std::thread::spawn(move || {
+        for stream in listener.incoming().flatten().take(1) {
+            let mut stream = stream;
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            headers_out.lock().unwrap().push(String::from_utf8_lossy(&buf[..n]).into_owned());
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+
+    let mut team = Team::enrolled();
+    let fetched = team.hse_lead.app().check_library_update_from_url(&url, &vendor).unwrap();
+    server_handle.join().unwrap();
+    assert_eq!(fetched.version, 0);
+    assert_eq!(fetched.newer_available.as_ref().map(|n| n.version), Some(2));
+    assert_eq!(fetched.newer_available.as_ref().map(|n| n.library_sha256.as_str()), Some(n2.library_sha256.as_str()));
+    let reqs = seen_headers.lock().unwrap();
+    assert_eq!(reqs.len(), 1);
+    assert!(!reqs[0].to_ascii_lowercase().contains("x-kotev-"), "notice check must send zero device headers");
+    drop(reqs);
+
+    team.hse_lead.restart();
+    let after_restart = team.hse_lead.app().installed_library_for_vendor_view(Some(&vendor)).unwrap();
+    assert_eq!(after_restart.newer_available.as_ref().map(|n| n.version), Some(2));
+
+    assert_eq!(
+        team.hse_lead.app().record_library_notice_view(&n2_bytes, &other_vendor).unwrap_err().code,
+        ErrorCode::Invalid
+    );
+    let downgraded = team.hse_lead.app().record_library_notice_view(&n1_bytes, &vendor).unwrap();
+    assert_eq!(downgraded.newer_available.as_ref().map(|n| n.version), Some(2));
+
+    let installed = team.hse_lead.app().install_library_file_view(&v2_path, &vendor).unwrap();
+    assert_eq!((installed.version, installed.newer_available), (2, None));
+    assert_eq!(team.authority.app().installed_library_view().unwrap().version, 0);
+
+    fs::write(team.workpack_dir.join("reference-library-notice.json"), &n3_bytes).unwrap();
+    let shared_notice = team.hse_lead.app().installed_library_for_vendor_view(Some(&vendor)).unwrap();
+    assert_eq!(shared_notice.newer_available.as_ref().map(|n| n.version), Some(3));
+}

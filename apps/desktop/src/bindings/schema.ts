@@ -1855,10 +1855,18 @@ export const DiagnosticLog = z.strictObject({
   lines: z.array(z.string()),
 });
 
+export const LibraryNotice = z.strictObject({
+  version: z.int().min(1),
+  source_count: z.int().min(1),
+  published_on: PlainDate,
+  library_sha256: Sha256Hex,
+});
+export type LibraryNotice = z.infer<typeof LibraryNotice>;
 /** Version 0 means that no library is installed on this PC. */
 export const InstalledLibrary = z.strictObject({
   version: z.int().min(0),
   sources: z.array(LibrarySource),
+  newer_available: LibraryNotice.nullable(),
 });
 export const MailHit = z.strictObject({ subject: z.string(), excerpt: z.string() });
 export const QualityLearning = z.strictObject({

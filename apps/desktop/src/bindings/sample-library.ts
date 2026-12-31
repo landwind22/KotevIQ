@@ -1,6 +1,6 @@
 /** The Reference Library and the layout check of the sample core. The words of its sources are made up. */
 import type { z } from "zod";
-import type { HeritageSearch, InstalledLibrary, LayoutCheck } from "./schema";
+import type { HeritageSearch, InstalledLibrary, LayoutCheck, LibraryNotice } from "./schema";
 
 type Source = z.input<typeof InstalledLibrary>["sources"][number];
 /** What a library holds: each source with its text. */
@@ -34,9 +34,13 @@ export const SAMPLE_LIBRARY: WireLibrary = {
   ],
 };
 
-export function libraryReply(library: WireLibrary | undefined): z.input<typeof InstalledLibrary> {
+export function libraryReply(
+  library: WireLibrary | undefined,
+  notice: LibraryNotice | null = null,
+): z.input<typeof InstalledLibrary> {
   const { version, sources } = library ?? { version: 0, sources: [] };
-  return { version, sources: sources.map(({ text: _, ...source }) => source) };
+  const newer_available = notice && notice.version > version ? notice : null;
+  return { version, sources: sources.map(({ text: _, ...source }) => source), newer_available };
 }
 
 export function libraryPassages(

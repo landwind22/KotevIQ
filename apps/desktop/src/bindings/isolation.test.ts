@@ -416,6 +416,7 @@ describe("the isolation hook", () => {
       { cmd: "layout_check", payload: { tenderId } },
       { cmd: "installed_library", payload: {} },
       { cmd: "install_library_file", payload: {} },
+      { cmd: "check_library_update", payload: {} },
       { cmd: "search_mail_archive", payload: { query: "ISO 14001" } },
       { cmd: "submission_quality", payload: { tenderId } },
       { cmd: "winning_history", payload: { tenderId } },

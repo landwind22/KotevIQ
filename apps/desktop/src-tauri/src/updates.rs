@@ -43,6 +43,24 @@ pub fn names_a_server(updater_settings: Option<&serde_json::Value>) -> bool {
     })
 }
 
+/// Returns `https://{authority}/reference-library-latest.json` from the first updater endpoint when `names_a_server` holds and it is a clean `https://` origin.
+pub fn library_notice_url_from_updater(updater_settings: Option<&serde_json::Value>) -> Option<String> {
+    if !names_a_server(updater_settings) {
+        return None;
+    }
+    let first = updater_settings?.get("endpoints")?.as_array()?.first()?.as_str()?;
+    let prefix = first.get(..8)?;
+    if !prefix.eq_ignore_ascii_case("https://") {
+        return None;
+    }
+    let rest = &first[8..];
+    let authority = rest.split('/').next()?;
+    let invalid = authority.is_empty()
+        || authority.contains(|ch: char| ch.is_whitespace() || ch.is_control())
+        || ['\\', '@', '?', '#', '{', '}'].iter().any(|ch| authority.contains(*ch));
+    (!invalid).then(|| format!("https://{authority}/reference-library-latest.json"))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -56,6 +74,35 @@ mod tests {
         assert!(!names_a_server(None));
         assert!(!names_a_server(Some(&json!({ "endpoints": [] }))));
         assert!(names_a_server(Some(&json!({ "endpoints": ["https://updates.example.org/{{target}}"] }))));
+    }
+
+    #[test]
+    fn g_40_library_notice_url_follows_only_a_clean_https_updater_origin() {
+        let committed: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(library_notice_url_from_updater(committed.pointer("/plugins/updater")), None);
+        assert_eq!(
+            library_notice_url_from_updater(Some(
+                &json!({ "endpoints": ["https://updates.example.org/desktop/{{target}}"] })
+            )),
+            Some("https://updates.example.org/reference-library-latest.json".to_owned())
+        );
+        assert_eq!(
+            library_notice_url_from_updater(Some(&json!({ "endpoints": ["https://updates.example.org:8443/v1"] }))),
+            Some("https://updates.example.org:8443/reference-library-latest.json".to_owned())
+        );
+        assert_eq!(
+            library_notice_url_from_updater(Some(&json!({ "endpoints": ["HTTPS://updates.example.org/v1"] }))),
+            Some("https://updates.example.org/reference-library-latest.json".to_owned())
+        );
+        for bad in [
+            "http://updates.example.org/latest.json",
+            "https://user@updates.example.org/latest.json",
+            "https://{{host}}/latest.json",
+            "https://updates.example.org?x=1",
+            r"https://updates.example.org\other/latest.json",
+        ] {
+            assert_eq!(library_notice_url_from_updater(Some(&json!({ "endpoints": [bad] }))), None, "{bad}");
+        }
     }
 
     /// The server's reply is not signed. Without this setting it could give an old, genuine

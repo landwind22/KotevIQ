@@ -23,7 +23,7 @@ import { Button } from "../shared/ui/button";
 import { CodeInput, Field, FileInput, SelectInput, TextInput } from "../shared/ui/field";
 import { AlertIcon, BlockedIcon, LockIcon } from "../shared/ui/icons";
 import { InlineAlert, StatusRegion } from "../shared/ui/notice";
-import { ReferenceLibrary } from "./ReferenceLibrary";
+import { LibraryUpdateNotice, ReferenceLibrary } from "./ReferenceLibrary";
 import { RUNS_THE_BID, SCREEN_LABEL, SCREENS_BY_ROLE } from "./screens";
 import { DiagnosticLog, UpdateNotice, Updates } from "./ThisPcTools";
 
@@ -436,6 +436,7 @@ export function Shell() {
         </header>
         <SyncIntegrityBanner />
         <UpdateNotice />
+        <LibraryUpdateNotice />
         <main id="main" tabIndex={-1} className="flex-1 px-4 py-5 focus:outline-none md:px-6">
           <div className="mx-auto w-full max-w-[var(--shell-max-w)]">
             <Suspense fallback={<ScreenLoading />}>

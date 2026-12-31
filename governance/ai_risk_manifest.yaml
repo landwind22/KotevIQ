@@ -403,3 +403,57 @@ aibom_inventory:
       licence: contract, not a licence; must exclude retention and training
       version: unpinned
       hash: unset
+    - bom_ref: data-ref-uk-procurement-act-2023
+      type: data
+      name: UK Procurement Act 2023 (c. 54, Parts 1-4 & Schedules)
+      role: Reference Library v1 public legislation (United Kingdom, EN)
+      supplier: UK Parliament / legislation.gov.uk
+      licence: OGL-UK-3.0
+      version: v1
+      hash: sha256:49273129f1b35ca91fa3590afff4943e534b2622bc79575e7f18e5bbbc9c1944
+      note: Allowed for commercial and non-commercial use with attribution under OGL-UK-3.0; effective 2025-02-24.
+    - bom_ref: data-ref-eu-directive-2014-24-en
+      type: data
+      name: EU Public Procurement Directive 2014/24/EU (EN, Articles 1-73)
+      role: Reference Library v1 public legislation (European Union, EN)
+      supplier: Publications Office of the European Union (Cellar API)
+      licence: LicenseRef-EU-Commission-Decision-2011-833-EU
+      version: v1
+      hash: sha256:2e45cb5cc9b6bd70ab8710e692498cb0af6481e8dbbeb2e3fb854b5f3b0aff32
+      note: Allowed for commercial and non-commercial reuse with source acknowledgment; effective 2014-04-17.
+    - bom_ref: data-ref-eu-directive-2014-24-fr
+      type: data
+      name: Directive 2014/24/UE sur la passation des marchés publics (FR, Articles 1-73)
+      role: Reference Library v1 public legislation (European Union, FR)
+      supplier: Publications Office of the European Union (Cellar API)
+      licence: LicenseRef-EU-Commission-Decision-2011-833-EU
+      version: v1
+      hash: sha256:4c489143d1f702dd0994a8aca71495ff9511952728e6d2a682c78659a459efd6
+      note: Allowed for commercial and non-commercial reuse with source acknowledgment; effective 2014-04-17.
+    - bom_ref: data-ref-us-osha-29cfr1926-c
+      type: data
+      name: US OSHA 29 CFR 1926 Subpart C (Construction General Safety and Health)
+      role: Reference Library v1 public regulation (United States, EN)
+      supplier: US Electronic Code of Federal Regulations (eCFR)
+      licence: LicenseRef-US-Public-Domain-17-USC-105
+      version: v1
+      hash: sha256:cddd82a39d1c0f922f087fdb1f6fde62cf929bed832065f560e7ef0e16749953
+      note: Public domain US federal regulation; eCFR up to date as of 2026-12-28.
+    - bom_ref: data-ref-us-far-part14-2
+      type: data
+      name: US FAR 48 CFR Part 14 Subpart 14.2 (Solicitation of Bids / Sealed Bidding)
+      role: Reference Library v1 public regulation (United States, EN)
+      supplier: US Electronic Code of Federal Regulations (eCFR)
+      licence: LicenseRef-US-Public-Domain-17-USC-105
+      version: v1
+      hash: sha256:d02bb949538572fb6182ab267197f7d51593010d51af81c1ce4292ae72a4a5ef
+      note: Public domain US federal regulation; eCFR up to date as of 2026-12-28.
+    - bom_ref: data-ref-nigeria-ppa-2007
+      type: data
+      name: Nigeria Public Procurement Act 2007 (Act No. 14)
+      role: Reference Library v1 public legislation (Nigeria, EN)
+      supplier: Federal Republic of Nigeria (NGF Digital Repository copy)
+      licence: LicenseRef-Nigeria-Copyright-Act-2022-s3-1-b
+      version: v1
+      hash: sha256:ae98a558517c1d642764216b1f0430bdefc591133af880aac716fcf7262358d5
+      note: Official legislative text ineligible for copyright under Nigerian Copyright Act 2022 s.3(1)(b); commenced 2007-06-04.

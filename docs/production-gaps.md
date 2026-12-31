@@ -3,7 +3,7 @@
 KotevIQ is not ready for production, and not yet ready for a pilot on a real tender. This page lists
 what is missing, how each gap was found, who can close it, and what closes it.
 
-It describes 31 December 2026: `main` after French extraction, principled evaluation cleanup, and hosted team objects (G-37 and G-36 closed; G-05 open). The end of this page
+It describes 31 December 2026: `main` after French extraction, principled evaluation cleanup, hosted team objects, and Reference Library v1 + signed update notices (G-37, G-36, and G-40 closed; G-05 open). The end of this page
 names the closed gaps.
 
 **Who** names the only party that can finish the gap. "Owner" is the repository owner or a founder.
@@ -50,7 +50,6 @@ names the closed gaps.
 | G-35 | **The app does not quote a draft that is a Word or PDF file.** Beside a suggestion, the Authority reads the closest paragraph of a typed draft. For a file, the screen says that it cannot quote it, and the Authority has to open it | `passage` in `apps/desktop/src-tauri/src/lead_passage.rs` reads typed text and nothing else | Engineering | The worker reads such a draft, and the paragraph closest to the clause stands beside the suggestion |
 | G-38 | **The trail of decisions does not move to a new PC of the Authority.** What the Authority rejected or took back, and what was accepted since the last release, stands only on the PC where it was decided. The texts of a release and their reasons are in the signed event and move with the tender | `suggestion_decision` in `crates/kotev-store/migrations/0025_why_a_suggestion_was_decided.sql` is a local table; [how to replace the Authority's PC](runbooks/replace-the-authority-pc.md) copies no store | Engineering | A test hands the role over, and the list of changes on the new PC shows a text that was rejected on the old one |
 | G-39 | **A search does not say that a policy has a newer version.** Two versions of a policy in the searched folders look alike, and the older one can come first (FR-13). The dates that a passage states are shown | `judge` in `apps/desktop/src-tauri/src/reuse.rs` passes `superseded: false`, because nothing on the PC compares two files | Engineering | A search marks the older of two versions of one policy, and a test shows it |
-| G-40 | **Each PC gets a new Reference Library by hand.** The vendor sends a file, and each person installs it. A PC with an older library, or with none, does not know that a newer one exists. No library is made yet: somebody has to choose the sources and check their licences | [ADR-0093](adr/ADR-0093-the-reference-library-is-one-signed-file-that-is-searched-apart-and-never-counts-as-proof.md) | Owner for the sources, engineering for the delivery | The first library is signed, and a PC says when a newer one exists |
 
 ## Left out on purpose
 
@@ -96,6 +95,7 @@ cargo run -p kotev-eval -- --set full
 ```
 
 When a gap closes, delete its row in the pull request that closes it, and keep the other IDs as they are.
+G-40 (Reference Library v1 and newer-library notification) is closed: `reference-library/v1/` curates six verbatim open-licensed official EN/FR sources (UK Procurement Act 2023, EU Directive 2014/24/EU EN & FR, US OSHA 29 CFR 1926 Subpart C, US FAR Part 14 Subpart 14.2, and Nigeria Public Procurement Act 2007), recorded in `governance/ai_risk_manifest.yaml` and verified with `kotev-licence library --notice-out` and `verify-library`; signed `LibraryNotice` bundles announce newer libraries via HTTPS (no org/tender/device headers), a bundled file, or a shared-folder notice file without syncing libraries or bypassing vendor verification.
 G-36 (hosted Bid Manager reminders, standby delivery, and offered passages) is closed: hosted Work Packs carry signed immutable `Offers`, `AlertAddress`, `StandbyPc`, `StandbyDelivery` (with Authority-only `DELETE` on clear), and tender-sealed `ReminderAttempts` objects (`kotev-crypto::team_objects`), with strict caller-signer binding on `PUT` and Work Pack membership checks on standby targets; verified by `services/workpack-api/tests/{client_contract,ciphertext_only}.rs` and isolated per-PC tests in `apps/desktop/src-tauri/tests/hosted_place.rs`.
 G-37 (requirements were read in English only) is closed: `crates/kotev-sectionalizer` now extracts French obligations, disqualifications, checklists (distinguishing French `"O"` = *Obligatoire* from English `"O"` = *Optional*), addendum instructions and five-department routing, verified by `crates/kotev-sectionalizer/tests/french.rs` and an external World Bank French tender (`r02-wb-travaux-fr`, `0/16` → `15/16` mandatory recall, `4/16` → `14/16` answers).
 G-10 (GitHub started no CI job) is closed: the account runs jobs again since 27 December 2026.
