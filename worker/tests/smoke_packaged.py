@@ -1,6 +1,7 @@
-"""Asks the packaged worker for each thing the app needs, and fails when one is missing.
+"""Smoke-tests the packaged worker and verifies Pillow's ImageMath modules are excluded.
 
-Usage, from `worker`, with Docling installed: python tests/smoke_packaged.py dist/kotev-worker/kotev-worker
+Usage, from `worker`, with Docling and `--group packaging` installed:
+python tests/smoke_packaged.py dist/kotev-worker/kotev-worker
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ from typing import Any
 import pdf_samples
 
 CLAUSE = "The contractor shall hold a valid ISO 9001 certificate."
+FORBIDDEN_PILLOW_MODULES: tuple[str, ...] = ("PIL.ImageMath", "PIL._imagingmath")
+FORBIDDEN_PILLOW_MARKERS: tuple[str, ...] = ("imagemath", "_imagingmath")
 PAGE: list[pdf_samples.Line] = [
     (72, 770, 20, "Invitation to Tender 2027-014"),
     (72, 720, 15, "4 Quality and safety"),
@@ -43,6 +46,41 @@ def samples(folder: Path) -> list[Path]:
     return files
 
 
+def _is_forbidden_pillow_name(name: str) -> bool:
+    lowered = name.lower()
+    return any(marker in lowered for marker in FORBIDDEN_PILLOW_MARKERS)
+
+
+def assert_no_pillow_imagemath_files(bundle_dir: Path) -> None:
+    found = sorted(
+        str(path.relative_to(bundle_dir))
+        for path in bundle_dir.rglob("*")
+        if _is_forbidden_pillow_name(path.name)
+    )
+    if found:
+        raise SystemExit(f"packaged worker still contains forbidden Pillow ImageMath files: {found}")
+
+
+def assert_no_pillow_imagemath_in_archive(worker: Path) -> None:
+    binary = worker if worker.is_file() else worker.with_name(f"{worker.name}.exe")
+    if not binary.is_file():
+        raise SystemExit(f"packaged worker binary not found: {worker}")
+    from PyInstaller.archive.readers import CArchiveReader  # noqa: PLC0415
+
+    archive: Any = CArchiveReader(str(binary))
+    leaked = sorted(name for name in archive.toc if _is_forbidden_pillow_name(name))
+    modules: set[str] = set()
+    for name, entry in archive.toc.items():
+        if entry[-1] in ("z", b"z"):
+            embedded: Any = archive.open_embedded_archive(name)
+            modules.update(embedded.toc.keys())
+    if "PIL.Image" not in modules:
+        raise SystemExit(f"packaged worker PYZ is missing PIL.Image; inspected {len(modules)} modules")
+    leaked.extend(sorted(mod for mod in modules if _is_forbidden_pillow_name(mod)))
+    if leaked:
+        raise SystemExit(f"packaged worker archive contains forbidden Pillow entries: {leaked}")
+
+
 def main() -> None:
     worker = Path(sys.argv[1]).resolve()
     with tempfile.TemporaryDirectory() as folder:
@@ -65,6 +103,9 @@ def main() -> None:
                 name = Path(str(params.get("path", ""))).name
                 print(f"{method} {name}: ok, {time.monotonic() - started:.1f} s", flush=True)
             process.stdin.close()
+    assert_no_pillow_imagemath_files(worker.parent)
+    assert_no_pillow_imagemath_in_archive(worker)
+    print("packaging check: PIL.ImageMath and PIL._imagingmath excluded", flush=True)
 
 
 if __name__ == "__main__":

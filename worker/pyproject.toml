@@ -80,6 +80,10 @@ module = ["docling.*", "docling_core.*", "pypdfium2.*", "PIL.*", "openpyxl.*", "
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
+module = ["PyInstaller.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
 module = ["jsonschema.*"]
 ignore_missing_imports = true
 
