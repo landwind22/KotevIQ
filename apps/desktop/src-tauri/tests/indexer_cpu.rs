@@ -18,7 +18,9 @@ fn uc_03_background_indexing_stays_under_twenty_percent_cpu() {
     let allowed = root.path().join("Projects");
     fs::create_dir_all(&allowed).unwrap();
     for n in 0..160 {
-        fs::write(allowed.join(format!("note-{n}.md")), format!("Heritage note {n} about ISO 9001.")).unwrap();
+        let body =
+            format!("Heritage note {n} about ISO 9001 quality management and environmental compliance.\n").repeat(64);
+        fs::write(allowed.join(format!("note-{n}.md")), body).unwrap();
     }
     let store = Store::open_in_memory(Arc::new(FakeDigest)).unwrap();
     let now = UtcMillis::new(1_800_000_000_000).unwrap();

@@ -1382,8 +1382,8 @@ impl App {
         let tenders = KnownTenders { documents: BTreeSet::new(), ..self.known_tenders(tender_id, &state)? };
         let (mut passages, used_vector) = if trimmed.is_empty() {
             (Passages::default(), false)
-        } else if let Some(client) = embedder.as_ref() {
-            let measured = TelemetryEmbedder::new(client, self);
+        } else if let Some((client, pid)) = embedder.as_ref() {
+            let measured = TelemetryEmbedder::new(client, self, *pid);
             match self.find_passages(Some(&measured as &dyn Embedder), trimmed, &tenders) {
                 Ok(passages) => (passages, true),
                 Err(_) => (self.find_passages(None, trimmed, &tenders)?, false),

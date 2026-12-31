@@ -260,6 +260,23 @@ def test_digit_runs_preserve_standalone_numbers_next_to_digit_led_words() -> Non
     assert redact("part ABC123456789XYZ", detector).count == 0
 
 
+def test_narrow_no_break_space_french_typography_is_redacted() -> None:
+    detector = RuleBasedDetector()
+    nnbsp = "\u202f"
+    assert redact(f"4111{nnbsp}1111{nnbsp}1111{nnbsp}1111", detector) == pii.Redaction("[CREDIT_CARD]", 1)
+    assert redact(
+        f"FR14{nnbsp}2004{nnbsp}1010{nnbsp}0505{nnbsp}0001{nnbsp}3M02{nnbsp}606", detector
+    ) == pii.Redaction("[IBAN]", 1)
+    assert redact(f"06{nnbsp}12{nnbsp}34{nnbsp}56{nnbsp}78", detector) == pii.Redaction("[PHONE]", 1)
+    assert redact(f"1{nnbsp}85{nnbsp}05{nnbsp}78{nnbsp}006{nnbsp}084{nnbsp}91", detector) == pii.Redaction(
+        "[FR_NIR]", 1
+    )
+    assert redact(f"123{nnbsp}456{nnbsp}789", detector) == pii.Redaction("[NUMBER]", 1)
+    assert redact(f"06{nnbsp}12{nnbsp}34{nnbsp}56{nnbsp}78\u00a0end", detector) == pii.Redaction(
+        "[PHONE]\u00a0end", 1
+    )
+
+
 @pytest.mark.parametrize(
     "hostile",
     [

@@ -190,11 +190,12 @@ struct EvalReportInput {
 pub(crate) struct TelemetryGenerator<'a, G: ?Sized> {
     inner: &'a G,
     app: &'a App,
+    server_pid: Option<u32>,
 }
 
 impl<'a, G: ?Sized> TelemetryGenerator<'a, G> {
-    pub(crate) const fn new(inner: &'a G, app: &'a App) -> Self {
-        Self { inner, app }
+    pub(crate) const fn new(inner: &'a G, app: &'a App, server_pid: Option<u32>) -> Self {
+        Self { inner, app, server_pid }
     }
 }
 
@@ -239,7 +240,7 @@ impl<G: TextGenerator + ?Sized> TextGenerator for TelemetryGenerator<'_, G> {
             duration_ms,
             ttft_ms: None,
             error_type,
-            rss_mib: process_rss_mib(self.app.generator_pid()),
+            rss_mib: process_rss_mib(self.server_pid),
         });
         result
     }
@@ -248,11 +249,12 @@ impl<G: TextGenerator + ?Sized> TextGenerator for TelemetryGenerator<'_, G> {
 pub(crate) struct TelemetryEmbedder<'a, E: ?Sized> {
     inner: &'a E,
     app: &'a App,
+    server_pid: Option<u32>,
 }
 
 impl<'a, E: ?Sized> TelemetryEmbedder<'a, E> {
-    pub(crate) const fn new(inner: &'a E, app: &'a App) -> Self {
-        Self { inner, app }
+    pub(crate) const fn new(inner: &'a E, app: &'a App, server_pid: Option<u32>) -> Self {
+        Self { inner, app, server_pid }
     }
 }
 
@@ -274,7 +276,7 @@ impl<E: Embedder + ?Sized> Embedder for TelemetryEmbedder<'_, E> {
             duration_ms,
             ttft_ms: None,
             error_type,
-            rss_mib: process_rss_mib(self.app.embedder_pid()),
+            rss_mib: process_rss_mib(self.server_pid),
         });
         result
     }
@@ -710,14 +712,15 @@ mod tests {
         )
         .unwrap();
         assert_eq!(process_rss_mib(None), None);
-        app.attach_mode_a(
+        app.attach_mode_a_with_pids(
             Some("http://127.0.0.1:1/".to_owned()),
             Some("Phi-4-mini-instruct-Q4_K_M.gguf"),
+            Some(std::process::id()),
             Some("http://127.0.0.1:2/".to_owned()),
+            Some(std::process::id()),
             "session-key".to_owned(),
         );
-        app.attach_mode_a_pids(Some(std::process::id()), Some(std::process::id()));
-        let generator = TelemetryGenerator::new(&FakeGen, &app);
+        let generator = TelemetryGenerator::new(&FakeGen, &app, Some(std::process::id()));
         let req = GenerationRequest {
             system: "sys prompt".to_owned(),
             user: "secret tender prose".to_owned(),
@@ -725,7 +728,7 @@ mod tests {
             max_tokens: 32,
         };
         assert!(generator.generate_json(&req).is_ok());
-        let emb = TelemetryEmbedder::new(&FakeEmb, &app);
+        let emb = TelemetryEmbedder::new(&FakeEmb, &app, Some(std::process::id()));
         assert!(emb.embed(&["secret heritage chunk"]).is_ok());
 
         let summary = app.store.ai_telemetry_summary().unwrap();

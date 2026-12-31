@@ -485,7 +485,7 @@ fn uc_08_a_suggestion_keeps_every_passage_it_was_checked_against_and_its_decisio
             }
             count
         });
-        while !wrote_once.load(Ordering::Acquire) {
+        while !wrote_once.load(Ordering::Acquire) && !task.is_finished() {
             thread::yield_now();
         }
         let is_torn = || {

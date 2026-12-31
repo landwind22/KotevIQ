@@ -431,10 +431,9 @@ pub struct App {
     data_dir: PathBuf,
     pub(crate) place: Arc<WorkPackPlace>,
     pub(crate) library_notice_url: Option<String>,
-    embedder_url: Mutex<Option<String>>,
-    generator_url: Mutex<Option<String>>,
+    embedder_url: Mutex<(Option<String>, Option<u32>)>,
+    generator_url: Mutex<(Option<String>, Option<u32>)>,
     generator_model: Mutex<Option<String>>,
-    mode_a_pids: Mutex<(Option<u32>, Option<u32>)>,
     mode_a_key: Mutex<Option<zeroize::Zeroizing<String>>>,
     /// The generation server answers one request at a time. A request that waited there would use up its own
     /// time limit, so it waits here.
@@ -587,10 +586,9 @@ impl App {
             data_dir: config.data_dir.clone(),
             place,
             library_notice_url,
-            embedder_url: Mutex::new(embedder_url),
-            generator_url: Mutex::new(generator_url),
+            embedder_url: Mutex::new((embedder_url, None)),
+            generator_url: Mutex::new((generator_url, None)),
             generator_model: Mutex::new(None),
-            mode_a_pids: Mutex::new((None, None)),
             mode_a_key: Mutex::new(None),
             model_turn: Mutex::new(()),
             bid_text: Mutex::new(()),
@@ -1578,7 +1576,8 @@ impl App {
         }
         let worker = self.worker_client();
         let embedder = self.embedder_client();
-        let measured_embedder = embedder.as_ref().map(|e| crate::analytics::TelemetryEmbedder::new(e, self));
+        let measured_embedder =
+            embedder.as_ref().map(|(e, pid)| crate::analytics::TelemetryEmbedder::new(e, self, *pid));
         let summary = index_selected_folders(
             self.store.as_ref(),
             worker.as_ref().map(|w| w as &dyn kotev_app::ports::DocumentParser),
@@ -1618,7 +1617,8 @@ impl App {
         let now = self.clock.now();
         let worker = self.worker_client();
         let embedder = self.embedder_client();
-        let measured_embedder = embedder.as_ref().map(|e| crate::analytics::TelemetryEmbedder::new(e, self));
+        let measured_embedder =
+            embedder.as_ref().map(|(e, pid)| crate::analytics::TelemetryEmbedder::new(e, self, *pid));
         let summary = crate::indexer::index_changed_file(
             self.store.as_ref(),
             worker.as_ref().map(|w| w as &dyn kotev_app::ports::DocumentParser),
@@ -2026,22 +2026,22 @@ impl App {
         embedder_url: Option<String>,
         session_key: String,
     ) {
-        *self.generator_url.lock().unwrap_or_else(PoisonError::into_inner) = generator_url;
+        self.attach_mode_a_with_pids(generator_url, generator_model, None, embedder_url, None, session_key);
+    }
+
+    pub fn attach_mode_a_with_pids(
+        &self,
+        generator_url: Option<String>,
+        generator_model: Option<&str>,
+        generator_pid: Option<u32>,
+        embedder_url: Option<String>,
+        embedder_pid: Option<u32>,
+        session_key: String,
+    ) {
+        *self.generator_url.lock().unwrap_or_else(PoisonError::into_inner) = (generator_url, generator_pid);
         *self.generator_model.lock().unwrap_or_else(PoisonError::into_inner) = generator_model.map(str::to_owned);
-        *self.embedder_url.lock().unwrap_or_else(PoisonError::into_inner) = embedder_url;
+        *self.embedder_url.lock().unwrap_or_else(PoisonError::into_inner) = (embedder_url, embedder_pid);
         *self.mode_a_key.lock().unwrap_or_else(PoisonError::into_inner) = Some(zeroize::Zeroizing::new(session_key));
-    }
-
-    pub fn attach_mode_a_pids(&self, generator_pid: Option<u32>, embedder_pid: Option<u32>) {
-        *self.mode_a_pids.lock().unwrap_or_else(PoisonError::into_inner) = (generator_pid, embedder_pid);
-    }
-
-    pub(crate) fn generator_pid(&self) -> Option<u32> {
-        self.mode_a_pids.lock().unwrap_or_else(PoisonError::into_inner).0
-    }
-
-    pub(crate) fn embedder_pid(&self) -> Option<u32> {
-        self.mode_a_pids.lock().unwrap_or_else(PoisonError::into_inner).1
     }
 
     pub(crate) fn generator_model_name(&self) -> String {
@@ -2059,17 +2059,17 @@ impl App {
         std::env::var(API_KEY_ENV).ok().filter(|k| !k.is_empty())
     }
 
-    pub(crate) fn embedder_client(&self) -> Option<LlamaClient> {
-        let url = self.embedder_url.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
+    pub(crate) fn embedder_client(&self) -> Option<(LlamaClient, Option<u32>)> {
+        let (url, pid) = self.embedder_url.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let key = ApiKey::new(self.mode_a_secret()?).ok()?;
-        LlamaClient::new(&url, key, Duration::from_secs(60)).ok()
+        Some((LlamaClient::new(&url?, key, Duration::from_secs(60)).ok()?, pid))
     }
 
     /// None while no local model runs. `timeout` bounds each whole request.
-    pub(crate) fn generator_client(&self, timeout: Duration) -> Option<LlamaClient> {
-        let url = self.generator_url.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
+    pub(crate) fn generator_client(&self, timeout: Duration) -> Option<(LlamaClient, Option<u32>)> {
+        let (url, pid) = self.generator_url.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let key = ApiKey::new(self.mode_a_secret()?).ok()?;
-        LlamaClient::new(&url, key, timeout).ok()
+        Some((LlamaClient::new(&url?, key, timeout).ok()?, pid))
     }
 
     pub(crate) fn last_synced_at(&self) -> PortResult<Option<UtcMillis>> {

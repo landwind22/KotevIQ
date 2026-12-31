@@ -150,7 +150,7 @@ impl App {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
         }
-        let model = self.generator_client(DRAFT_TIMEOUT).ok_or(UNAVAILABLE)?;
+        let (model, model_pid) = self.generator_client(DRAFT_TIMEOUT).ok_or(UNAVAILABLE)?;
         let (state, requirement) = self.wants_a_suggestion(tender_id, req_id)?;
         let elsewhere = self.known_tenders(tender_id, &state)?;
         let (candidates, without) = self.proofs(tender_id, &state, &requirement, &elsewhere)?;
@@ -165,7 +165,7 @@ impl App {
             policy: &self.store.org_policy()?,
             today: state.today(self.clock.now()),
         };
-        let measured = TelemetryGenerator::new(&model, self);
+        let measured = TelemetryGenerator::new(&model, self, model_pid);
         let outcome = match polish(&request, &measured, self.ids.as_ref()) {
             // Minutes have passed. The index may be wiped by now or an offer withdrawn, and a suggestion keeps passages.
             Ok(Polished::Suggested(_)) if !self.still_there(tender_id, &candidates)? => {
@@ -335,7 +335,7 @@ impl App {
         tenders: &KnownTenders,
     ) -> Result<(Vec<IndexedChunk>, WithoutFiles), CommandError> {
         let embedder = self.embedder_client();
-        let measured = embedder.as_ref().map(|client| TelemetryEmbedder::new(client, self));
+        let measured = embedder.as_ref().map(|(client, pid)| TelemetryEmbedder::new(client, self, *pid));
         let by_meaning =
             measured.as_ref().and_then(|client| self.find_passages(Some(client as &dyn Embedder), query, tenders).ok());
         let mut passages = match by_meaning {

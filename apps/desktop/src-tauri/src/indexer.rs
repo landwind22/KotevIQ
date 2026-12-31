@@ -250,6 +250,7 @@ struct FolderIndexer<'a> {
     now: UtcMillis,
     limits: &'a RunLimits<'a>,
     cpu: CpuBudget,
+    active_since: Instant,
     max_files: u32,
     stopped: bool,
     pending: Vec<PendingFile>,
@@ -257,6 +258,25 @@ struct FolderIndexer<'a> {
 }
 
 impl FolderIndexer<'_> {
+    fn concurrency(&self) -> u32 {
+        if self.parser.is_some() || self.embedder.is_some() { self.cpu.external_concurrency() } else { 1 }
+    }
+
+    fn pace_active(&mut self, min_rest: Duration) -> ControlFlow<()> {
+        let work = self.active_since.elapsed();
+        let concurrency = self.concurrency();
+        if self.cpu.rest_duration(work, concurrency) < min_rest {
+            return ControlFlow::Continue(());
+        }
+        let flow = self.cpu.pace(work, concurrency, self.limits.stop);
+        self.active_since = Instant::now();
+        if flow.is_break() {
+            self.stopped = true;
+            self.summary.ended_early = true;
+        }
+        flow
+    }
+
     fn is_over(&mut self) -> bool {
         let stop_now = (self.limits.stop)();
         self.stopped |= stop_now;
@@ -309,9 +329,6 @@ impl FolderIndexer<'_> {
     /// True when this read every folder under `root` that the rules allow.
     fn walk_root(&mut self, root: &Root, seen: &mut BTreeSet<PathBuf>) -> bool {
         let mut seen_whole = true;
-        let mut unpaced_work = Duration::ZERO;
-        let concurrency =
-            if self.parser.is_some() || self.embedder.is_some() { self.cpu.external_concurrency() } else { 1 };
         let mut stack: Vec<(PathBuf, usize)> = vec![(root.path.clone(), 0)];
         while let Some((dir, depth)) = stack.pop() {
             let Ok(entries) = fs::read_dir(&dir) else {
@@ -337,35 +354,14 @@ impl FolderIndexer<'_> {
                     }
                 } else if ft.is_file() {
                     seen.insert(path.clone());
-                    let before = Instant::now();
-                    let pending_before = self.pending.len();
-                    let failed_before = self.summary.files_failed;
-                    let locked_before = self.summary.files_locked;
                     if self.index_one_file(root.folder_id, &path).is_err() {
                         self.summary.files_failed = self.summary.files_failed.saturating_add(1);
                     }
-                    unpaced_work = unpaced_work.saturating_add(before.elapsed());
-                    let did_work = self.pending.len() != pending_before
-                        || self.summary.files_failed != failed_before
-                        || self.summary.files_locked != locked_before;
-                    let every_eighth = self.summary.files_scanned > 0 && self.summary.files_scanned.is_multiple_of(8);
-                    if (did_work || every_eighth)
-                        && self.cpu.pace(std::mem::take(&mut unpaced_work), concurrency, self.limits.stop).is_break()
-                    {
-                        self.stopped = true;
-                        self.summary.ended_early = true;
-                        return false;
-                    }
+                }
+                if self.pace_active(Duration::from_millis(5)).is_break() {
+                    return false;
                 }
             }
-        }
-        if !unpaced_work.is_zero()
-            && !self.is_over()
-            && self.cpu.pace(unpaced_work, concurrency, self.limits.stop).is_break()
-        {
-            self.stopped = true;
-            self.summary.ended_early = true;
-            return false;
         }
         seen_whole
     }
@@ -514,7 +510,7 @@ impl FolderIndexer<'_> {
             return self.forget_text_of(path, stamp);
         }
         let texts: Vec<&str> = chunks.iter().map(|chunk| chunk.text.as_str()).collect();
-        let embeddings = embed_sub_batched(self.embedder, &texts);
+        let embeddings = embed_sub_batched(self.embedder, &texts, self.limits.stop);
         let owned_chunks: Vec<OwnedChunk> = chunks
             .into_iter()
             .zip(embeddings)
@@ -567,13 +563,20 @@ fn resolve_folder_id(rule: &HeritageFolderRule) -> Uuid7 {
     Uuid7::from_parts(ts_ms, &rand)
 }
 
-fn embed_sub_batched(embedder: Option<&dyn Embedder>, chunks: &[&str]) -> Vec<Option<Vec<f32>>> {
+fn embed_sub_batched(
+    embedder: Option<&dyn Embedder>,
+    chunks: &[&str],
+    stop: &dyn Fn() -> bool,
+) -> Vec<Option<Vec<f32>>> {
     let Some(client) = embedder else {
         return vec![None; chunks.len()];
     };
     let mut out = vec![None; chunks.len()];
     let mut start = 0;
     while start < chunks.len() {
+        if stop() {
+            break;
+        }
         let mut end = start;
         let mut chars = 0usize;
         while end < chunks.len() && end - start < EMBED_MAX_CHUNKS {
@@ -618,6 +621,7 @@ fn index_selected_folders_capped(
     limits: &RunLimits<'_>,
     max_files: u32,
 ) -> PortResult<IndexSummary> {
+    let active_since = Instant::now();
     let rules = store.heritage_folders()?;
     let mut indexer = FolderIndexer {
         store,
@@ -629,19 +633,31 @@ fn index_selected_folders_capped(
         now,
         limits,
         cpu: CpuBudget::new(limits.max_cpu_percent),
+        active_since,
         max_files,
         stopped: false,
         pending: Vec::with_capacity(SQLITE_BATCH_FILES),
         summary: IndexSummary::default(),
     };
     indexer.walk();
-    let mut summary = indexer.summary;
     forget_what_left_since(store, &rules, limits.folder_list)?;
+    if !indexer.stopped {
+        if (limits.stop)() {
+            indexer.stopped = true;
+            indexer.summary.ended_early = true;
+        } else {
+            let _ = indexer.pace_active(Duration::ZERO);
+        }
+    }
+    let mut summary = indexer.summary;
     if !indexer.stopped
-        && !(limits.stop)()
         && let Some(embedder) = embedder
     {
-        summary.ended_early |= fill_missing_vectors(store, embedder, limits)?.is_break();
+        if (limits.stop)() {
+            summary.ended_early = true;
+        } else {
+            summary.ended_early |= fill_missing_vectors(store, embedder, limits)?.is_break();
+        }
     }
     Ok(summary)
 }
@@ -655,15 +671,18 @@ fn fill_missing_vectors(store: &Store, embedder: &dyn Embedder, limits: &RunLimi
         }
         let started = Instant::now();
         let texts: Vec<&str> = batch.iter().map(|(_, text)| text.as_str()).collect();
-        let vectors = embed_sub_batched(Some(embedder), &texts);
+        let vectors = embed_sub_batched(Some(embedder), &texts, limits.stop);
         let answered: Vec<(i64, Vec<f32>)> =
             batch.iter().zip(vectors).filter_map(|((rowid, _), vector)| Some((*rowid, vector?))).collect();
         store.add_chunk_vectors(&answered)?;
-        if answered.is_empty() {
-            break;
+        if (limits.stop)() {
+            return Ok(ControlFlow::Break(()));
         }
         if cpu.pace(started.elapsed(), cpu.external_concurrency(), limits.stop).is_break() {
             return Ok(ControlFlow::Break(()));
+        }
+        if answered.is_empty() {
+            break;
         }
     }
     Ok(ControlFlow::Continue(()))
@@ -693,6 +712,7 @@ pub fn index_changed_file(
         now,
         limits: &limits,
         cpu: CpuBudget::new(None),
+        active_since: Instant::now(),
         max_files: MAX_FILES_PER_PASS,
         stopped: false,
         pending: Vec::with_capacity(1),
@@ -815,6 +835,48 @@ mod tests {
         assert!(fill_missing_vectors(&store, &model, &stop_after_one).unwrap().is_break());
         assert_eq!(model.asked.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert_eq!(store.chunks_without_vectors(100).unwrap().len(), 12);
+    }
+
+    #[test]
+    fn uc_03_embed_sub_batched_stops_before_next_request_and_backfill_paces_failures() {
+        struct SlowFail;
+        impl Embedder for SlowFail {
+            fn embed(&self, _: &[&str]) -> PortResult<Vec<Vec<f32>>> {
+                std::thread::sleep(Duration::from_millis(25));
+                Err(kotev_app::ports::PortError::new(kotev_app::ports::PortErrorKind::Unavailable, "timeout"))
+            }
+        }
+        let model = Model { answers: true, asked: 0.into() };
+        let cjk = "中".repeat(1_200);
+        let chunks: Vec<&str> = vec![cjk.as_str(); 4];
+        let out =
+            embed_sub_batched(Some(&model), &chunks, &|| model.asked.load(std::sync::atomic::Ordering::Relaxed) >= 1);
+        assert_eq!(model.asked.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(out.iter().filter(|v| v.is_some()).count(), 1);
+        let store = Store::open_in_memory(Arc::new(FakeDigest)).unwrap();
+        let now = UtcMillis::new(1_800_000_000_000).unwrap();
+        let ids = SeqIds::from(1);
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("f.md"), "ISO 9001 quality management.").unwrap();
+        let folder = fs::canonicalize(root.path()).unwrap().to_string_lossy().into_owned();
+        store.save_heritage_folder_with_id(Some(&ids.next().to_string()), &folder, FolderRuleKind::Allow, now).unwrap();
+        let without_text = FilesWithoutText::default();
+        let uncapped = RunLimits {
+            stop: &|| false,
+            without_text: &without_text,
+            folder_list: &Mutex::default(),
+            max_cpu_percent: None,
+        };
+        index_selected_folders(&store, None, None, &ids, now, &uncapped).unwrap();
+        let capped = RunLimits {
+            stop: &|| false,
+            without_text: &without_text,
+            folder_list: &Mutex::default(),
+            max_cpu_percent: Some(15),
+        };
+        let started = Instant::now();
+        assert!(fill_missing_vectors(&store, &SlowFail, &capped).unwrap().is_continue());
+        assert!(started.elapsed() >= Duration::from_millis(120), "elapsed {:?}", started.elapsed());
     }
 
     #[test]

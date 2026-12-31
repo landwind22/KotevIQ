@@ -68,6 +68,7 @@ class RuleBasedDetector:
     """
 
     def detect(self, text: str) -> list[Span]:
+        text = text.replace("\u00a0", " ").replace("\u202f", " ")
         spans = [Span(m.start(), m.end(), "email") for m in _EMAIL.finditer(text)]
         spans += [Span(m.start(), m.end(), "ip_address") for m in _IPV4.finditer(text)]
         spans += [Span(m.start(), m.end(), "phone") for m in _FR_PHONE.finditer(text)]

@@ -806,4 +806,68 @@ mod tests {
         );
         assert_eq!(fts_expression("  ***  "), None);
     }
+
+    #[test]
+    fn rotated_binary_code_beats_raw_sign_bits_on_anisotropic_cone() {
+        let mut e1 = [0.0_f32; EMBEDDING_DIM];
+        e1[1] = 1.0;
+        let expected_byte = if RADEMACHER_SIGNS[1] > 0.0 { 0x55_u8 } else { 0xAA_u8 };
+        assert_eq!(rotated_binary_code(&e1), [expected_byte; CODE_BYTES]);
+
+        let mut seed = 0x5EED_CAFE_u64;
+        let mut next = || -> f32 {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            f32::from(i16::from_ne_bytes([seed.to_be_bytes()[0], seed.to_be_bytes()[1]])) / 32_768.0
+        };
+        let hamming = |a: &[u8; CODE_BYTES], b: &[u8; CODE_BYTES]| -> u32 {
+            a.iter().zip(b).map(|(x, y)| (x ^ y).count_ones()).sum()
+        };
+        let raw_code = |v: &[f32]| -> [u8; CODE_BYTES] {
+            let mut code = [0_u8; CODE_BYTES];
+            for (i, &x) in v.iter().enumerate() {
+                if x > 0.0 {
+                    code[i >> 3] |= 1_u8 << (i & 7);
+                }
+            }
+            code
+        };
+        let cosine = |a: &[f32], b: &[f32]| -> f64 {
+            let dot = |x: &[f32], y: &[f32]| x.iter().zip(y).map(|(u, w)| f64::from(*u) * f64::from(*w)).sum::<f64>();
+            dot(a, b) / (dot(a, a) * dot(b, b)).sqrt()
+        };
+        let dir: Vec<f32> = (0..EMBEDDING_DIM).map(|_| next() * 0.45).collect();
+        let make = |base: f32, noise: f32, next_val: &mut dyn FnMut() -> f32, use_dir: bool| -> Vec<f32> {
+            (0..EMBEDDING_DIM)
+                .map(|d| {
+                    let outlier = if d < 16 { 6.0 } else { 0.0 };
+                    let topic = if use_dir { dir[d] } else { 0.0 };
+                    base + outlier + topic + next_val() * noise
+                })
+                .collect()
+        };
+        let query = make(1.0, 0.05, &mut next, true);
+        assert_eq!(raw_code(&query), [0xFF; CODE_BYTES]);
+        let mut corpus: Vec<Vec<f32>> = Vec::with_capacity(2_000);
+        for _ in 0..1_985 {
+            corpus.push(make(1.0, 0.45, &mut next, false));
+        }
+        for _ in 0..15 {
+            corpus.push(make(1.0, 0.08, &mut next, true));
+        }
+        let mut exact: Vec<(f64, usize)> = corpus.iter().enumerate().map(|(i, v)| (cosine(&query, v), i)).collect();
+        exact.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let truth: BTreeSet<usize> = exact.iter().take(15).map(|(_, i)| *i).collect();
+
+        let recall_for = |encode: &dyn Fn(&[f32]) -> [u8; CODE_BYTES]| -> usize {
+            let qc = encode(&query);
+            let mut ranked: Vec<(u32, usize)> =
+                corpus.iter().enumerate().map(|(i, v)| (hamming(&encode(v), &qc), i)).collect();
+            ranked.sort_unstable();
+            ranked.iter().take(50).filter(|(_, i)| truth.contains(i)).count()
+        };
+        let rotated_hits = recall_for(&rotated_binary_code);
+        let raw_hits = recall_for(&raw_code);
+        assert_eq!(raw_hits, 0);
+        assert!(rotated_hits >= 10, "rotated {rotated_hits}/15 should beat raw {raw_hits}/15");
+    }
 }
