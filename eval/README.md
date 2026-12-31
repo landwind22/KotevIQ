@@ -467,15 +467,17 @@ free of question-specific entries:
 |---|---|---|---|---|---|---|
 | t01 (synthetic) | 27/27 (100.0%) | 37/37 (100.0%) | 8/8 | 0 | 39/46 (84.8%) | 29/39 (74.4%) |
 | t02 (synthetic) | 28/28 (100.0%) | 34/34 (100.0%) | 8/8 | 0 | 38/47 (80.9%) | 20/38 (52.6%) |
-| t03 (synthetic) | 20/26 (76.9%) | 37/37 (100.0%) | 7/7 | 0 | 39/44 (88.6%) | 28/39 (71.8%) |
-| All | 75/81 (92.6%) | 108/108 (100.0%) | 23/23 | 0 | 116/137 (84.7%) | 77/116 (66.4%) |
+| t03 (synthetic) | 22/26 (84.6%) | 37/37 (100.0%) | 7/7 | 0 | 39/44 (88.6%) | 28/39 (71.8%) |
+| All | 77/81 (95.1%) | 108/108 (100.0%) | 23/23 | 0 | 116/137 (84.7%) | 77/116 (66.4%) |
 
-**The synthetic run still exits 1 because `t03` is below 90%.** Statistics:
-`answers_95ci=[84.8%, 96.6%]`, `mand_recall_95ci=[96.6%, 100.0%]`, `macro_f1=68.1%`,
-`brier=0.4003`, `ece=0.5759`. `t01` and `t02` have zero missed answers in `eval/tests/smoke.rs`
-(`KNOWN` is empty). On `t03`, `Q03`, `Q06`, `Q07`, `Q10`, `Q13`, and `Q19` all return `NotFound`
-at low confidence (zero wrong-clause answers on `t03`, and skipping dotted fill-in form rows raised
-`t03` precision from `39/49` = `79.6%` to `39/44` = `88.6%`).
+After fixing `extra_subjects` tie-breaking in `matching.rs` (`!rivals.is_empty()`) and adding
+general procurement verb `"obtain"` in `vocabulary.rs`, `t03` rose from `20/26` (`76.9%`) to
+`22/26` (`84.6%`, `Q06` and `Q13` now answered correctly; `Q03`, `Q07`, `Q10`, and `Q19` return
+`NotFound` at low confidence with zero wrong-clause answers). **The synthetic run still exits 1
+because `t03` is below 90%.** Statistics (5 release repeats: median `238.71 ms`, range
+`192.54–271.96 ms`): `answers_95ci=[88.0%, 98.1%]`, `mand_recall_95ci=[96.6%, 100.0%]`,
+`macro_f1=68.1%`, `brier=0.4077`, `ece=0.6006`. `t01` and `t02` have zero missed answers in
+`eval/tests/smoke.rs` (`KNOWN` is empty).
 
 Caveat: `t01`, `t02`, and `t03` have all now been read during rule development, so none is held
 out. The two non-golden checks score:

@@ -140,9 +140,10 @@ repository yet.
 
 **Answers use no model.** Rules match a question to its clause
 ([ADR-0061](adr/ADR-0061-match-a-question-to-its-clause-by-concept-and-word-root-and-leave-embeddings-out.md)).
-On 31 December 2026 they answered 75 of 81 questions (92.6%) across the three synthetic tenders
-(`t01`: 27/27, `t02`: 28/28, `t03`: 20/26 = 76.9%, exit 1; all three were read during development).
-On two external open-access World Bank tenders kept outside the repository, they answered 27 of 32
+On 31 December 2026 they answered 77 of 81 questions (95.1%) across the three synthetic tenders
+(`t01`: 27/27, `t02`: 28/28, `t03`: 22/26 = 84.6%, exit 1; all three were read during development).
+On two external open-access World Bank tenders kept outside the repository (prior 31 December 2026 run,
+not re-run after the `extra_subjects` / `"obtain"` refinement), they answered 27 of 32
 (84.4%) with 32 of 33 mandatory recall (`r01` EN: 13/16 answers, 17/17 recall; `r02` FR: 14/16
 answers, 15/16 recall). All decoys were "not found" and no wrong "met" was confident. `eval/README.md`
 holds the full results.
@@ -158,10 +159,14 @@ First single-laptop CPU measurement recorded on **2026-12-19** on an Intel Core 
 physical cores: 2 P-cores + 8 E-cores, 12 logical CPUs, 15W U-series, 15 GiB RAM, Debian 13, no
 discrete GPU, CPU backend `libggml-cpu-alderlake.so`) running `llama-server` `b13501` (`1.2.0-dev`,
 commit `76559a2ae`) against SHA-256-verified `Qwen3-8B-Q4_K_M.gguf` (`Qwen/Qwen3-8B-GGUF` rev
-`7c41481f57cb95916b40956ab2f0b139b296d974`, `5,027,783,488` bytes = `4.68 GiB`). Current `llama_server_args` in `crates/kotev-ai/src/llama.rs` passes `-np 1 -fa on -t 8
--tb 10`, `-c 4096` for generation and `-c 2048` for embeddings, and, for generation, `--reasoning off`
-(`the_sidecar_listens_on_loopback_at_the_given_port_and_serves_the_verified_model`). The
-2026-12-19 runs supplied those flags directly to `llama-server`, with `-c 2048`.
+`7c41481f57cb95916b40956ab2f0b139b296d974`, `5,027,783,488` bytes = `4.68 GiB`). Current
+`llama_server_args` in `crates/kotev-ai/src/llama.rs` derives `(decode, batch)` via
+`cpu_thread_plan(logical_cpus)` (`-t 6 -tb 10` on 12 logical CPUs, matching the decode plateau
+below), passes `-np 1 -fa on`, `-c 4096` for generation and `-c 2048` for embeddings, and for
+generation adds `-ctk q8_0 -ctv q8_0 --cache-reuse 256 --reasoning off` with `temperature: 0.0` in
+`chat_body` (while `mode_a.rs` auto-selects the largest pinned tier fitting detected RAM via
+`Tier::for_ram_bytes`). The 2026-12-19 runs below predated those additions and supplied
+`-np 1 -c 2048 -fa on -t 8 -tb 10 --reasoning off` directly.
 
 - **Raw CPU thread tuning (`llama-bench -p 128 -n 32 -r 5 -fa 1`, 5 repeats per thread count, host
   `nproc = 12`, load average `0.74` before to `8.50` after):**
@@ -217,7 +222,8 @@ commit `76559a2ae`) against SHA-256-verified `Qwen3-8B-Q4_K_M.gguf` (`Qwen/Qwen3
   identical-clause repeats, ~10 min per 40-clause tender, `8.2–8.9 GiB` RSS). The remaining two
   reference laptops (8 GB and 32 GB tiers) remain unmeasured, so the default model choice stays
   open pending prompt refinement (explicit department and `pass_fail` definitions) and
-  multi-laptop testing. Current `llama_server_args` already passes the tuned CPU flags.
+  multi-laptop testing. Current `llama_server_args` derives `-t 6 -tb 10` on 12 CPUs via
+  `cpu_thread_plan` and adds `-ctk q8_0 -ctv q8_0 --cache-reuse 256` for generation.
 
 ### Semantic search embeddings (`bge-m3-q8_0.gguf`, CPU-only, 2026-12-19)
 
@@ -226,9 +232,9 @@ against SHA-256-verified `bge-m3-q8_0.gguf` (`ggml-org/bge-m3-Q8_0-GGUF` rev
 `9eba04c5d75ba5a1595e45de734d36bef4e5cb98`, `634,553,760` bytes = `605.16 MiB`, MIT licence,
 native `CLS` pooling encoded in GGUF metadata, 1,024-dimensional unit-L2-normalized output).
 Alternating 5-repeat benchmark (`A1, B1, ..., A5, B5`, load average `1.09` before to `1.87` after,
-`0` errors on both sides, unauthenticated HTTP `401` on both sides). Current
-`llama_server_args` passes side B's `-t 8 -tb 10 -c 2048` flags. The 2026-12-19 comparison used
-the older shipped args on side A:
+`0` errors on both sides, unauthenticated HTTP `401` on both sides). Current `llama_server_args`
+derives `-t 6 -tb 10` on 12 CPUs via `cpu_thread_plan` and keeps `-c 2048` for embeddings. The
+2026-12-19 comparison used the older shipped args on side A:
 
 - **Side A — shipped `llama_server_args` (`--embeddings --ubatch-size 2048 --batch-size 2048` +
   `--no-webui`, 5 alternating repeats):**
@@ -250,13 +256,27 @@ the older shipped args on side A:
   `1,847.4–3,737.9 MHz`), E-cores `2,232.2 MHz` median (range `1,899.9–2,599.9 MHz`), package
   temperature `85.0°C` median (range `79.0–93.0°C`). Batch embedding is CPU-compute-bound rather
   than DRAM-bandwidth-bound.
-- **End-to-end search latency caveat:** Query embedding uses `~64 ms` of the 1-second p95 search
-  latency budget (200,000 chunks). The store scan takes a p95 of `256 ms` and a median of `124 ms` in debug
-  (100 searches, one run, 30 December 2026), with an audit entry written before each search as the app does. The
-  first search after the store opens took `223 ms`. Keyword p95 over 200,000 chunks was `253 ms`. These numbers do
-  not include query embedding. A search compares the whole vectors of the 500 passages with the closest one-bit codes
-  ([ADR-0095](adr/ADR-0095-a-short-code-chooses-which-passages-a-search-by-meaning-compares.md)). Before that change
-  it compared every vector, and took `3.3` to `3.9 s`.
+- **End-to-end search latency, rotated binary codes & background CPU (2026-12-31):**
+  Query embedding uses `~64 ms` of the 1-second p95 search latency budget (200,000 chunks). On
+  2026-12-31, `kotev-store` upgraded `chunk_code` (migration 35) to deterministic Rademacher +
+  10-stage Fast Walsh-Hadamard rotated binary codes (128 bytes/chunk, zero extra disk bytes) to
+  preserve recall on anisotropic dense embeddings. On 5 alternating seeds of 20,000 high-anisotropy
+  narrow-cone 1,024-dim vectors (100 reranked candidates), raw sign-bit BQ scored `26.80%` median
+  Recall@10 (`26.80–27.20%`) and `27.80%` Recall@20 (`26.00–28.40%`), whereas FWHT-rotated BQ
+  scored `100.00%` Recall@10 and `77.20%` Recall@20 (`77.00–77.60%`). On 3,000 anisotropic dense
+  vectors (`fr_13_rotated_codes_preserve_recall_on_anisotropic_dense_vectors`), rotated BQ achieved
+  `99.75%` Recall@20. Release-mode 200,000-chunk SQLCipher benchmarks with per-query `store.append()`
+  cache invalidation (noisy host load average `15.92–27.14`) measured: keyword `p95 = 658.93 ms`
+  (`median 551.86 ms`), one-hot vector `p95 = 401.13 ms` (`median 275.92 ms`), dense anisotropic
+  vector `p95 = 380.27 ms` (`median 294.28 ms`), and cold reopen `15.43 ms` + first query
+  `225.61 ms` (all under `1,000 ms`, excluding query embedding). Earlier baseline at lighter load
+  (`7.17`) measured keyword `p95 = 272.95 ms`, vector `p95 = 271.65 ms`, reopen `7.13 ms` + first
+  query `165.61 ms`. Background indexing with wall-time `CpuBudget` (`max_cpu_percent: Some(15)`)
+  over 160 local files measured **`6.1%` of one core** in release (`0.060 s` CPU over `0.976 s` wall)
+  and **`8.2%`** in debug (`0.110 s` CPU over `1.347 s` wall), below the `< 20%` † target.
+  A search still compares the whole vectors of the 500 passages with the closest rotated codes
+  ([ADR-0095](adr/ADR-0095-a-short-code-chooses-which-passages-a-search-by-meaning-compares.md));
+  before ADR-0095 it compared every vector and took `3.3` to `3.9 s`.
 - **Dense chunk batch limit and live retrieval check:** Under bare `--embeddings` (`512`-token
   default micro-batch), a dense 1,200-character EPC chunk (`640` tokens) failed with HTTP `400`;
   shipped `--embeddings --ubatch-size 2048 --batch-size 2048` returned HTTP `200` (`1,024` dims,
@@ -281,8 +301,9 @@ the older shipped args on side A:
   ISO/IEC 42001 human-oversight guidance.
 - Local inference and embedding calls are instrumented via an in-store OpenTelemetry GenAI
   (`gen_ai.*`) ring buffer (`ai_telemetry_ring`, capped at 2,000 rows) recording only operation,
-  model ID, latency, token counts, and fixed error class — never prompts, document prose, or file
-  paths.
+  active model ID, latency, token estimates, process RSS (`VmRSS` on Linux), and fixed error class —
+  never prompts, document prose, or file paths. Both `TelemetryGenerator` and `TelemetryEmbedder`
+  populate it across generation, heritage indexing, Final Polish retrieval, and heritage search.
 - The EU AI Act's Article 50 transparency duties apply from August 2026. Whether and how they
   apply to KotevIQ needs counsel's opinion
   ([ADR-0012](adr/ADR-0012-standards-baseline-november-2026.md)).

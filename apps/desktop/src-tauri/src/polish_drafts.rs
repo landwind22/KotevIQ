@@ -21,7 +21,7 @@ use kotev_store::{IndexedChunk, Offer, StepKind, StoredSuggestion, SuggestionDec
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
-use crate::analytics::TelemetryGenerator;
+use crate::analytics::{TelemetryEmbedder, TelemetryGenerator};
 use crate::app::App;
 use crate::error::{CommandError, ErrorCode};
 use crate::offers::Withheld;
@@ -335,8 +335,9 @@ impl App {
         tenders: &KnownTenders,
     ) -> Result<(Vec<IndexedChunk>, WithoutFiles), CommandError> {
         let embedder = self.embedder_client();
+        let measured = embedder.as_ref().map(|client| TelemetryEmbedder::new(client, self));
         let by_meaning =
-            embedder.as_ref().and_then(|client| self.find_passages(Some(client as &dyn Embedder), query, tenders).ok());
+            measured.as_ref().and_then(|client| self.find_passages(Some(client as &dyn Embedder), query, tenders).ok());
         let mut passages = match by_meaning {
             Some(passages) => passages,
             None => self.find_passages(None, query, tenders)?,

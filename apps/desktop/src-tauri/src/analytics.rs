@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::sync::PoisonError;
 use std::time::Instant;
 
-use kotev_app::ports::{AuditLog as _, GenerationRequest, PortResult, TextGenerator};
+use kotev_app::ports::{AuditLog as _, Embedder, GenerationRequest, PortResult, TextGenerator};
 use kotev_crypto::Framed;
 use kotev_domain::audit::AuditEntry;
 use kotev_domain::ids::{DeviceId, SectionId, WorkpackId};
@@ -198,6 +198,25 @@ impl<'a, G: ?Sized> TelemetryGenerator<'a, G> {
     }
 }
 
+pub(crate) fn current_process_rss_mib() -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        parse_proc_status_rss_mib(&status)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_proc_status_rss_mib(status: &str) -> Option<u32> {
+    let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
+    let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    u32::try_from(kib / 1024).ok()
+}
+
 impl<G: TextGenerator + ?Sized> TextGenerator for TelemetryGenerator<'_, G> {
     fn generate_json(&self, request: &GenerationRequest) -> PortResult<String> {
         let _turn = self.app.model_turn.lock().unwrap_or_else(PoisonError::into_inner);
@@ -212,13 +231,48 @@ impl<G: TextGenerator + ?Sized> TextGenerator for TelemetryGenerator<'_, G> {
         let _ = self.app.store.record_ai_telemetry(&AiTelemetryEvent {
             ts: self.app.clock.now(),
             operation_name: "generate_json".to_owned(),
-            model_name: "Qwen3-8B-Q4_K_M.gguf".to_owned(),
+            model_name: self.app.generator_model_name(),
             input_tokens: in_tokens,
             output_tokens: out_tokens,
             duration_ms,
             ttft_ms: None,
             error_type,
-            rss_mib: None,
+            rss_mib: current_process_rss_mib(),
+        });
+        result
+    }
+}
+
+pub(crate) struct TelemetryEmbedder<'a, E: ?Sized> {
+    inner: &'a E,
+    app: &'a App,
+}
+
+impl<'a, E: ?Sized> TelemetryEmbedder<'a, E> {
+    pub(crate) const fn new(inner: &'a E, app: &'a App) -> Self {
+        Self { inner, app }
+    }
+}
+
+impl<E: Embedder + ?Sized> Embedder for TelemetryEmbedder<'_, E> {
+    fn embed(&self, texts: &[&str]) -> PortResult<Vec<Vec<f32>>> {
+        let started = Instant::now();
+        let in_tokens = texts.iter().fold(0_u32, |acc, text| acc.saturating_add(approx_tokens(text)));
+        let result = self.inner.embed(texts);
+        let duration_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+        let error_type = result.as_ref().err().map(|err| format!("{:?}", err.kind));
+        let model_name =
+            kotev_ai::model_for(kotev_ai::ModelRole::Embedding).map_or("embedding", |entry| entry.file_name).to_owned();
+        let _ = self.app.store.record_ai_telemetry(&AiTelemetryEvent {
+            ts: self.app.clock.now(),
+            operation_name: "embeddings".to_owned(),
+            model_name,
+            input_tokens: in_tokens,
+            output_tokens: 0,
+            duration_ms,
+            ttft_ms: None,
+            error_type,
+            rss_mib: current_process_rss_mib(),
         });
         result
     }
@@ -608,5 +662,80 @@ impl App {
             signature_hex,
             payload,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proc_status_rss_parser_reads_mib_and_handles_missing_values() {
+        let sample = "Name:\tkotev\nVmPeak:\t512000 kB\nVmRSS:\t262144 kB\n";
+        assert_eq!(parse_proc_status_rss_mib(sample), Some(256));
+        assert_eq!(parse_proc_status_rss_mib("Name:\tkotev\n"), None);
+        assert_eq!(parse_proc_status_rss_mib("VmRSS:\tnot-a-number kB\n"), None);
+    }
+
+    #[test]
+    fn telemetry_generator_and_embedder_record_zero_prose_metrics() {
+        struct FakeGen;
+        impl TextGenerator for FakeGen {
+            fn generate_json(&self, _: &GenerationRequest) -> PortResult<String> {
+                Ok(r#"{"ok":true}"#.to_owned())
+            }
+        }
+        struct FakeEmb;
+        impl Embedder for FakeEmb {
+            fn embed(&self, texts: &[&str]) -> PortResult<Vec<Vec<f32>>> {
+                Ok(vec![vec![0.5; kotev_store::EMBEDDING_DIM]; texts.len()])
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let workpack_dir = root.path().join("workpack");
+        std::fs::create_dir(&workpack_dir).unwrap();
+        let app = App::open(
+            &crate::app::Config { data_dir: root.path().join("data"), workpack_dir },
+            crate::app::Platform {
+                secrets: std::sync::Arc::new(crate::secrets::MemorySecretStore::default()),
+                clock: std::sync::Arc::new(kotev_testkit::fakes::ManualClock::at(kotev_testkit::fixtures::ts(
+                    "2027-02-01T08:00:00Z",
+                ))),
+                ids: std::sync::Arc::new(kotev_testkit::fakes::SeqIds::from(1_000)),
+                entropy: std::sync::Arc::new(kotev_crypto::OsEntropy),
+                time_zone: kotev_testkit::fixtures::tz("Africa/Lagos"),
+            },
+        )
+        .unwrap();
+        app.attach_mode_a(
+            Some("http://127.0.0.1:1/".to_owned()),
+            Some("Phi-4-mini-instruct-Q4_K_M.gguf"),
+            Some("http://127.0.0.1:2/".to_owned()),
+            "session-key".to_owned(),
+        );
+        let generator = TelemetryGenerator::new(&FakeGen, &app);
+        let req = GenerationRequest {
+            system: "sys prompt".to_owned(),
+            user: "secret tender prose".to_owned(),
+            json_schema: "{}".to_owned(),
+            max_tokens: 32,
+        };
+        assert!(generator.generate_json(&req).is_ok());
+        let emb = TelemetryEmbedder::new(&FakeEmb, &app);
+        assert!(emb.embed(&["secret heritage chunk"]).is_ok());
+
+        let summary = app.store.ai_telemetry_summary().unwrap();
+        let gen_row = summary.iter().find(|r| r.operation_name == "generate_json").unwrap();
+        let emb_row = summary.iter().find(|r| r.operation_name == "embeddings").unwrap();
+        assert_eq!(gen_row.model_name, "Phi-4-mini-instruct-Q4_K_M.gguf");
+        assert_eq!(gen_row.invocations, 1);
+        assert_eq!(gen_row.errors, 0);
+        assert_eq!(emb_row.model_name, "bge-m3-q8_0.gguf");
+        assert_eq!(emb_row.invocations, 1);
+        assert_eq!(emb_row.errors, 0);
+        if cfg!(target_os = "linux") {
+            assert!(gen_row.peak_rss_mib.is_some());
+            assert!(emb_row.peak_rss_mib.is_some());
+        }
     }
 }

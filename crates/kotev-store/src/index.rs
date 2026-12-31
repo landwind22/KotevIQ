@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::LazyLock;
 
 use kotev_app::ports::{ChunkIndex, IndexHit, PortError, PortErrorKind, PortResult};
 use kotev_domain::audit::AuditEntry;
@@ -19,6 +20,7 @@ use crate::{Store, audit, db, encoding_error};
 /// The embedding width `chunk_vector` stores: native 1,024-dimensional dense vectors from
 /// `BAAI/bge-m3` (ADR-0057).
 pub const EMBEDDING_DIM: usize = 1024;
+const CODE_BYTES: usize = EMBEDDING_DIM / 8;
 const MAX_VECTOR_HITS: u32 = 4096;
 /// How many passages with the closest codes are compared by their whole vectors, for each one that is asked for. The code
 /// of a passage says roughly how close it is (ADR-0095).
@@ -535,16 +537,19 @@ impl ChunkIndex for Store {
                 .prepare_cached(
                     "WITH near AS MATERIALIZED (
                          SELECT chunk_rowid FROM chunk_code
-                         ORDER BY vec_distance_hamming(vec_bit(code), vec_quantize_binary(vec_f32(?1))) LIMIT ?2
+                         ORDER BY vec_distance_hamming(vec_bit(code), vec_bit(?1)) LIMIT ?2
                      )
                      SELECT chunk_rowid FROM near JOIN chunk_vector USING (chunk_rowid)
-                     ORDER BY vec_distance_cosine(embedding, ?1), chunk_rowid LIMIT ?3",
+                     ORDER BY vec_distance_cosine(embedding, ?3), chunk_rowid LIMIT ?4",
                 )
                 .map_err(db("search vectors"))?;
             let limit = limit.min(MAX_VECTOR_HITS);
             let candidates = (limit * CANDIDATES_FOR_A_HIT).max(FEWEST_CANDIDATES);
+            let query_code = rotated_binary_code(embedding);
             let rows = stmt
-                .query_map(rusqlite::params![vector_blob(embedding), candidates, limit], |row| row.get(0))
+                .query_map(rusqlite::params![&query_code[..], candidates, vector_blob(embedding), limit], |row| {
+                    row.get(0)
+                })
                 .map_err(db("search vectors"))?;
             Ok(ranked(rows.collect::<Result<_, _>>().map_err(db("search vectors"))?))
         })
@@ -671,20 +676,104 @@ fn check_embedding(embedding: &[f32]) -> PortResult<()> {
     Ok(())
 }
 
+static RADEMACHER_SIGNS: LazyLock<[f32; EMBEDDING_DIM]> = LazyLock::new(|| {
+    let mut state = 0x4B4F_5445_565F_5251_u64;
+    let mut signs = [1.0_f32; EMBEDDING_DIM];
+    for sign in &mut signs {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^= z >> 31;
+        *sign = if z & 1 == 0 { 1.0 } else { -1.0 };
+    }
+    signs
+});
+
+pub(crate) fn rotated_binary_code(embedding: &[f32]) -> [u8; CODE_BYTES] {
+    let mut buf = [0.0_f32; EMBEDDING_DIM];
+    for ((dst, &val), &sign) in buf.iter_mut().zip(embedding).zip(RADEMACHER_SIGNS.iter()) {
+        *dst = val * sign;
+    }
+    let mut step = 1_usize;
+    while step < EMBEDDING_DIM {
+        for chunk in buf.chunks_exact_mut(step * 2) {
+            let (left, right) = chunk.split_at_mut(step);
+            for (a, b) in left.iter_mut().zip(right.iter_mut()) {
+                let sum = *a + *b;
+                *b = *a - *b;
+                *a = sum;
+            }
+        }
+        step *= 2;
+    }
+    let mut code = [0_u8; CODE_BYTES];
+    for (idx, &val) in buf.iter().enumerate() {
+        if val > 0.0
+            && let Some(byte) = code.get_mut(idx >> 3)
+        {
+            *byte |= 1_u8 << (idx & 7);
+        }
+    }
+    code
+}
+
+pub(crate) fn reencode_chunk_codes(tx: &Transaction<'_>) -> PortResult<()> {
+    const BATCH: usize = 1024;
+    let mut last_rowid = i64::MIN;
+    let mut batch: Vec<(i64, [u8; CODE_BYTES])> = Vec::with_capacity(BATCH);
+    let mut embedding = [0.0_f32; EMBEDDING_DIM];
+    loop {
+        batch.clear();
+        {
+            let mut select = tx
+                .prepare_cached(
+                    "SELECT chunk_rowid, embedding FROM chunk_vector WHERE chunk_rowid > ?1 ORDER BY chunk_rowid LIMIT ?2",
+                )
+                .map_err(db("read vectors for rotation"))?;
+            let mut rows = select
+                .query(rusqlite::params![last_rowid, i64::try_from(BATCH).map_err(|_| encoding_error())?])
+                .map_err(db("read vectors for rotation"))?;
+            while let Some(row) = rows.next().map_err(db("read vector row for rotation"))? {
+                let rowid: i64 = row.get(0).map_err(db("read vector rowid"))?;
+                let blob: Vec<u8> = row.get(1).map_err(db("read vector blob"))?;
+                let (chunks, remainder) = blob.as_chunks::<4>();
+                if !remainder.is_empty() || chunks.len() != EMBEDDING_DIM {
+                    return Err(PortError::new(PortErrorKind::Corrupt, "stored embedding has the wrong width"));
+                }
+                for (dst, bytes) in embedding.iter_mut().zip(chunks) {
+                    *dst = f32::from_le_bytes(*bytes);
+                }
+                batch.push((rowid, rotated_binary_code(&embedding)));
+                last_rowid = rowid;
+            }
+        }
+        if batch.is_empty() {
+            break;
+        }
+        let mut upsert = tx
+            .prepare_cached("INSERT OR REPLACE INTO chunk_code (chunk_rowid, code) VALUES (?1, ?2)")
+            .map_err(db("update rotated short code"))?;
+        for (rowid, code) in &batch {
+            upsert.execute(rusqlite::params![rowid, &code[..]]).map_err(db("update rotated short code"))?;
+        }
+    }
+    Ok(())
+}
+
 /// The little-endian `float32` blob sqlite-vec reads.
 fn vector_blob(embedding: &[f32]) -> Vec<u8> {
     embedding.iter().flat_map(|x| x.to_le_bytes()).collect()
 }
 
 fn insert_vector(tx: &Transaction<'_>, chunk_rowid: i64, embedding: &[f32]) -> PortResult<()> {
-    for sql in [
-        "INSERT INTO chunk_vector (chunk_rowid, embedding) VALUES (?1, ?2)",
-        "INSERT INTO chunk_code (chunk_rowid, code) VALUES (?1, vec_quantize_binary(vec_f32(?2)))",
-    ] {
-        tx.prepare_cached(sql)
-            .and_then(|mut stmt| stmt.execute(rusqlite::params![chunk_rowid, vector_blob(embedding)]))
-            .map_err(db("index an embedding"))?;
-    }
+    let code = rotated_binary_code(embedding);
+    tx.prepare_cached("INSERT INTO chunk_vector (chunk_rowid, embedding) VALUES (?1, ?2)")
+        .and_then(|mut stmt| stmt.execute(rusqlite::params![chunk_rowid, vector_blob(embedding)]))
+        .map_err(db("index an embedding"))?;
+    tx.prepare_cached("INSERT INTO chunk_code (chunk_rowid, code) VALUES (?1, ?2)")
+        .and_then(|mut stmt| stmt.execute(rusqlite::params![chunk_rowid, &code[..]]))
+        .map_err(db("index a short code"))?;
     Ok(())
 }
 

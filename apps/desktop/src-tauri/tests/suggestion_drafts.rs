@@ -79,7 +79,7 @@ impl ScriptedModel {
     }
 
     fn runs_on(self, pc: &Pc) -> Self {
-        pc.app().attach_mode_a(Some(self.url.clone()), None, SESSION_KEY.to_owned());
+        pc.app().attach_mode_a(Some(self.url.clone()), None, None, SESSION_KEY.to_owned());
         self
     }
 
@@ -1077,7 +1077,7 @@ fn the_real_model_drafts_from_an_own_file_when_one_is_named() {
     let team = Team::enrolled();
     let (wp, req_id) = tender_with_the_certificate(&team);
     let authority = team.authority.app();
-    authority.attach_mode_a(Some(url), None, key);
+    authority.attach_mode_a(Some(url), None, None, key);
     let started = std::time::Instant::now();
     let drafted = authority.draft_suggestion(wp, req_id).unwrap();
     println!("{:.1} s: {:#?}", started.elapsed().as_secs_f32(), drafted.outcome);

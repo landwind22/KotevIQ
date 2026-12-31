@@ -52,6 +52,7 @@ fn owasp_llm01_generation_asks_the_server_for_the_schema_and_keeps_document_text
     );
     assert_eq!(body["messages"][1], json!({"role": "user", "content": "4.2.1 The contractor shall supply pumps."}));
     assert_eq!(body["max_tokens"], 128);
+    assert_eq!(body["temperature"], 0.0);
     assert!(body.get("model").is_none());
 }
 

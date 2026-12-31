@@ -260,7 +260,7 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     topic(&["existing", "existant", "existante"]),
     subject(&["service life", "design life", "working life", "useful life", "operating life", "durée de vie"]),
     subject(&["mechanical and electrical", "electromechanical", "electrical plant", "electrical equipment", "mechanical plant", "électromécanique"]),
-    topic(&["procure", "purchase", "buy", "acquérir"]),
+    topic(&["procure", "purchase", "buy", "obtain", "acquérir"]),
     topic(&["record", "log", "enter"]),
     topic(&["sample", "example", "specimen"]),
     topic(&["idea", "suggestion"]),

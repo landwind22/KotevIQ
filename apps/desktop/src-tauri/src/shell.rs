@@ -1936,7 +1936,12 @@ fn start_local_models(core: Arc<App>, models: Arc<ModelServers>) -> std::io::Res
                 generator: started.generator_url.is_some(),
                 embedder: started.embedder_url.is_some(),
             });
-            core.attach_mode_a(started.generator_url, started.embedder_url, started.session_key);
+            core.attach_mode_a(
+                started.generator_url,
+                started.generator_model,
+                started.embedder_url,
+                started.session_key,
+            );
         }
     };
     std::thread::Builder::new().name("kotev-local-models".into()).spawn(load).map(drop)

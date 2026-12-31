@@ -21,6 +21,7 @@ const READY_WAIT: Duration = Duration::from_secs(180);
 /// Where the servers of this run answer, and the key they ask for.
 pub struct ModeAStart {
     pub generator_url: Option<String>,
+    pub generator_model: Option<&'static str>,
     pub embedder_url: Option<String>,
     pub session_key: String,
 }
@@ -29,6 +30,7 @@ impl std::fmt::Debug for ModeAStart {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ModeAStart")
             .field("generator_url", &self.generator_url)
+            .field("generator_model", &self.generator_model)
             .field("embedder_url", &self.embedder_url)
             .field("session_key", &"redacted")
             .finish()
@@ -82,18 +84,22 @@ impl ModelServers {
     pub fn start_if_ready(&self, data_dir: &Path) -> Option<ModeAStart> {
         let binary = find_llama_server()?;
         let models = data_dir.join("models");
-        let generation = verified(&models, ModelRole::Generation(Tier::Ram16Gb));
+        let tier = detect_system_ram_bytes().map_or(Tier::Ram16Gb, Tier::for_ram_bytes);
+        let generation =
+            tier.fallback_order().iter().find_map(|&candidate| verified(&models, ModelRole::Generation(candidate)));
         let embedding = verified(&models, ModelRole::Embedding);
         if generation.is_none() && embedding.is_none() {
             return None;
         }
         let session_key = session_key()?;
+        let selected_name = generation.as_ref().map(|model| model.entry().file_name);
         let generator_url = generation.and_then(|model| self.spawn(&binary, &model, &session_key));
+        let generator_model = generator_url.as_ref().and(selected_name);
         let embedder_url = embedding.and_then(|model| self.spawn(&binary, &model, &session_key));
         if generator_url.is_none() && embedder_url.is_none() {
             return None;
         }
-        Some(ModeAStart { generator_url, embedder_url, session_key })
+        Some(ModeAStart { generator_url, generator_model, embedder_url, session_key })
     }
 
     fn spawn(&self, binary: &Path, model: &kotev_ai::VerifiedModel, key: &str) -> Option<String> {
@@ -134,6 +140,21 @@ impl ModelServers {
         }
         false
     }
+}
+
+fn detect_system_ram_bytes() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    if let Ok(text) = std::fs::read_to_string("/proc/meminfo") {
+        return parse_meminfo_ram_bytes(&text);
+    }
+    None
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_meminfo_ram_bytes(meminfo: &str) -> Option<u64> {
+    let line = meminfo.lines().find(|line| line.starts_with("MemTotal:"))?;
+    let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    kib.checked_mul(1024)
 }
 
 fn verified(models: &Path, role: ModelRole) -> Option<kotev_ai::VerifiedModel> {
@@ -196,6 +217,14 @@ mod tests {
     fn mode_a_stays_off_when_the_model_folder_is_empty() {
         let dir = tempfile::tempdir().unwrap();
         assert!(ModelServers::default().start_if_ready(dir.path()).is_none());
+    }
+
+    #[test]
+    fn meminfo_ram_parser_reads_kib_and_rejects_missing_or_bad_lines() {
+        let sample = "MemTotal:       16384000 kB\nMemFree:         8000000 kB\n";
+        assert_eq!(parse_meminfo_ram_bytes(sample), Some(16_384_000 * 1024));
+        assert_eq!(parse_meminfo_ram_bytes("MemFree: 100 kB\n"), None);
+        assert_eq!(parse_meminfo_ram_bytes("MemTotal: bad kB\n"), None);
     }
 
     #[cfg(unix)]

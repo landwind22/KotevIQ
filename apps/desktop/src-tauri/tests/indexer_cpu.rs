@@ -27,8 +27,12 @@ fn uc_03_background_indexing_stays_under_twenty_percent_cpu() {
     store.save_heritage_folder(folder.to_str().unwrap(), FolderRuleKind::Allow, now).unwrap();
     let ticks_before = process_cpu_ticks();
     let started = std::time::Instant::now();
-    let limits =
-        RunLimits { stop: &|| false, without_text: &FilesWithoutText::default(), folder_list: &Mutex::default() };
+    let limits = RunLimits {
+        stop: &|| false,
+        without_text: &FilesWithoutText::default(),
+        folder_list: &Mutex::default(),
+        max_cpu_percent: Some(15),
+    };
     let summary = index_selected_folders(&store, None, None, &ids, now, &limits).unwrap();
     let wall = started.elapsed();
     let ticks_after = process_cpu_ticks();

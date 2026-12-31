@@ -28,7 +28,7 @@ use thiserror::Error;
 #[cfg(feature = "mode-b")]
 pub use cloud::{CloudClient, CloudRequest, excerpt_hash};
 pub use http::ApiKey;
-pub use llama::{API_KEY_ENV, LlamaClient, llama_server_args};
+pub use llama::{API_KEY_ENV, LlamaClient, ThreadPlan, cpu_thread_plan, llama_server_args, llama_server_args_for_cpus};
 pub use manifest::{MANIFEST, ModelEntry, ModelRole, Pin, Tier, VerifiedModel, model_for, verify_model};
 
 /// Why a client or a model could not be set up. No variant carries a path, a URL or a key.

@@ -4,7 +4,10 @@
 use std::ffi::OsString;
 use std::io::Write;
 
-use kotev_ai::{AiError, MANIFEST, ModelEntry, ModelRole, Pin, Tier, llama_server_args, model_for, verify_model};
+use kotev_ai::{
+    AiError, MANIFEST, ModelEntry, ModelRole, Pin, ThreadPlan, Tier, cpu_thread_plan, llama_server_args,
+    llama_server_args_for_cpus, model_for, verify_model,
+};
 use sha2::{Digest, Sha256};
 
 const MODEL_BYTES: &[u8] = b"GGUF\x03\x00\x00\x00 a stand-in for model weights";
@@ -103,19 +106,59 @@ fn the_sidecar_listens_on_loopback_at_the_given_port_and_serves_the_verified_mod
         .map(OsString::from)
         .chain([file.path().as_os_str().to_owned()])
         .chain(
-            ["--no-webui", "-np", "1", "-c", "4096", "-fa", "on", "-t", "8", "-tb", "10", "--reasoning", "off"]
-                .into_iter()
-                .map(OsString::from),
+            [
+                "--no-webui",
+                "-np",
+                "1",
+                "-c",
+                "4096",
+                "-fa",
+                "on",
+                "-ctk",
+                "q8_0",
+                "-ctv",
+                "q8_0",
+                "--cache-reuse",
+                "256",
+                "-t",
+                "6",
+                "-tb",
+                "10",
+                "--reasoning",
+                "off",
+            ]
+            .into_iter()
+            .map(OsString::from),
         )
         .collect();
-    assert_eq!(llama_server_args(&model, 49731), expected);
+    assert_eq!(llama_server_args_for_cpus(&model, 49731, 12), expected);
 
     let embedding = pinned(ModelRole::Embedding, true_hash(), MODEL_BYTES.len() as u64);
-    let args = llama_server_args(&verify_model(&embedding, file.path()).unwrap(), 49732);
+    let args = llama_server_args_for_cpus(&verify_model(&embedding, file.path()).unwrap(), 49732, 12);
     let expected_tail: Vec<OsString> =
-        ["--embeddings", "--ubatch-size", "2048", "--batch-size", "2048"].into_iter().map(OsString::from).collect();
+        ["-t", "6", "-tb", "10", "--embeddings", "--ubatch-size", "2048", "--batch-size", "2048"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
     assert!(args.ends_with(&expected_tail), "unexpected embedding args: {args:?}");
     assert!(!args.iter().any(|arg| arg.to_string_lossy().contains("key")), "the key travels in the environment");
+}
+
+#[test]
+fn cpu_thread_plan_and_ram_tier_selection_match_hardware_bounds() {
+    assert_eq!(cpu_thread_plan(1), ThreadPlan { decode: 2, batch: 2 });
+    assert_eq!(cpu_thread_plan(4), ThreadPlan { decode: 2, batch: 2 });
+    assert_eq!(cpu_thread_plan(8), ThreadPlan { decode: 4, batch: 6 });
+    assert_eq!(cpu_thread_plan(12), ThreadPlan { decode: 6, batch: 10 });
+    assert_eq!(cpu_thread_plan(24), ThreadPlan { decode: 8, batch: 10 });
+
+    let gib = 1024_u64 * 1024 * 1024;
+    assert_eq!(Tier::for_ram_bytes(8 * gib), Tier::Ram8Gb);
+    assert_eq!(Tier::for_ram_bytes(16 * gib), Tier::Ram16Gb);
+    assert_eq!(Tier::for_ram_bytes(32 * gib), Tier::Ram32Gb);
+    assert_eq!(Tier::Ram8Gb.fallback_order(), &[Tier::Ram8Gb]);
+    assert_eq!(Tier::Ram16Gb.fallback_order(), &[Tier::Ram16Gb, Tier::Ram8Gb]);
+    assert_eq!(Tier::Ram32Gb.fallback_order(), &[Tier::Ram32Gb, Tier::Ram16Gb, Tier::Ram8Gb]);
 }
 
 #[test]

@@ -27,6 +27,7 @@ pub(crate) fn chat_body(request: &GenerationRequest, model: Option<&str>) -> Por
             { "role": "user", "content": request.user },
         ],
         "max_tokens": request.max_tokens,
+        "temperature": 0.0,
         "response_format": {
             "type": "json_schema",
             "json_schema": { "name": "kotev_output", "strict": true, "schema": schema },

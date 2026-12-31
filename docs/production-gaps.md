@@ -14,7 +14,7 @@ names the closed gaps.
 
 | ID | Gap | How we know | Who | Closed when |
 |---|---|---|---|---|
-| G-05 | **Answers miss the 90% target on `t03` and real tenders.** After removing question-specific vocabulary entries, the synthetic full set scores `75/81` (`92.6%`, `108/108` mandatory recall, `23/23` decoys, `0` CWM) with `t01` `27/27`, `t02` `28/28`, and `t03` `20/26` (`76.9%`, exit 1). On two external open-access World Bank tenders (EN/FR, outside git), the engine scores `27/32` (`84.4%`) answers and `32/33` (`97.0%`) mandatory recall (`r01` EN `13/16`, `r02` FR `14/16`, `8/8` decoys, `0` CWM), exiting 1 | `cargo run -p kotev-eval -- --set full` and external `--golden` run both exit 1 ([results](../eval/README.md)) | Engineering | At least 90% in the blind test on unseen real client tenders (G-06) |
+| G-05 | **Answers miss the 90% target on `t03` and real tenders.** After removing question-specific vocabulary entries and tightening `extra_subjects` tie-breaking + general `"obtain"` synonym, the synthetic full set scores `77/81` (`95.1%`, `108/108` mandatory recall, `23/23` decoys, `0` CWM) with `t01` `27/27`, `t02` `28/28`, and `t03` `22/26` (`84.6%`, exit 1). On two external open-access World Bank tenders (EN/FR, outside git; prior 31 December 2026 run), the engine scores `27/32` (`84.4%`) answers and `32/33` (`97.0%`) mandatory recall (`r01` EN `13/16`, `r02` FR `14/16`, `8/8` decoys, `0` CWM), exiting 1 | `cargo run -p kotev-eval -- --set full` and external `--golden` run both exit 1 ([results](../eval/README.md)) | Engineering | At least 90% in the blind test on unseen real client tenders (G-06) |
 | G-06 | **No real tender has been tried.** The three test tenders are synthetic and have one author. The specification asks for 10 or more real ones, some scanned and some lost | [Model card](MODEL_CARD.md#evaluation-data) | Owner | 10 real tenders with reference lists are in a protected folder, and the evaluation has run on them |
 
 ### Nobody can install it yet
@@ -72,7 +72,7 @@ network.
 |---|---|
 | Rust workspace, with the hosted Work Pack API and its client | 1,892 passed, 0 failed, 11 ignored |
 | Interface | 573 passed, 0 failed |
-| Accuracy evaluation (synthetic full set), 31 December 2026 | **Fails (exit 1)**: `75/81` (`92.6%`) overall (`t01` `27/27`, `t02` `28/28`, `t03` `20/26`), `108/108` mandatory recall, `23/23` decoys, `0` CWM; external World Bank EN/FR **fails (exit 1)** (G-05) |
+| Accuracy evaluation (synthetic full set), 31 December 2026 | **Fails (exit 1)**: `77/81` (`95.1%`) overall (`t01` `27/27`, `t02` `28/28`, `t03` `22/26`), `108/108` mandatory recall, `23/23` decoys, `0` CWM; external World Bank EN/FR **fails (exit 1)** (G-05) |
 
 Tests that pass do not show that a person can do the work. Two features had passing tests and no way to reach them in the
 window (G-02 and ADR-0097, both closed). The requirements report counts a requirement as covered when a test names it, and

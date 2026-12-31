@@ -28,12 +28,32 @@ const EMBEDDING_BATCH_TOKENS: &str = "2048";
 /// the server refuses a longer one with HTTP 400 (ADR-0070).
 const GENERATION_CONTEXT_TOKENS: &str = "4096";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThreadPlan {
+    pub decode: usize,
+    pub batch: usize,
+}
+
+/// Computes `decode = clamp(logical_cpus / 2, 2..=8)` and
+/// `batch = clamp(logical_cpus - 2, decode..=10)`.
+pub fn cpu_thread_plan(logical_cpus: usize) -> ThreadPlan {
+    let decode = (logical_cpus / 2).clamp(2, 8);
+    let batch = logical_cpus.saturating_sub(2).clamp(decode, 10);
+    ThreadPlan { decode, batch }
+}
+
 /// The arguments for one llama-server sidecar: loopback only, web UI disabled (`--no-webui`),
 /// on the port the shell picked at random, serving one verified model. Generation models pass
-/// `--reasoning off` so Qwen3 emits direct JSON without hidden thinking tokens; embedding models
-/// pass `--embeddings` and a 2,048-token batch ceiling so full chunks never fail with HTTP 400.
+/// `-ctk q8_0 -ctv q8_0 --cache-reuse 256 --reasoning off`; embedding models pass `--embeddings`
+/// and a 2,048-token batch ceiling so full chunks never fail with HTTP 400.
 /// The shell spawns the process and sets [`API_KEY_ENV`] on it.
 pub fn llama_server_args(model: &VerifiedModel, port: u16) -> Vec<OsString> {
+    let cpus = std::thread::available_parallelism().map_or(8, usize::from);
+    llama_server_args_for_cpus(model, port, cpus)
+}
+
+pub fn llama_server_args_for_cpus(model: &VerifiedModel, port: u16, logical_cpus: usize) -> Vec<OsString> {
+    let plan = cpu_thread_plan(logical_cpus);
     let mut args: Vec<OsString> = vec![
         "--host".into(),
         "127.0.0.1".into(),
@@ -52,14 +72,14 @@ pub fn llama_server_args(model: &VerifiedModel, port: u16) -> Vec<OsString> {
         .into(),
         "-fa".into(),
         "on".into(),
-        "-t".into(),
-        "8".into(),
-        "-tb".into(),
-        "10".into(),
     ];
     match model.entry().role {
         ModelRole::Embedding => {
             args.extend([
+                OsString::from("-t"),
+                OsString::from(plan.decode.to_string()),
+                OsString::from("-tb"),
+                OsString::from(plan.batch.to_string()),
                 OsString::from("--embeddings"),
                 OsString::from("--ubatch-size"),
                 OsString::from(EMBEDDING_BATCH_TOKENS),
@@ -68,7 +88,20 @@ pub fn llama_server_args(model: &VerifiedModel, port: u16) -> Vec<OsString> {
             ]);
         }
         ModelRole::Generation(_) => {
-            args.extend([OsString::from("--reasoning"), OsString::from("off")]);
+            args.extend([
+                OsString::from("-ctk"),
+                OsString::from("q8_0"),
+                OsString::from("-ctv"),
+                OsString::from("q8_0"),
+                OsString::from("--cache-reuse"),
+                OsString::from("256"),
+                OsString::from("-t"),
+                OsString::from(plan.decode.to_string()),
+                OsString::from("-tb"),
+                OsString::from(plan.batch.to_string()),
+                OsString::from("--reasoning"),
+                OsString::from("off"),
+            ]);
         }
     }
     args
