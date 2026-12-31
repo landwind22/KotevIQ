@@ -148,7 +148,9 @@ describe("the Reference Library of this PC", () => {
     };
     const { core } = await renderApp({ world, path: ORG });
     const banner = await screen.findByRole("region", { name: "Reference Library update" });
-    expect(within(banner).getByText(/Reference Library version 3 \(6 sources, 31 Dec 2026\) is available/)).toBeTruthy();
+    expect(
+      within(banner).getByText(/Reference Library version 3 \(6 sources, 31 Dec 2026\) is available/),
+    ).toBeTruthy();
     expect(core.calls.some((call) => call.command === "check_library_update")).toBe(true);
     const panel = await library(user);
     expect(panel.getByText(/SHA-256 checksum prefix: aaaaaaaaaaaa/)).toBeTruthy();

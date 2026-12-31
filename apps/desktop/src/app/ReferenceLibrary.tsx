@@ -28,9 +28,7 @@ function noticeMessage(
     count: notice.source_count,
     date: formatPlainDate(notice.published_on, lng),
   };
-  return installedVersion === 0
-    ? t("library.updateAvailableNone", values)
-    : t("library.updateAvailable", values);
+  return installedVersion === 0 ? t("library.updateAvailableNone", values) : t("library.updateAvailable", values);
 }
 
 export function LibraryUpdateNotice() {
