@@ -453,6 +453,68 @@ fails on any new miss or on a fixed one whose entry was not removed.
 The new extraction rules add one extraction that the reference list does not hold (t02 page 5,
 clause 4.2, "If you have traded for less than two years, provide ...").
 
+## Results on 31 December 2026 (French rules and principled answer accuracy)
+
+Keyword fallback, no model. `cargo run -p kotev-eval -- --set full` after adding French obligation,
+disqualification, checklist, addendum and five-department routing rules (G-37), skipping dotted
+fill-in form rows, recovering single-space OCR word splits in `matching.rs` without crossing
+punctuation or light words, keeping lowercase French `"en"` out of `standard` while matching
+uppercase `"EN"`, adding `procuration` to `WHOLE` in `roots.rs`, keeping `extra_subjects`
+tie-breaking from promoting rival-bearing answers to high confidence, and keeping `vocabulary.rs`
+free of question-specific entries:
+
+| Tender | Correct answers | Mandatory recall | Decoys | Confident wrong "met" | Precision | Department |
+|---|---|---|---|---|---|---|
+| t01 (synthetic) | 27/27 (100.0%) | 37/37 (100.0%) | 8/8 | 0 | 39/46 (84.8%) | 29/39 (74.4%) |
+| t02 (synthetic) | 28/28 (100.0%) | 34/34 (100.0%) | 8/8 | 0 | 38/47 (80.9%) | 20/38 (52.6%) |
+| t03 (synthetic) | 20/26 (76.9%) | 37/37 (100.0%) | 7/7 | 0 | 39/44 (88.6%) | 28/39 (71.8%) |
+| All | 75/81 (92.6%) | 108/108 (100.0%) | 23/23 | 0 | 116/137 (84.7%) | 77/116 (66.4%) |
+
+**The synthetic run still exits 1 because `t03` is below 90%.** Statistics:
+`answers_95ci=[84.8%, 96.6%]`, `mand_recall_95ci=[96.6%, 100.0%]`, `macro_f1=68.1%`,
+`brier=0.4003`, `ece=0.5759`. `t01` and `t02` have zero missed answers in `eval/tests/smoke.rs`
+(`KNOWN` is empty). On `t03`, `Q03`, `Q06`, `Q07`, `Q10`, `Q13`, and `Q19` all return `NotFound`
+at low confidence (zero wrong-clause answers on `t03`, and skipping dotted fill-in form rows raised
+`t03` precision from `39/49` = `79.6%` to `39/44` = `88.6%`).
+
+Caveat: `t01`, `t02`, and `t03` have all now been read during rule development, so none is held
+out. The two non-golden checks score:
+
+| Check | 26 December 2026 | 31 December 2026 |
+|---|---|---|
+| Own-words questions (`crates/kotev-sectionalizer/tests/own_words.rs`) | 40/53 | 41/53 (`substation` 22/26, `hospital` 19/27) |
+| Decoys of the same file refused | 26/26 | 26/26 |
+| Extra decoys over t01 and t02 refused (`eval/tests/decoys.rs`) | 57/60 | 57/60 |
+
+### External open-access World Bank tenders (kept outside git)
+
+Two official World Bank Standard Procurement Documents (plain `pdftotext` reading-order pages,
+8 pages each) were scored outside this repository via
+`cargo run -p kotev-eval -- --set full --golden <external-dir>`:
+
+- `r01-wb-works-en`: English Request for Bids (Works Without Prequalification), 17 requirements,
+  16 questions (4 decoys).
+- `r02-wb-travaux-fr`: French Dossier d'Appel d'Offres (Travaux), 16 requirements, 16 questions
+  (4 decoys).
+
+| Run | Tender | Correct answers | Mandatory recall | Decoys | CWM | Precision | Department |
+|---|---|---|---|---|---|---|---|
+| Before (main `5c087166`) | `r01-wb-works-en` | 13/16 (81.3%) | 16/17 (94.1%) | 4/4 | 0 | 17/89 (19.1%) | 5/17 (29.4%) |
+| Before (main `5c087166`) | `r02-wb-travaux-fr` | 4/16 (25.0%) | 0/16 (0.0%) | 4/4 | 0 | 0/0 | 0/0 |
+| Before (main `5c087166`) | Overall | 17/32 (53.1%) | 16/33 (48.5%) | 8/8 | 0 | — | — |
+| After (31 Dec 2026) | `r01-wb-works-en` | 13/16 (81.3%) | 17/17 (100.0%) | 4/4 | 0 | 17/89 (19.1%) | 5/17 (29.4%) |
+| After (31 Dec 2026) | `r02-wb-travaux-fr` | 14/16 (87.5%) | 15/16 (93.8%) | 4/4 | 0 | 15/32 (46.9%) | 10/15 (66.7%) |
+| After (31 Dec 2026) | Overall | 27/32 (84.4%) | 32/33 (97.0%) | 8/8 | 0 | 32/121 (26.4%) | 15/32 (46.9%) |
+
+The external run still exits 1 (`answers_95ci=[68.2%, 93.1%]`, `mand_recall_95ci=[84.7%, 99.5%]`,
+`macro_f1=45.8%`, `brier=0.3288`, `ece=0.4469`). `r01` mandatory recall moved from `16/17` to
+`17/17` with unchanged `17/89` precision because adding `"shall be rejected"`, `"will be rejected"`,
+and `"rejected and returned"` to `OBLIGATIONS` corrected `R17`'s `pass_fail` flag without changing
+which clauses were extracted. `r02` misses declarative `R03` and matches 2 questions to adjacent
+clauses; `r01` keeps low precision (`19.1%`) because World Bank ITT prose contains many procedural
+`"shall"` clauses outside the selected reference set. No question-specific phrasing from either
+document was added to `vocabulary.rs`.
+
 ## What a synthetic set cannot show
 
 - **One author.** All three tenders and their reference lists come from one agent, not two people

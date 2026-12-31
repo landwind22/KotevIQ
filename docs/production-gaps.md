@@ -3,8 +3,7 @@
 KotevIQ is not ready for production, and not yet ready for a pilot on a real tender. This page lists
 what is missing, how each gap was found, who can close it, and what closes it.
 
-It describes 30 December 2026: `main` with the
-[pull requests](https://github.com/landwind22/KotevIQ/pulls?q=is%3Apr+is%3Amerged) up to #20. The end of this page
+It describes 31 December 2026: `main` after French extraction and principled evaluation cleanup (G-37 closed; G-05 open). The end of this page
 names the closed gaps.
 
 **Who** names the only party that can finish the gap. "Owner" is the repository owner or a founder.
@@ -15,7 +14,7 @@ names the closed gaps.
 
 | ID | Gap | How we know | Who | Closed when |
 |---|---|---|---|---|
-| G-05 | **Answers miss the 90% target.** The app gets 17 of 26 right (65.4%) on the one tender it was not developed on. Expect two right answers in three on a new tender | `cargo run -p kotev-eval -- --set full` ends with exit code 1 ([results](../eval/README.md)) | Engineering | At least 90% in the blind test on tenders the engine has not seen |
+| G-05 | **Answers miss the 90% target on `t03` and real tenders.** After removing question-specific vocabulary entries, the synthetic full set scores `75/81` (`92.6%`, `108/108` mandatory recall, `23/23` decoys, `0` CWM) with `t01` `27/27`, `t02` `28/28`, and `t03` `20/26` (`76.9%`, exit 1). On two external open-access World Bank tenders (EN/FR, outside git), the engine scores `27/32` (`84.4%`) answers and `32/33` (`97.0%`) mandatory recall (`r01` EN `13/16`, `r02` FR `14/16`, `8/8` decoys, `0` CWM), exiting 1 | `cargo run -p kotev-eval -- --set full` and external `--golden` run both exit 1 ([results](../eval/README.md)) | Engineering | At least 90% in the blind test on unseen real client tenders (G-06) |
 | G-06 | **No real tender has been tried.** The three test tenders are synthetic and have one author. The specification asks for 10 or more real ones, some scanned and some lost | [Model card](MODEL_CARD.md#evaluation-data) | Owner | 10 real tenders with reference lists are in a protected folder, and the evaluation has run on them |
 
 ### Nobody can install it yet
@@ -50,7 +49,6 @@ names the closed gaps.
 | G-26 | **One accepted vulnerability lacks approval.** The founders have not approved the statement on `pillow` | [VEX statements](security/vex/README.md) | Owner | Both founders have approved it |
 | G-35 | **The app does not quote a draft that is a Word or PDF file.** Beside a suggestion, the Authority reads the closest paragraph of a typed draft. For a file, the screen says that it cannot quote it, and the Authority has to open it | `passage` in `apps/desktop/src-tauri/src/lead_passage.rs` reads typed text and nothing else | Engineering | The worker reads such a draft, and the paragraph closest to the clause stands beside the suggestion |
 | G-36 | **With the hosted service, a Bid Manager's reminders stay in the app, and a Bid Manager can offer no passage.** The address for alerts, the standby PC, what the standby sent and the offered passages travel as files in the shared folder, and the hosted service carries none of them. The Authority gets its reminders as before, and the screen says that passages need a shared folder | `alert_address_path` and `STANDBY_PC_FILE` in `apps/desktop/src-tauri/src/reminders.rs` and `offers_path` in `apps/desktop/src-tauri/src/offers.rs` write to the Work Pack folder, and `crates/kotev-sync/src/hosted.rs` has no object for them | Engineering | A test with the hosted service sends a reminder to the address that a Bid Manager saved, and another drafts from a passage that the Bid Manager offered |
-| G-37 | **Requirements are read in English only.** The rules that find them know English words of obligation, lead-ins and table headings, and no French ones. A French tender gives few requirements or none, so its list of mandatory components finds little, and the score rests on what somebody else noticed | `crates/kotev-sectionalizer/src/candidates.rs`; [MODEL_CARD](MODEL_CARD.md) | Product and engineering | A French tender with known requirements gives as many of them as an English one, in a test |
 | G-38 | **The trail of decisions does not move to a new PC of the Authority.** What the Authority rejected or took back, and what was accepted since the last release, stands only on the PC where it was decided. The texts of a release and their reasons are in the signed event and move with the tender | `suggestion_decision` in `crates/kotev-store/migrations/0025_why_a_suggestion_was_decided.sql` is a local table; [how to replace the Authority's PC](runbooks/replace-the-authority-pc.md) copies no store | Engineering | A test hands the role over, and the list of changes on the new PC shows a text that was rejected on the old one |
 | G-39 | **A search does not say that a policy has a newer version.** Two versions of a policy in the searched folders look alike, and the older one can come first (FR-13). The dates that a passage states are shown | `judge` in `apps/desktop/src-tauri/src/reuse.rs` passes `superseded: false`, because nothing on the PC compares two files | Engineering | A search marks the older of two versions of one policy, and a test shows it |
 | G-40 | **Each PC gets a new Reference Library by hand.** The vendor sends a file, and each person installs it. A PC with an older library, or with none, does not know that a newer one exists. No library is made yet: somebody has to choose the sources and check their licences | [ADR-0093](adr/ADR-0093-the-reference-library-is-one-signed-file-that-is-searched-apart-and-never-counts-as-proof.md) | Owner for the sources, engineering for the delivery | The first library is signed, and a PC says when a newer one exists |
@@ -76,7 +74,7 @@ network.
 |---|---|
 | Rust workspace, with the hosted Work Pack API and its client | 1,892 passed, 0 failed, 11 ignored |
 | Interface | 573 passed, 0 failed |
-| Accuracy evaluation, last run on 27 December 2026 | **Fails**: G-05 |
+| Accuracy evaluation (synthetic full set), 31 December 2026 | **Fails (exit 1)**: `75/81` (`92.6%`) overall (`t01` `27/27`, `t02` `28/28`, `t03` `20/26`), `108/108` mandatory recall, `23/23` decoys, `0` CWM; external World Bank EN/FR **fails (exit 1)** (G-05) |
 
 Tests that pass do not show that a person can do the work. Two features had passing tests and no way to reach them in the
 window (G-02 and ADR-0097, both closed). The requirements report counts a requirement as covered when a test names it, and
@@ -99,6 +97,7 @@ cargo run -p kotev-eval -- --set full
 ```
 
 When a gap closes, delete its row in the pull request that closes it, and keep the other IDs as they are.
+G-37 (requirements were read in English only) is closed: `crates/kotev-sectionalizer` now extracts French obligations, disqualifications, checklists (distinguishing French `"O"` = *Obligatoire* from English `"O"` = *Optional*), addendum instructions and five-department routing, verified by `crates/kotev-sectionalizer/tests/french.rs` and an external World Bank French tender (`r02-wb-travaux-fr`, `0/16` → `15/16` mandatory recall, `4/16` → `14/16` answers).
 G-10 (GitHub started no CI job) is closed: the account runs jobs again since 27 December 2026.
 G-24 (there was no user guide) is closed by the [user guide](user-guide.md). Writing it showed that a Department Lead could
 not choose the folders of past bids, which

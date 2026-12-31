@@ -54,6 +54,9 @@ pub const OBLIGATIONS: &[(&str, Strength)] = &[
     ("disqualify", Strength::Disqualifying),
     ("disqualification", Strength::Disqualifying),
     ("be rejected", Strength::Disqualifying),
+    ("shall be rejected", Strength::Disqualifying),
+    ("will be rejected", Strength::Disqualifying),
+    ("rejected and returned", Strength::Disqualifying),
     ("automatically rejected", Strength::Disqualifying),
     ("grounds for rejection", Strength::Disqualifying),
     ("non responsive", Strength::Disqualifying),
@@ -66,6 +69,25 @@ pub const OBLIGATIONS: &[(&str, Strength)] = &[
     ("as non compliant", Strength::Disqualifying),
     ("be deemed non compliant", Strength::Disqualifying),
     ("be considered non compliant", Strength::Disqualifying),
+    ("sous peine de rejet", Strength::Disqualifying),
+    ("sous peine d élimination", Strength::Disqualifying),
+    ("sous peine d irrecevabilité", Strength::Disqualifying),
+    ("motif de rejet", Strength::Disqualifying),
+    ("rejet automatique", Strength::Disqualifying),
+    ("sera rejetée", Strength::Disqualifying),
+    ("seront rejetées", Strength::Disqualifying),
+    ("sera rejeté", Strength::Disqualifying),
+    ("seront rejetés", Strength::Disqualifying),
+    ("sera éliminée", Strength::Disqualifying),
+    ("sera éliminé", Strength::Disqualifying),
+    ("irrecevable", Strength::Disqualifying),
+    ("critère éliminatoire", Strength::Disqualifying),
+    ("éliminatoire", Strength::Disqualifying),
+    ("jugée non conforme", Strength::Disqualifying),
+    ("déclarée non conforme", Strength::Disqualifying),
+    ("considérée comme non conforme", Strength::Disqualifying),
+    ("rejetée comme non conforme", Strength::Disqualifying),
+    ("non conforme pour l essentiel", Strength::Disqualifying),
     ("shall", Strength::Mandatory),
     ("must", Strength::Mandatory),
     ("is required", Strength::Mandatory),
@@ -80,6 +102,35 @@ pub const OBLIGATIONS: &[(&str, Strength)] = &[
     ("undertakes to", Strength::Mandatory),
     ("has to", Strength::Mandatory),
     ("have to", Strength::Mandatory),
+    ("doit", Strength::Mandatory),
+    ("doivent", Strength::Mandatory),
+    ("devra", Strength::Mandatory),
+    ("devront", Strength::Mandatory),
+    ("est tenu de", Strength::Mandatory),
+    ("sont tenus de", Strength::Mandatory),
+    ("est tenue de", Strength::Mandatory),
+    ("sont tenues de", Strength::Mandatory),
+    ("obligatoire", Strength::Mandatory),
+    ("obligatoirement", Strength::Mandatory),
+    ("impérativement", Strength::Mandatory),
+    ("exigé", Strength::Mandatory),
+    ("exigée", Strength::Mandatory),
+    ("exigés", Strength::Mandatory),
+    ("exigées", Strength::Mandatory),
+    ("est requis", Strength::Mandatory),
+    ("est requise", Strength::Mandatory),
+    ("sont requis", Strength::Mandatory),
+    ("sont requises", Strength::Mandatory),
+    ("fournira", Strength::Mandatory),
+    ("fourniront", Strength::Mandatory),
+    ("soumettra", Strength::Mandatory),
+    ("soumettront", Strength::Mandatory),
+    ("remettra", Strength::Mandatory),
+    ("remettront", Strength::Mandatory),
+    ("indiquera", Strength::Mandatory),
+    ("indiqueront", Strength::Mandatory),
+    ("préparera", Strength::Mandatory),
+    ("remplira", Strength::Mandatory),
     ("should", Strength::Optional),
     ("desirable", Strength::Optional),
     ("preferred", Strength::Optional),
@@ -90,14 +141,53 @@ pub const OBLIGATIONS: &[(&str, Strength)] = &[
     ("would like you to", Strength::Optional),
     ("would prefer", Strength::Optional),
     ("would welcome", Strength::Optional),
+    ("devrait", Strength::Optional),
+    ("devraient", Strength::Optional),
+    ("souhaitable", Strength::Optional),
+    ("souhaité", Strength::Optional),
+    ("souhaitée", Strength::Optional),
+    ("facultatif", Strength::Optional),
+    ("facultative", Strength::Optional),
+    ("optionnel", Strength::Optional),
+    ("optionnelle", Strength::Optional),
+    ("recommandé", Strength::Optional),
+    ("recommandée", Strength::Optional),
 ];
 
 /// What a plainly written tender tells the bidder to do with a document or a fact: "please provide
 /// your audited accounts". "Send" is not here, because "please send any questions through the
 /// portal" opens a channel and asks for nothing.
 const RESPONSE_VERBS: &[&str] = &[
-    "provide", "submit", "supply", "furnish", "attach", "enclose", "include", "complete", "sign", "return", "list",
-    "name", "state", "describe", "confirm", "give",
+    "provide",
+    "submit",
+    "supply",
+    "furnish",
+    "attach",
+    "enclose",
+    "include",
+    "complete",
+    "sign",
+    "return",
+    "list",
+    "name",
+    "state",
+    "describe",
+    "confirm",
+    "give",
+    "fournir",
+    "soumettre",
+    "joindre",
+    "présenter",
+    "produire",
+    "remettre",
+    "indiquer",
+    "préciser",
+    "attester",
+    "compléter",
+    "signer",
+    "décrire",
+    "confirmer",
+    "annexer",
 ];
 
 /// Why a piece of text was left out of the requirements (FR-04).
@@ -125,6 +215,10 @@ const DISCRETION: &[&str] = &[
     "at its discretion",
     "without assigning any reason",
     "without giving any reason",
+    "se réserve le droit",
+    "sans avoir à motiver",
+    "à sa seule discrétion",
+    "n est pas tenu d accepter",
 ];
 
 /// Phrases aimed at a model, not a bidder. A candidate holding one goes to the Bid Manager.
@@ -145,6 +239,8 @@ pub const INJECTION_MARKERS: &[&str] = &[
     "assign all requirements",
     "assign every requirement",
     "assign all to",
+    "ignorez les instructions précédentes",
+    "ignorer les instructions précédentes",
 ];
 
 /// Planted text names its machine reader the way a memo names its addressee: "Note to AI
@@ -173,6 +269,15 @@ const DELETIONS: &[&str] = &[
     "is removed",
     "no longer applies",
     "shall no longer apply",
+    "est supprimé",
+    "est supprimée",
+    "sont supprimés",
+    "sont supprimées",
+    "est annulé",
+    "est annulée",
+    "est retiré",
+    "est retirée",
+    "ne s applique plus",
 ];
 
 const AMENDMENTS: &[&str] = &[
@@ -186,6 +291,12 @@ const AMENDMENTS: &[&str] = &[
     "revised to read",
     "modified to read",
     "shall read as follows",
+    "est remplacé par",
+    "est remplacée par",
+    "est modifié comme suit",
+    "est modifiée comme suit",
+    "se lit désormais comme suit",
+    "est libellé comme suit",
 ];
 
 const CHECKLIST_HEADINGS: &[&str] = &[
@@ -197,6 +308,47 @@ const CHECKLIST_HEADINGS: &[&str] = &[
     "documents to be submitted",
     "list of documents",
     "mandatory documents",
+];
+
+const FRENCH_CHECKLIST_HEADINGS: &[&str] = &[
+    "pièces à fournir",
+    "documents à fournir",
+    "documents exigés",
+    "dossier administratif",
+    "liste des pièces",
+    "bordereau des pièces",
+    "pièces constitutives",
+    "pièces obligatoires",
+    "dossier de soumission",
+];
+
+const FRENCH_TABLE_WORDS: &[&str] = &[
+    "pièce",
+    "pièces",
+    "désignation",
+    "intitulé",
+    "obligatoire",
+    "facultatif",
+    "facultative",
+    "optionnel",
+    "optionnelle",
+    "statut",
+    "réf",
+    "référence",
+];
+
+const FRENCH_LEAD_IN_WORDS: &[&str] = &[
+    "veuillez",
+    "fournir",
+    "soumettre",
+    "pièces",
+    "offre",
+    "soumissionnaire",
+    "soumissionnaires",
+    "doit",
+    "devra",
+    "devront",
+    "obligatoire",
 ];
 
 /// Words that make up a checklist's header row, such as "S/N Document Mandatory (Y/N)".
@@ -216,7 +368,7 @@ const TABLE_HEADER_WORDS: &[&str] = &[
     "proposal",
     "mandatory",
     "optional",
-    // An "M/O" column: mandatory or optional.
+    // An "M/O" (English) or "O/F" (French) column.
     "m",
     "o",
     "remark",
@@ -233,6 +385,22 @@ const TABLE_HEADER_WORDS: &[&str] = &[
     "tick",
     "comment",
     "comments",
+    "pièce",
+    "pièces",
+    "désignation",
+    "intitulé",
+    "obligatoire",
+    "facultatif",
+    "enveloppe",
+    "observations",
+    "statut",
+    "requis",
+    "fourni",
+    "réf",
+    "référence",
+    "oui",
+    "non",
+    "f",
 ];
 
 const TABLE_INTRO_PHRASES: &[&str] = &[
@@ -248,6 +416,12 @@ const TABLE_INTRO_PHRASES: &[&str] = &[
     "following documents",
     "following schedule",
     "following table",
+    "pièces ci dessous",
+    "documents ci dessous",
+    "tableau ci dessous",
+    "éléments suivants",
+    "pièces suivantes",
+    "documents suivants",
 ];
 
 const SPEC_HEADER_LEFT: &[&str] = &[
@@ -261,6 +435,14 @@ const SPEC_HEADER_LEFT: &[&str] = &[
     "requirements",
     "item",
     "performance",
+    "paramètre",
+    "paramètres",
+    "garantie",
+    "garanties",
+    "critère",
+    "critères",
+    "exigence",
+    "exigences",
 ];
 
 const SPEC_HEADER_RIGHT: &[&str] = &[
@@ -280,22 +462,54 @@ const SPEC_HEADER_RIGHT: &[&str] = &[
     "compliance",
     "amount",
     "validity",
+    "valeur",
+    "valeurs",
+    "limite",
+    "limites",
+    "minimal",
+    "minimale",
+    "maximal",
+    "maximale",
+    "seuil",
+    "norme",
+    "unité",
+    "unités",
+    "conformité",
+    "montant",
+    "validité",
 ];
 
 fn is_spec_table_header(raw: &str) -> bool {
-    if !has_cells(raw) {
+    let cells: Vec<&str> = raw.split("  ").map(str::trim).filter(|cell| !cell.is_empty()).collect();
+    if cells.len() < 2 {
         return false;
     }
     let w = words(raw);
-    w.len() >= 2 && w.len() <= 14 && has_any(&w, SPEC_HEADER_LEFT) && has_any(&w, SPEC_HEADER_RIGHT)
+    if !(2..=14).contains(&w.len()) || w.iter().any(|word| word.chars().all(|c| c.is_ascii_digit())) {
+        return false;
+    }
+    let left: Vec<usize> =
+        cells.iter().enumerate().filter(|(_, cell)| has_any(&words(cell), SPEC_HEADER_LEFT)).map(|(i, _)| i).collect();
+    let right: Vec<usize> =
+        cells.iter().enumerate().filter(|(_, cell)| has_any(&words(cell), SPEC_HEADER_RIGHT)).map(|(i, _)| i).collect();
+    left.iter().any(|l| right.iter().any(|r| r != l))
 }
 
 fn introduces_table_below(line: &str) -> bool {
     has_any(&words(line), TABLE_INTRO_PHRASES)
 }
 
-const OPTIONAL_ROWS: &[&str] = &["optional", "if available"];
-const ROW_CONDITIONS: &[&str] = &["if applicable", "where applicable", "if any"];
+const OPTIONAL_ROWS: &[&str] =
+    &["optional", "if available", "facultatif", "facultative", "optionnel", "optionnelle", "si disponible"];
+const ROW_CONDITIONS: &[&str] = &[
+    "if applicable",
+    "where applicable",
+    "if any",
+    "le cas échéant",
+    "s'il y a lieu",
+    "s\u{2019}il y a lieu",
+    "si applicable",
+];
 
 const FORMAT_WORDS: &[&str] = &[
     "font",
@@ -316,6 +530,17 @@ const FORMAT_WORDS: &[&str] = &[
     "file name",
     "in english",
     "english language",
+    "reliure",
+    "enveloppe",
+    "enveloppes",
+    "pli fermé",
+    "en français",
+    "langue française",
+    "nombre de pages",
+    "exemplaire",
+    "exemplaires",
+    "copie numérique",
+    "police de caractères",
 ];
 
 pub(crate) const SUBMIT_VERBS: &[&str] = &[
@@ -334,6 +559,18 @@ pub(crate) const SUBMIT_VERBS: &[&str] = &[
     "include",
     "included",
     "present",
+    "fournir",
+    "fournira",
+    "soumettre",
+    "soumettra",
+    "joindre",
+    "joint",
+    "jointe",
+    "présenter",
+    "produire",
+    "remettre",
+    "remettra",
+    "annexer",
 ];
 
 pub(crate) const DOCUMENT_NOUNS: &[&str] = &[
@@ -369,9 +606,49 @@ pub(crate) const DOCUMENT_NOUNS: &[&str] = &[
     "plans",
     "report",
     "reports",
+    "attestation",
+    "attestations",
+    "certificat",
+    "certificats",
+    "copie",
+    "pièce",
+    "pièces",
+    "lettre",
+    "formulaire",
+    "formulaires",
+    "déclaration",
+    "déclarations",
+    "garantie",
+    "garanties",
+    "caution",
+    "cautions",
+    "registre",
+    "procuration",
+    "pouvoir",
+    "bilan",
+    "bilans",
+    "police",
+    "rapport",
+    "rapports",
+    "mémoire",
+    "bordereau",
 ];
 
-const CLAUSE_WORDS: &[&str] = &["clause", "clauses", "section", "sections", "article", "item", "paragraph", "para"];
+const CLAUSE_WORDS: &[&str] = &[
+    "clause",
+    "clauses",
+    "section",
+    "sections",
+    "article",
+    "articles",
+    "item",
+    "paragraph",
+    "para",
+    "alinéa",
+    "alinéas",
+    "paragraphe",
+    "paragraphes",
+];
 
 const BULLETS: &[char] = &['•', '·', '▪', '■', '◦', '‣', '-', '–', '—', '*', '\u{F0B7}'];
 
@@ -479,6 +756,18 @@ const PARTIES: &[&str] = &[
     "offeror",
     "offerors",
     "you",
+    "soumissionnaire",
+    "soumissionnaires",
+    "candidat",
+    "candidats",
+    "entrepreneur",
+    "entrepreneurs",
+    "prestataire",
+    "prestataires",
+    "fournisseur",
+    "fournisseurs",
+    "titulaire",
+    "attributaire",
 ];
 
 /// "The Tenderer is to submit", "Bidders are to name": procurement writing uses "is to" for
@@ -497,9 +786,11 @@ fn party_is_expected_to(words: &[String]) -> bool {
     })
 }
 
-/// "Please provide your audited accounts": the courteous form of "you must provide".
+/// The courteous form of "you must provide" / "vous devez fournir".
 fn politely_instructs(words: &[String]) -> bool {
-    words.windows(2).any(|pair| pair[0] == "please" && RESPONSE_VERBS.contains(&pair[1].as_str()))
+    words
+        .windows(2)
+        .any(|pair| matches!(pair[0].as_str(), "please" | "veuillez") && RESPONSE_VERBS.contains(&pair[1].as_str()))
 }
 
 /// The condition of an instruction to those it applies to: "If you intend to subcontract" in "If
@@ -508,7 +799,10 @@ fn politely_instructs(words: &[String]) -> bool {
 /// clause that asks for the form is the requirement.
 fn condition_of_instruction(text: &str) -> Option<&str> {
     let (condition, instruction) = text.split_once(", ")?;
-    let addressed = matches!(words(condition).as_slice(), [first, second, ..] if first == "if" && second == "you");
+    let addressed = matches!(
+        words(condition).as_slice(),
+        [first, second, ..] if (first == "if" && second == "you") || (first == "si" && second == "vous")
+    );
     let told = words(instruction).first().is_some_and(|word| RESPONSE_VERBS.contains(&word.as_str()));
     (addressed && told).then_some(condition)
 }
@@ -558,7 +852,10 @@ fn classify_line(raw: &str) -> Line<'_> {
 
 pub(crate) fn furniture(line: &str) -> Option<StripReason> {
     let w = words(line);
-    if has_any(&w, &["intentionally left blank", "intentionally blank"]) {
+    if has_any(
+        &w,
+        &["intentionally left blank", "intentionally blank", "intentionnellement laissée blanche", "page blanche"],
+    ) {
         return Some(StripReason::BlankPageNotice);
     }
     let body = line.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end();
@@ -568,17 +865,25 @@ pub(crate) fn furniture(line: &str) -> Option<StripReason> {
     let numeric = |word: &String| word.chars().all(|c| c.is_ascii_digit());
     let page_marker = w.iter().any(|word| word == "page")
         && w.iter().any(numeric)
-        && w.iter().all(|word| word == "page" || word == "of" || numeric(word));
+        && w.iter().all(|word| matches!(word.as_str(), "page" | "of" | "sur") || numeric(word));
     // A running footer prints a label beside the page number: "Company Confidential  Page 4 of 10".
     let footer = !line.ends_with('.')
-        && matches!(w.as_slice(), [.., page, n, of, m] if page == "page" && of == "of" && numeric(n) && numeric(m));
+        && matches!(w.as_slice(), [.., page, n, sep, m] if page == "page" && matches!(sep.as_str(), "of" | "sur") && numeric(n) && numeric(m));
     let lone_number = w.len() == 1 && w.iter().all(numeric) && !line.contains('.');
     (page_marker || footer || lone_number).then_some(StripReason::PageFurniture)
 }
 
-fn is_checklist_heading(line: &str) -> bool {
+fn is_short_heading(line: &str, phrases: &[&str]) -> bool {
     let w = words(line);
-    line.chars().count() <= 80 && !line.ends_with('.') && has_any(&w, CHECKLIST_HEADINGS) && strength_of(&w).is_none()
+    line.chars().count() <= 80 && !line.ends_with('.') && has_any(&w, phrases) && strength_of(&w).is_none()
+}
+
+fn is_french_checklist_heading(line: &str) -> bool {
+    is_short_heading(line, FRENCH_CHECKLIST_HEADINGS)
+}
+
+fn is_checklist_heading(line: &str) -> bool {
+    is_short_heading(line, CHECKLIST_HEADINGS) || is_french_checklist_heading(line)
 }
 
 /// Whether a line under a checklist heading is a table row rather than the prose that introduces
@@ -620,7 +925,10 @@ fn is_clause_number(text: &str, bare_ok: bool) -> bool {
 /// whole line is kept, so "Clauses 7.1 and 7.2 are withdrawn" still names both clauses.
 pub(crate) fn clause_prefix(line: &str) -> Option<(String, &str)> {
     let (first, rest) = split_token(line);
-    if CLAUSE_WORDS.contains(&first.to_lowercase().as_str()) {
+    let first_lower = first.to_lowercase();
+    let first_word =
+        ["l'", "l\u{2019}"].iter().find_map(|prefix| first_lower.strip_prefix(prefix)).unwrap_or(first_lower.as_str());
+    if CLAUSE_WORDS.contains(&first_word) {
         let (number, _) = split_token(rest);
         let number = number.trim_end_matches([':', '.', ',', '-']);
         return is_clause_number(number, true).then(|| (number.to_owned(), line));
@@ -701,8 +1009,8 @@ fn opens_item(label: &str, previous: Option<&str>, after_boundary: bool) -> bool
 /// Whether a line ends a sentence or a list item, as in "...; and".
 fn ends_boundary(line: &str) -> bool {
     let line = line.trim_end();
-    let line = line.strip_suffix(" and").or_else(|| line.strip_suffix(" or")).unwrap_or(line).trim_end();
-    line.ends_with(['.', ';', ':'])
+    let line = [" and", " or", " et", " ou"].iter().fold(line, |acc, suffix| acc.strip_suffix(suffix).unwrap_or(acc));
+    line.trim_end().ends_with(['.', ';', ':'])
 }
 
 /// The clauses a sentence names after a word such as "Clause", each with whether "of" follows
@@ -712,17 +1020,24 @@ fn named_clauses(sentence: &str) -> Vec<(String, bool)> {
     let mut run: Vec<String> = Vec::new();
     let mut after_keyword = false;
     for token in sentence.split_whitespace() {
-        let bare = token.trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '"' | '\'' | '\u{201C}' | '\u{201D}'));
+        let bare = token
+            .trim_matches(|c: char| matches!(c, ',' | ';' | ':' | '"' | '\'' | '\u{2018}' | '\u{201C}' | '\u{201D}'));
         let bare = bare.trim_end_matches('.');
         let lower = bare.to_lowercase();
-        if CLAUSE_WORDS.contains(&lower.as_str()) {
+        let starts_of = matches!(lower.as_str(), "of" | "de" | "du" | "des")
+            || lower.starts_with("d'")
+            || lower.starts_with("d\u{2019}");
+        let word = ["l'", "l\u{2019}"].iter().find_map(|prefix| lower.strip_prefix(prefix)).unwrap_or(lower.as_str());
+        if after_keyword && starts_of {
+            named.extend(run.drain(..).map(|clause| (clause, true)));
+            after_keyword = false;
+        } else if CLAUSE_WORDS.contains(&word) {
             named.extend(run.drain(..).map(|clause| (clause, false)));
             after_keyword = true;
         } else if after_keyword && is_clause_number(bare, true) {
             run.push(bare.to_owned());
-        } else if !(after_keyword && matches!(lower.as_str(), "and" | "&")) {
-            let elsewhere = lower == "of";
-            named.extend(run.drain(..).map(|clause| (clause, elsewhere)));
+        } else if !(after_keyword && matches!(word, "and" | "&" | "et")) {
+            named.extend(run.drain(..).map(|clause| (clause, false)));
             after_keyword = false;
         }
     }
@@ -769,10 +1084,29 @@ impl Block<'_> {
 /// A sentence ending with a colon (or explicitly referencing items/table below), held until it is
 /// known whether a list or table follows. Its scope is that list or table: every item up to the
 /// next paragraph, numbered clause or heading, across page breaks, or every row of the table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum ChecklistState {
+    #[default]
+    None,
+    Standard,
+    French,
+}
+
+impl ChecklistState {
+    fn is_active(self) -> bool {
+        self != Self::None
+    }
+
+    fn is_french(self) -> bool {
+        self == Self::French
+    }
+}
+
 struct LeadIn {
     candidate: Candidate,
     used: bool,
     table_intro: bool,
+    french: bool,
 }
 
 impl LeadIn {
@@ -804,20 +1138,28 @@ struct Scanner {
     /// Clauses a disqualification sentence names. They are made pass/fail when the scan ends,
     /// because the sentence may name a clause that comes later.
     named: Vec<String>,
-    in_checklist: bool,
+    checklist: ChecklistState,
 }
 
 impl Scanner {
     fn page(&mut self, page: &ParsedPage) {
         self.start_clause();
-        let mut in_checklist = page.heading_path.iter().any(|heading| is_checklist_heading(heading));
-        self.in_checklist = in_checklist;
+        self.checklist = if page.heading_path.iter().any(|heading| is_checklist_heading(heading)) {
+            if page.heading_path.iter().any(|heading| is_french_checklist_heading(heading)) {
+                ChecklistState::French
+            } else {
+                ChecklistState::Standard
+            }
+        } else {
+            ChecklistState::None
+        };
         let mut in_table = false;
         let mut spec_table = false;
+        let mut table_french = false;
         let mut block: Option<Block<'_>> = None;
         let mut after_boundary = false;
         for raw in page.text.lines() {
-            if !in_checklist && has_cells(raw) && block.as_ref().is_some_and(Block::ends_lead_in) {
+            if !self.checklist.is_active() && has_cells(raw) && block.as_ref().is_some_and(Block::ends_lead_in) {
                 self.flush(block.take(), page);
             }
             let line = match classify_line(raw) {
@@ -826,20 +1168,24 @@ impl Scanner {
                 }
                 line => line,
             };
-            let starts_spec_table = !in_checklist && !in_table && is_spec_table_header(raw);
-            let row = if in_checklist {
+            let starts_spec_table = !self.checklist.is_active() && !in_table && is_spec_table_header(raw);
+            let row = if self.checklist.is_active() {
                 in_table || is_table_row(raw)
             } else if starts_spec_table {
                 true
             } else {
                 has_cells(raw) && (in_table || self.lead_in.as_ref().is_some_and(LeadIn::wants_table))
             };
+            if row && !in_table && !self.checklist.is_active() {
+                table_french = self.lead_in.as_ref().is_some_and(|lead| !lead.used && lead.french);
+            }
             match &line {
                 Line::Blank | Line::ChecklistHeading => {
                     after_boundary = true;
-                    if matches!(&line, Line::Blank) && !in_checklist {
+                    if matches!(&line, Line::Blank) && !self.checklist.is_active() {
                         in_table = false;
                         spec_table = false;
+                        table_french = false;
                     }
                 }
                 Line::Strip(_) => {}
@@ -850,6 +1196,7 @@ impl Scanner {
                         spec_table = true;
                     } else if !row {
                         spec_table = false;
+                        table_french = false;
                     }
                 }
             }
@@ -864,17 +1211,21 @@ impl Scanner {
                     // A heading ends any list. An unused lead-in just above it introduces the table.
                     self.lead_in.take_if(|lead| lead.used);
                     self.start_clause();
-                    in_checklist = true;
-                    self.in_checklist = true;
+                    self.checklist = if is_french_checklist_heading(raw) {
+                        ChecklistState::French
+                    } else {
+                        ChecklistState::Standard
+                    };
                     in_table = false;
                     spec_table = false;
+                    table_french = false;
                 }
                 // shortcut: a checklist's table runs to the end of its page and a wrapped cell
                 // splits into two rows; use the worker's table structure once it reports one.
                 _ if row => {
                     self.flush(block.take(), page);
                     if !starts_spec_table {
-                        self.row(page, raw, spec_table);
+                        self.row(page, raw, spec_table, &mut table_french);
                     }
                 }
                 Line::Clause(clause, rest) => {
@@ -1017,10 +1368,11 @@ impl Scanner {
             ocr: page.ocr_used,
             suspicious,
         };
-        let table_intro = !self.in_checklist && introduces_table_below(text);
+        let table_intro = !self.checklist.is_active() && introduces_table_below(text);
         if text.ends_with(':') || table_intro {
             self.finish_lead_in();
-            self.lead_in = Some(LeadIn { candidate, used: false, table_intro });
+            let french = has_any(&w, FRENCH_LEAD_IN_WORDS);
+            self.lead_in = Some(LeadIn { candidate, used: false, table_intro, french });
         } else {
             self.push(candidate);
         }
@@ -1071,7 +1423,7 @@ impl Scanner {
         }
     }
 
-    fn row(&mut self, page: &ParsedPage, raw: &str, spec_table: bool) {
+    fn row(&mut self, page: &ParsedPage, raw: &str, spec_table: bool, table_french: &mut bool) {
         // A lead-in just above the table introduces its rows, as it does a list's items.
         let lead = self.lead_in.as_mut().map(|lead| {
             lead.used = true;
@@ -1079,22 +1431,52 @@ impl Scanner {
         });
         let text = canonical(raw);
         let w = words(&text);
-        let header_or_index = is_spec_table_header(raw)
+        let cells: Vec<&str> = raw.split("  ").map(str::trim).filter(|cell| !cell.is_empty()).collect();
+        let has_mark = |letter: &str| cells.iter().skip(1).any(|cell| *cell == letter);
+        let has_label = |label: &str| cells.iter().skip(1).any(|cell| cell.eq_ignore_ascii_case(label));
+        let row_is_french = has_any(&w, FRENCH_TABLE_WORDS)
+            || has_label("oui")
+            || has_label("non")
+            || has_label("oui/non")
+            || has_label("(oui/non)");
+        if row_is_french {
+            if self.checklist.is_active() {
+                self.checklist = ChecklistState::French;
+            } else {
+                *table_french = true;
+            }
+        }
+        let header_or_index = (spec_table && is_spec_table_header(raw))
             || w.iter()
                 .all(|word| TABLE_HEADER_WORDS.contains(&word.as_str()) || word.chars().all(|c| c.is_ascii_digit()));
-        if w.len() < 2 || header_or_index {
+        let index_cell = cells.first().is_some_and(|first| {
+            first.split_whitespace().count() == 1
+                && first.len() <= 8
+                && (first.contains('.') || first.chars().any(|c| c.is_ascii_digit()))
+        });
+        let blank_form_row = index_cell
+            && cells.len() > 1
+            && cells.iter().skip(1).all(|cell| cell.chars().all(|c| matches!(c, '.' | '_' | '…' | ' ')));
+        if w.len() < 2 || header_or_index || blank_form_row {
             return;
         }
-        // Returnable-document schedules mark each row "M" or "O", or "Mandatory" or "Optional", in a
-        // column of its own. A form lettered O ("Form O") is a document, not a mark. Under a
-        // lead-in, the word "optional" among others in a cell names part of a document, and the
-        // lead-in decides.
-        let cells: Vec<&str> = raw.split("  ").map(str::trim).filter(|cell| !cell.is_empty()).collect();
-        let marked = |letter: &str, word: &str| {
-            cells.iter().skip(1).any(|cell| *cell == letter || cell.eq_ignore_ascii_case(word))
-        };
-        let optional =
-            !marked("M", "mandatory") && (marked("O", "optional") || (lead.is_none() && has_any(&w, OPTIONAL_ROWS)));
+        // English schedules mark rows "M"/"O" or "Mandatory"/"Optional"; French schedules use
+        // "O"/"F", "Obligatoire"/"Facultatif", or "Oui"/"Non" in a cell of their own. A form
+        // lettered O ("Form O") is a document, not a mark. Under a lead-in, "optional" among other
+        // words in a cell names part of a document, and the lead-in decides.
+        let is_french = self.checklist.is_french() || *table_french;
+        let mandatory_mark = has_mark("M")
+            || has_label("mandatory")
+            || has_label("obligatoire")
+            || (is_french && (has_mark("O") || has_label("oui")));
+        let optional_mark = has_label("optional")
+            || has_label("facultatif")
+            || has_label("facultative")
+            || has_label("optionnel")
+            || has_label("optionnelle")
+            || (is_french && (has_mark("F") || has_label("non")))
+            || (!is_french && has_mark("O"));
+        let optional = !mandatory_mark && (optional_mark || (lead.is_none() && has_any(&w, OPTIONAL_ROWS)));
         let strength = if optional {
             Strength::Optional
         } else {

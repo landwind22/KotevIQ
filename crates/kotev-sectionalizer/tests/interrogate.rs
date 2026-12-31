@@ -386,3 +386,43 @@ fn fr_97_the_flags_of_a_requirement_answer_whether_it_can_sink_the_bid() {
     let reply = asked(&finance, "Below which yearly revenue are we disqualified?");
     assert_eq!((reply.0, reply.2), (Some(id(1)), Confidence::Low));
 }
+
+#[test]
+fn t_wrong_met_french_preposition_en_does_not_match_standard_but_uppercase_en_does() {
+    let iso = state(vec![met(requirement(1, "4.1", 5, "The Contractor shall hold an ISO 9001 certificate."))]);
+    assert_eq!(asked(&iso, "Les prix en euros"), NOT_FOUND);
+    let en_std = state(vec![met(requirement(1, "4.2", 5, "Material certificates shall follow EN 10204."))]);
+    let reply = asked(&en_std, "Which standard applies to material certificates?");
+    assert_eq!(reply.0, Some(id(1)));
+}
+
+#[test]
+fn t_wrong_met_extra_subjects_tie_break_never_promotes_to_high_confidence() {
+    let plans = state(vec![
+        met(requirement(1, "5.1", 5, "The Contractor shall provide a quality plan for design.")),
+        requirement(2, "5.2", 6, "The Contractor shall provide a quality plan for the subcontractor."),
+    ]);
+    let reply = asked(&plans, "Do we have to provide a quality plan?");
+    assert_eq!((reply.0, reply.2), (Some(id(1)), Confidence::Low));
+}
+
+#[test]
+fn t_wrong_met_ocr_space_join_recovers_split_word_without_crossing_punctuation() {
+    let split = state(vec![met(requirement(
+        1,
+        "G1",
+        1,
+        "The Tenderer shall state the value it guaran tees for each parameter.",
+    ))]);
+    assert_eq!(asked(&split, "Where do we state the value we guarantee?").0, Some(id(1)));
+    let punctuated = state(vec![met(requirement(
+        1,
+        "9.1",
+        2,
+        "The cabinet shall be painted black. List the serial numbers in Form 2.",
+    ))]);
+    assert_eq!(asked(&punctuated, "Is there a blacklist?"), NOT_FOUND);
+    let turn_over =
+        state(vec![met(requirement(1, "9.2", 2, "The Contractor shall turn over the keys on completion."))]);
+    assert_eq!(asked(&turn_over, "What is the minimum turnover?"), NOT_FOUND);
+}

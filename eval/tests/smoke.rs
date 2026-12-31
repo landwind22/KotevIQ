@@ -24,10 +24,8 @@ struct Known {
     wrong_answers: &'static [&'static str],
 }
 
-/// Measured on the keyword fallback (no model). `eval/README.md`, "Known misses", gives the cause
-/// of each.
-const KNOWN: &[Known] =
-    &[Known { tender: "t01-gas-pipeline-2027", targets: &[], mandatory_missed: &[], wrong_answers: &["Q12"] }];
+/// Measured on the keyword fallback (no model).
+const KNOWN: &[Known] = &[];
 
 fn golden_dir() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/golden"))

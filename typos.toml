@@ -48,6 +48,23 @@ copie = "copie"
 transferts = "transferts"
 # "Shs", the plural of "Sh", the shilling, in amounts in East African tenders.
 shs = "shs"
+# French procurement and contract words used in the sectionaliser rules, vocabulary, routing and tests.
+affaires = "affaires"
+candidats = "candidats"
+confidentiel = "confidentiel"
+conflit = "conflit"
+cours = "cours"
+enveloppe = "enveloppe"
+enveloppes = "enveloppes"
+environnement = "environnement"
+environnemental = "environnemental"
+existant = "existant"
+limite = "limite"
+paragraphes = "paragraphes"
+projets = "projets"
+ressources = "ressources"
+sur = "sur"
+valide = "valide"
 
 [default.extend-identifiers]
 # India Standard Time, in the list of ambiguous zone abbreviations.

@@ -5,7 +5,7 @@ trains no model. It runs third-party open models on the user's PC and, only if a
 turns it on, a cloud model (Mode B). This card covers how KotevIQ uses each model, the limits it
 puts on them, and how they are evaluated.
 
-**Status on 2026-12-20.** Two models are pinned by size and SHA-256 in
+**Status on 2026-12-31.** Two models are pinned by size and SHA-256 in
 `crates/kotev-ai/src/manifest.rs` and benchmarked on one 16 GB CPU-only laptop (Intel Core
 i7-1355U) via `llama-server b13501`: the 16 GB generation candidate (`Qwen3-8B-Q4_K_M.gguf`,
 Apache-2.0, `5,027,783,488` bytes) and the multilingual embedding model (`bge-m3-q8_0.gguf`, MIT,
@@ -106,8 +106,8 @@ Results are expected to vary with:
 
 - the hardware tier, which decides the model and its speed;
 - whether the tender is digital or scanned (OCR quality);
-- the tender's language. Extraction rules and tests exist for English. Whether pilots bring
-  French, Arabic or Portuguese tenders is an open question in the specification;
+- the tender's language. Extraction rules, keyword routing and tests exist for English and French
+  (`crates/kotev-sectionalizer/tests/french.rs`). Arabic and Portuguese tenders are not supported;
 - the sector and the jurisdiction's tender format.
 
 ## Metrics
@@ -140,9 +140,12 @@ repository yet.
 
 **Answers use no model.** Rules match a question to its clause
 ([ADR-0061](adr/ADR-0061-match-a-question-to-its-clause-by-concept-and-word-root-and-leave-embeddings-out.md)).
-On 26 December 2026 they answered 17 of 26 questions (65.4%) on the held-out synthetic tender and 71
-of 81 (87.7%) over all three, two of which the rules were developed on. The target is 90%. All 23
-decoys were "not found" and no wrong "met" was confident. `eval/README.md` holds the full results.
+On 31 December 2026 they answered 75 of 81 questions (92.6%) across the three synthetic tenders
+(`t01`: 27/27, `t02`: 28/28, `t03`: 20/26 = 76.9%, exit 1; all three were read during development).
+On two external open-access World Bank tenders kept outside the repository, they answered 27 of 32
+(84.4%) with 32 of 33 mandatory recall (`r01` EN: 13/16 answers, 17/17 recall; `r02` FR: 14/16
+answers, 15/16 recall). All decoys were "not found" and no wrong "met" was confident. `eval/README.md`
+holds the full results.
 
 ## Training data
 
