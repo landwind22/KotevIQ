@@ -255,12 +255,34 @@ const ABBREVIATIONS: &[&str] = &[
     "e.g", "i.e", "etc", "no", "nos", "cl", "art", "sec", "para", "paras", "approx", "ltd", "co", "inc", "plc", "mr",
     "mrs", "ms", "dr", "st", "vs", "fig", "ref", "incl", "min", "max", "dept", "vol", "a.m", "p.m",
     // A document revision, as in "Document DB-001, Rev. 2".
-    "rev",
+    "rev", "al", "cf", "env", "sarl", "sas", "tél", "éd",
 ];
 
 const LABEL_NOUNS: &[&str] = &[
-    "form", "annex", "appendix", "schedule", "section", "part", "volume", "lot", "class", "grade", "option",
-    "category", "envelope", "table", "exhibit", "figure", "item",
+    "form",
+    "annex",
+    "appendix",
+    "schedule",
+    "section",
+    "part",
+    "volume",
+    "lot",
+    "class",
+    "grade",
+    "option",
+    "category",
+    "envelope",
+    "table",
+    "exhibit",
+    "figure",
+    "item",
+    "formulaire",
+    "annexe",
+    "bordereau",
+    "chapitre",
+    "article",
+    "pièce",
+    "tableau",
 ];
 
 fn ends_with_abbreviation(before: &str) -> bool {
@@ -306,8 +328,24 @@ fn push_trimmed<'a>(out: &mut Vec<&'a str>, sentence: &'a str) {
     }
 }
 
-/// The text of `phrase` as it is written in `text`, found without regard to ASCII case.
+/// The text of `phrase` as it is written in `text`, matched case-insensitively on char boundaries.
 pub(crate) fn find_as_written<'a>(text: &'a str, phrase: &str) -> Option<&'a str> {
-    let at = text.to_ascii_lowercase().find(phrase)?;
-    text.get(at..at + phrase.len())
+    let target: Vec<char> = phrase.to_lowercase().chars().collect();
+    if target.is_empty() {
+        return None;
+    }
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let last_start = chars.len().checked_sub(target.len())?;
+    for start in 0..=last_start {
+        let matched = chars[start..start + target.len()].iter().zip(&target).all(|(&(_, c), &want)| {
+            let mut lower = c.to_lowercase();
+            lower.next() == Some(want) && lower.next().is_none()
+        });
+        if matched {
+            let from = chars[start].0;
+            let to = chars.get(start + target.len()).map_or(text.len(), |&(idx, _)| idx);
+            return text.get(from..to);
+        }
+    }
+    None
 }

@@ -70,16 +70,16 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     // The bid itself.
     subject(&["site visit", "visit site", "site tour", "site walkover", "job walk", "site inspection visit"]),
     subject(&["pre bid meeting", "pre tender meeting", "prebid meeting", "pre bid conference", "bidders conference", "supplier briefing", "tender briefing", "briefing session", "site meeting", "clarification meeting"]),
-    subject(&["bid validity", "tender validity", "offer validity", "validity period", "validity of tender", "validity of bid", "tender valid", "bid valid", "offer valid", "proposal valid", "remain valid", "stay valid", "keep valid", "remain open", "stay open", "keep open", "hold open", "open for acceptance"]),
+    subject(&["bid validity", "tender validity", "offer validity", "validity period", "validity of tender", "validity of bid", "tender valid", "bid valid", "offer valid", "proposal valid", "remain valid", "stay valid", "keep valid", "remain open", "stay open", "keep open", "hold open", "open for acceptance", "validité de l offre", "validité des offres", "demeurer valide", "rester valide"]),
     subject(&["alternative tender", "alternative bid", "alternative proposal", "alternative offer", "variant bid", "variant"]),
     subject(&["form of tender", "form of bid", "form of proposal", "letter of tender", "letter of bid", "bid submission form", "offer letter"]),
     topic(&["clarification", "query", "question", "enquiry", "request for information", "rfi"]),
     topic(&["late tender", "late bid", "late submission", "late proposal", "late offer", "arrive late", "submit late", "arrive after deadline", "received after deadline", "submitted after deadline", "received after closing", "miss deadline"]),
-    topic(&[REJECTED, "disqualified", "disqualification", "thrown out", "knocked out", "knockout", "ruled out", "excluded", "eliminated", "non compliant", "non responsive", "pass fail", "not considered", "not evaluated"]),
+    topic(&[REJECTED, "disqualified", "disqualification", "thrown out", "knocked out", "knockout", "ruled out", "excluded", "eliminated", "non compliant", "non responsive", "pass fail", "not considered", "not evaluated", "rejeté", "rejetée", "éliminé", "éliminée", "irrecevable", "non conforme"]),
     topic(&["portal", "e tendering", "etendering", "e tender", "e procurement", "online", "website", "electronic submission", "electronically", "upload"]),
     topic(&["copy", "hard copy", "paper copy", "printed copy", "duplicate"]),
     topic(&["pdf", "soft copy", "electronic copy", "file format", "digital copy"]),
-    topic(&["envelope", "sealed envelope", "sealed package", "sealed pack", "sealed"]),
+    topic(&["envelope", "sealed envelope", "sealed package", "sealed pack", "sealed", "enveloppe", "cachetée", "cachetées", "pli fermé"]),
     topic(&["language", "english", "french", "arabic", "portuguese", "spanish", "translate", "translation"]),
     topic(&["page limit", "pages", "maximum pages", "number of pages"]),
     topic(&["technical proposal", "technical offer", "technical bid", "technical envelope"]),
@@ -93,7 +93,7 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     subject(&["limitation of liability", "limit of liability", "liability cap", "cap on liability", "liability limit"]),
 
     // The company.
-    subject(&["power of attorney", "letter of authority", "letter of authorisation", "authority to sign", "authorised to sign", "signing authority", "board resolution"]),
+    subject(&["power of attorney", "letter of authority", "letter of authorisation", "authority to sign", "authorised to sign", "signing authority", "board resolution", "pouvoir du mandataire", "procuration", "habilitation à signer"]),
     subject(&["certificate of incorporation", "incorporation", "company registration", "business registration", "certificate of registration", "registration certificate", "business licence", "trading licence", "trade licence", "articles of association", "memorandum of association"]),
     subject(&["contractor licence", "contractor registration", "contractor class", "contractor grade", "contractor classification", "building licence", "construction licence"]),
     subject(&["supplier registration", "vendor registration", "supplier database", "vendor list", "prequalification", "registered supplier", "approved supplier list"]),
@@ -107,9 +107,9 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     subject(&["modern slavery", "slavery", "forced labour", "human trafficking"]),
     subject(&["child labour", "underage", "under 18", "years of age", "minimum age", "age limit"]),
     subject(&["exclusion ground", "ground for exclusion", "debarment", "debarred", "blacklist", "sanctions list"]),
-    subject(&["joint venture", "jv", "consortium", "consortia", "joint bid", "jointly and severally", "joint and several"]),
+    subject(&["joint venture", "jv", "consortium", "consortia", "joint bid", "jointly and severally", "joint and several", "partnership", "groupement", "coentreprise"]),
     subject(&["subcontract", "subcontractor", "sub contract", "sub contractor", "sublet", "sub let", "outsource"]),
-    subject(&["confidentiality", "non disclosure", "nda"]),
+    subject(&["confidentiality", "non disclosure", "nda", "confidentiel", "confidentielle", "confidentialité"]),
     subject(&["data protection", "personal data", "data privacy", "gdpr"]),
     subject(&["intellectual property", "copyright", "patent"]),
     subject(&["local office", "local agent", "local branch", "local representative", "branch office", "registered office", "office in country", "in country office"]),
@@ -117,7 +117,7 @@ pub(crate) const CONCEPTS: &[Concept] = &[
 
     // Bonds and guarantees.
     topic(&["security", "bond", "guarantee", "surety", "surety bond", "bank guarantee", "standby letter of credit"]),
-    kind_of(&["security"], &["bid security", "bid bond", "bid guarantee", "tender security", "tender bond", "tender guarantee", "bid deposit", "tender deposit", "earnest money", "emd"]),
+    kind_of(&["security"], &["bid security", "bid bond", "bid guarantee", "tender security", "tender bond", "tender guarantee", "bid deposit", "tender deposit", "earnest money", "emd", "garantie d offre", "garantie de soumission", "caution de soumission"]),
     kind_of(&["security"], &["performance bond", "performance security", "performance guarantee", "performance bank guarantee"]),
     kind_of(&["security"], &["advance payment guarantee", "advance payment bond", "advance payment security"]),
     kind_of(&["security"], &["retention bond", "retention guarantee", "retention money guarantee"]),
@@ -256,7 +256,11 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     subject(&["accommodation", "living quarters"]),
 
     // Everyday words for the same idea.
-    topic(&["procure", "purchase", "buy"]),
+    topic(&["notice", "advance notice", "prior notice", "in advance", "beforehand", "notice period", "préavis"]),
+    topic(&["existing", "existant", "existante"]),
+    subject(&["service life", "design life", "working life", "useful life", "operating life", "durée de vie"]),
+    subject(&["mechanical and electrical", "electromechanical", "electrical plant", "electrical equipment", "mechanical plant", "électromécanique"]),
+    topic(&["procure", "purchase", "buy", "acquérir"]),
     topic(&["record", "log", "enter"]),
     topic(&["sample", "example", "specimen"]),
     topic(&["idea", "suggestion"]),
@@ -267,7 +271,7 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     detail(&["section", "part", "stretch", "portion"]),
     detail(&["project", "job", "contract"]),
     detail(&["document", "documentation", "paperwork", "papers", "proof", "evidence"]),
-    detail(&[OPTIONAL, "voluntary", "desirable"]),
+    detail(&[OPTIONAL, "voluntary", "desirable", "leave out", "facultatif", "optionnel"]),
     detail(&["annual", "yearly", "per year", "each year", "every year", "per annum"]),
     detail(&["how often", "daily", "weekly", "fortnightly", "monthly", "quarterly"]),
     detail(&["minimum", "at least", "not less than", "no less than"]),
@@ -287,7 +291,10 @@ pub(crate) const STOPWORDS: &str = "\
     needs required require requires requirement tender tenders tenderer tenderers bid bids bidder bidders \
     contractor contractors proposal proposals submission submissions rfp itt rfq itb requirements mandatory \
     currently current whether still already what which who how when where why there if not no yes about than also \
-    such per valid address addressed";
+    such per valid address addressed \
+    le la les de du des d l un une et ou en pour par sur sous dans avec sans ne pas que qui est sont sera seront \
+    soit se au aux ce cette ces son sa ses tout toute tous toutes quel quelle quels quelles comment où quand \
+    soumissionnaire soumissionnaires offre offres doit doivent devra devront faut il y";
 
 /// Words that frame a question or a clause and say nothing of its subject: the parties, and the
 /// everyday verbs of asking, giving and sending. Finding a clause leaves these out too. The
@@ -306,7 +313,11 @@ pub(crate) const FRAMING: &str = "\
     keeping hold holds held holding take takes taken taking go goes going come comes use uses used using show \
     shows shown showing tell tells say says let lets see look looking mean means happen happens apply applies \
     applicable follow follows set relevant appropriate responsible qualify qualifies please thanks ensure carry \
-    carries cover covers covering covered stay stays remain remains become becomes";
+    carries cover covers covering covered stay stays remain remains become becomes \
+    forward meet meets \
+    fournir soumettre remettre joindre présenter produire indiquer préciser inclure annexer obligatoire requis \
+    requise nécessaire maître ouvrage acheteur entrepreneur prestataire fournisseur titulaire proposer \
+    utiliser appliquer respecter satisfaire demeurer rester";
 
 /// The most common English verbs, adjectives and adverbs. They seldom name what a tender asks for,
 /// so they weigh as little as a [`Role::Detail`]. Words that also name a tender document, such as
@@ -316,7 +327,7 @@ pub(crate) const EVERYDAY: &str = "\
     change choose clear close consider contain continue create cut deal decide describe develop discuss do draw \
     drive drop end enter exist explain fall feel fight fill find finish fit fly forget grow hear help hit hope \
     identify imagine improve increase involve join know lay lead learn leave like listen live lose manage matter \
-    meet mention mind miss move obtain occur open outline pass pick play prefer prepare prevent produce prove pull \
+    mention mind miss move obtain occur open outline pass pick play prefer prepare prevent produce prove pull \
     push raise reach read realise receive recognise reduce refer remember remove replace reply rest rise run save \
     seem sell serve settle sit speak spend stand start stick stop suffer suggest suppose talk teach tend \
     think throw touch travel try turn understand wait walk watch win wish wonder work worry write \
@@ -324,7 +335,7 @@ pub(crate) const EVERYDAY: &str = "\
     thought thrown understood won worn \
     new old good bad best better great little small long short high low early late first last next different whole \
     full real sure easy hard ready quick quickly fast slow slowly important few right wrong main special usual \
-    enough together away back forward around always never often ever now today soon later yet almost really \
+    enough together away back around always never often ever now today soon later yet almost really \
     actually instead";
 
 /// Words after which the rest of a question qualifies the thing it asks about.

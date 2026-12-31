@@ -231,7 +231,11 @@ fn read_units(text: &[Word]) -> Vec<Unit> {
     while let Some(word) = text.get(at) {
         let phrases = VOCABULARY.by_first.get(&word.root).map_or(&[][..], Vec::as_slice);
         // "The Contractor" is a party. Alone, it is no form of "contract".
-        let mut phrases = phrases.iter().filter(|phrase| phrase.roots.len() > 1 || !word.is_light() || phrase.is(word));
+        let mut phrases = phrases.iter().filter(|phrase| {
+            phrase.roots.len() > 1
+                || !word.is_light()
+                || (phrase.is(word) && (!VOCABULARY.stopwords.contains(word.lower.as_str()) || word.exact))
+        });
         let found = phrases.find_map(|phrase| Some((phrase.concept, phrase_end(text, at, phrase)?)));
         let (term, to) = match found {
             Some((concept, to)) => (Some(Term::Concept(concept)), to),
@@ -322,6 +326,31 @@ struct Clause<'s> {
     sequence: Vec<Option<Term>>,
 }
 
+fn insert_ocr_joined_terms(text: &[Word], holds: &mut BTreeSet<Term>) {
+    for pair in text.windows(2) {
+        if !pair[0].ends_part
+            && !pair[0].is_light()
+            && !pair[1].is_light()
+            && pair[0].lower.chars().all(char::is_alphabetic)
+            && pair[1].lower.chars().all(char::is_alphabetic)
+        {
+            let joined = format!("{}{}", pair[0].lower, pair[1].lower);
+            if joined.chars().count() >= 6 {
+                let r = root(&joined);
+                holds.insert(Term::Root(r.clone()));
+                if let Some(phrases) = VOCABULARY.by_first.get(&r) {
+                    for phrase in phrases.iter().filter(|p| p.roots.len() == 1 && p.roots[0] == r) {
+                        holds.insert(Term::Concept(phrase.concept));
+                        if let Some(wider) = VOCABULARY.broader.get(phrase.concept) {
+                            holds.extend(wider.iter().map(|at| Term::Concept(*at)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn read_clause(req: &Requirement) -> Clause<'_> {
     let quote = req.quote.as_str();
     let text = read_words(quote);
@@ -334,6 +363,7 @@ fn read_clause(req: &Requirement) -> Clause<'_> {
     let wider: Vec<Term> = wider.flatten().map(|at| Term::Concept(*at)).collect();
     holds.extend(wider);
     holds.extend(text.iter().map(|word| Term::Root(word.root.clone())));
+    insert_ocr_joined_terms(&text, &mut holds);
     // The requirement's own flags answer "are we thrown out without it?" and "is it optional?".
     let known = [(REJECTED, req.pass_fail), (OPTIONAL, !req.mandatory), (QUANTITY, states_a_number(&text))];
     holds.extend(
@@ -439,19 +469,31 @@ pub(crate) fn best_match<'s>(state: &'s TenderState, question: &str) -> Option<(
                 .then(|| (clause, share, shared_phrases(&asked.sequence, &clause.sequence)))
         })
         .collect();
+    let asked_subjects: BTreeSet<&Term> =
+        asked.terms.iter().map(|a| &a.term).filter(|t| t.role() == Role::Subject).collect();
+    let extra_subjects = |clause: &Clause<'_>| -> usize {
+        clause.holds.iter().filter(|t| t.role() == Role::Subject && !asked_subjects.contains(t)).count()
+    };
     scored.sort_by(|(a, share_a, phrases_a), (b, share_b, phrases_b)| {
         share_b
             .total_cmp(share_a)
             .then(phrases_b.cmp(phrases_a))
+            .then(extra_subjects(a).cmp(&extra_subjects(b)))
             .then(a.req.page.cmp(&b.req.page))
             .then(a.req.req_id.cmp(&b.req.req_id))
     });
     let (best, share, phrases) = *scored.first()?;
-    let rivals: Vec<&Clause<'_>> = scored
+    let best_extra = extra_subjects(best);
+    let close_rivals: Vec<&Clause<'_>> = scored
         .iter()
         .skip(1)
         .filter(|(_, other, shared)| share - other < MARGIN && *shared >= phrases)
         .map(|(rival, _, _)| *rival)
+        .collect();
+    let rivals: Vec<&Clause<'_>> = close_rivals
+        .iter()
+        .copied()
+        .filter(|rival| look_alike(best, rival) || extra_subjects(rival) <= best_extra)
         .collect();
     let own_words = |clause: &Clause<'_>| {
         asked
@@ -460,10 +502,12 @@ pub(crate) fn best_match<'s>(state: &'s TenderState, question: &str) -> Option<(
             .filter(|a| clause.holds.contains(&a.term))
             .all(|a| a.words.iter().all(|w| clause.holds.contains(w)))
     };
-    if rivals.iter().any(|rival| look_alike(best, rival) || !own_words(rival) || !own_words(best)) {
+    if (!close_rivals.is_empty() && !own_words(best))
+        || rivals.iter().any(|rival| look_alike(best, rival) || !own_words(rival))
+    {
         return None;
     }
-    let certain = rivals.is_empty() && asked.content.is_subset(&best.content);
+    let certain = close_rivals.is_empty() && asked.content.is_subset(&best.content);
     Some((best.req, if certain { Confidence::High } else { Confidence::Low }))
 }
 

@@ -29,7 +29,7 @@ const IRREGULAR: &[(&str, &str)] = &[
 const WHOLE: &[&str] = &[
     "charter", "completion", "daily", "department", "director", "document", "engineer", "formal", "format",
     "former", "generator", "internal", "liquidation", "liquidity", "manager", "number", "officer", "personal",
-    "planner", "portal", "portion", "receivership", "register", "sector", "signal", "statement", "station",
+    "planner", "portal", "portion", "procuration", "receivership", "register", "sector", "signal", "statement", "station",
     "substation", "worker",
 ];
 
@@ -148,6 +148,7 @@ mod tests {
             ("received", "receivership"),
             ("port", "portal"),
             ("works", "workers"),
+            ("procure", "procuration"),
         ] {
             assert_ne!(root(a), root(b), "{a} and {b}");
         }
