@@ -6,8 +6,8 @@ the one KotevIQ built, unchanged, before you deploy it.
 **What the signatures prove.** Each release carries two complementary verification layers:
 
 1. **GitHub Actions SLSA v1.2 Build Level 2 provenance** generated directly inside the build
-   jobs via `actions/attest-build-provenance` (covering the Windows installers, CycloneDX 1.7
-   SBOMs, `kotev-aibom.cdx.json`, and `SHA256SUMS`).
+   jobs via `actions/attest-build-provenance` (covering the Windows installers, Debian `.deb`
+   installer, CycloneDX 1.7 SBOMs for Windows and Linux, `kotev-aibom.cdx.json`, and `SHA256SUMS`).
 2. **Offline Cosign v3 Sigstore bundles** (`<artifact>.sigstore.json`) signed with KotevIQ's
    release key using an offline signing config (`cosign signing-config create`) so air-gapped
    IT teams can verify installers, `SHA256SUMS`, and BOMs without contacting a public
@@ -22,7 +22,7 @@ tested in CI (`static-analysis` / `supply-chain`) using an ephemeral keypair.
 
 You need:
 
-- the installer, for example `KotevIQ_<version>_x64-setup.exe` or `KotevIQ_<version>_x64_en-US.msi`;
+- the installer, for example `KotevIQ_<version>_x64-setup.exe`, `KotevIQ_<version>_x64_en-US.msi`, or `KotevIQ_<version>_amd64.deb`;
 - `SHA256SUMS` and `SHA256SUMS.sigstore.json` from the same release;
 - the installer's signature bundle, `<installer>.sigstore.json`;
 - the release signing public key (`cosign.pub`) from a channel separate from the download page;
@@ -33,7 +33,7 @@ You need:
 1. Verify `SHA256SUMS` first with `cosign`:
 
    ```sh
-   cosign verify-blob --key cosign.pub --offline --insecure-ignore-tlog \
+   cosign verify-blob --key cosign.pub --offline --insecure-ignore-tlog=true \
      --bundle SHA256SUMS.sigstore.json SHA256SUMS
    ```
 
@@ -47,6 +47,7 @@ If any digest differs, stop and do not install.
 
 ```sh
 gh attestation verify KotevIQ_<version>_x64-setup.exe --repo landwind22/KotevIQ
+gh attestation verify KotevIQ_<version>_amd64.deb --repo landwind22/KotevIQ
 ```
 
 Confirm that the repository, commit SHA, workflow path (`.github/workflows/release-build.yml`),
@@ -55,9 +56,21 @@ and release tag match the expected version.
 ## 3. Check offline Cosign v3 signature bundle (air-gapped)
 
 ```sh
-cosign verify-blob --key cosign.pub --offline --insecure-ignore-tlog \
+cosign verify-blob --key cosign.pub --offline --insecure-ignore-tlog=true \
   --bundle KotevIQ_<version>_x64-setup.exe.sigstore.json \
   KotevIQ_<version>_x64-setup.exe
+
+cosign verify-blob --key cosign.pub --offline --insecure-ignore-tlog=true \
+  --bundle KotevIQ_<version>_amd64.deb.sigstore.json \
+  KotevIQ_<version>_amd64.deb
+```
+
+On Debian or Ubuntu (with `appstream` and `desktop-file-utils` installed), also verify package
+metadata, layout, desktop entry, AppStream metainfo, shared libraries, notices, and the packaged
+worker with `scripts/verify-deb.sh`:
+
+```sh
+bash scripts/verify-deb.sh KotevIQ_<version>_amd64.deb --expected-version <version> --install --test-remove
 ```
 
 ## 4. Check the Windows Authenticode signature
@@ -72,7 +85,7 @@ Confirm `Status` is `Valid` and the publisher name matches your agreement with K
 
 Each release ships CycloneDX 1.7 JSON files covering:
 
-- every Rust package (`*.cdx.json`);
+- every Rust package for Windows (`*-windows.cdx.json`, incl. `kotev-desktop-windows.cdx.json`) and Linux (`*-linux.cdx.json`, incl. `kotev-desktop-linux.cdx.json`);
 - the Python parsing worker (`kotev-worker.cdx.json`, matching `--all-extras` shipped in the bundle);
 - the desktop interface (`kotev-desktop-ui.cdx.json`);
 - local AI models & inference runtime (`kotev-aibom.cdx.json`, including ECMA-424 `modelCard` metadata and excluding retired/unpinned candidates);

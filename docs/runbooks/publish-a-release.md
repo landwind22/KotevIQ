@@ -24,17 +24,21 @@ signed with that key only. If you lose it, every customer must install the next 
 ## Try an installer first
 
 Run `gh workflow run trial-build.yml --ref <branch>`, or open the workflow **trial-build** on GitHub and choose
-**Run workflow**. It makes `TRIAL-…exe` and `TRIAL-…deb`, installs each on a clean machine and reads PDFs with it. You
-can download them from the run for a week. Use them on a test PC only: they are not signed, and they take no licence
-and no update.
+**Run workflow**. It makes `TRIAL-…exe` and `TRIAL-…deb`, installs each on a clean machine and reads PDFs with it.
+On Linux it also installs the `.deb` inside a clean `ubuntu:24.04` container, generates the Linux CycloneDX 1.7 SBOMs and
+`kotev-aibom.cdx.json`, writes `SHA256SUMS`, and signs and offline-verifies them with an ephemeral Cosign v3 keypair.
+You can download them from the run for a week. Use them on a test PC only: they are not signed with release keys, and
+they take no licence and no update.
 
 ## Publish
 
-1. Set the version in `apps/desktop/src-tauri/tauri.conf.json` and merge it. The version must be higher
+1. Set the version in `apps/desktop/src-tauri/tauri.conf.json` (and the latest `<release>` entry in
+   `apps/desktop/src-tauri/linux/com.kotev.desktop.metainfo.xml`) and merge it. The version must be higher
    than the last one, or no app takes the update.
 2. Wait until CI has passed on `main`. Then push the tag of that version, for example `v0.2.0`. The build refuses a tag
    that does not match, and a commit that is not on `main` or on which CI has not passed there.
-   `release.yml` builds, signs and attests the installers, and makes a draft release on GitHub.
+   `release.yml` builds, verifies, signs, and attests both the Windows (`.exe`, `.msi`) and Debian (`.deb`) installers,
+   generates Windows and Linux CycloneDX 1.7 SBOMs and `kotev-aibom.cdx.json`, and makes a draft release on GitHub.
 3. Check the result as a customer would ([how to verify a release](verify-a-release.md)).
 4. Install it on a Windows PC that has the previous version. Open a tender, and send yourself a
    reminder.

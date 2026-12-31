@@ -20,7 +20,7 @@ function block(source, key) {
   return rest.slice(0, end < 0 ? undefined : end).join('\n');
 }
 
-export function problems({ caller, build, builder, packageJson, cargoLock }) {
+export function problems({ caller, build, builder, packageJson, cargoLock, metainfo, tauriVersion }) {
   const found = [];
   const expressions = [...build.matchAll(/\$\{\{.*?\}\}/gs)].join('\n');
   const used = names(expressions, /\bsecrets(?:\.|\[')([A-Z0-9_]+)/g);
@@ -31,12 +31,25 @@ export function problems({ caller, build, builder, packageJson, cargoLock }) {
   for (const name of missing(used, names(block(caller, 'secrets'), /^\s+([A-Z0-9_]+):/gm))) {
     found.push(`release.yml does not pass ${name} to release-build.yml`);
   }
+  const signBlock = block(caller, 'sign');
+  if (!signBlock.includes('name: linux-deb')) {
+    found.push('release.yml does not download the linux-deb artifact');
+  }
+  if (!signBlock.includes('dist/*.deb')) {
+    found.push('release.yml does not sign dist/*.deb');
+  }
   const { dependencies, devDependencies } = JSON.parse(packageJson);
   const [api, cli] = [dependencies['@tauri-apps/api'], devDependencies['@tauri-apps/cli']];
   const crate = cargoLock.match(/name = "tauri"\nversion = "([^"]+)"/)?.[1];
   if (minor(api) !== minor(crate)) found.push(`@tauri-apps/api is ${api} and the tauri crate ${crate}`);
   const linuxCli = builder.match(/^ARG TAURI_CLI_VERSION=(\S+)$/m)?.[1];
   if (linuxCli !== cli) found.push(`the Linux builder has the Tauri CLI ${linuxCli} and package.json ${cli}`);
+  if (metainfo !== undefined && tauriVersion !== undefined) {
+    const releaseVersion = metainfo.match(/<release[^>]*\bversion="([^"]+)"/)?.[1];
+    if (releaseVersion !== tauriVersion) {
+      found.push(`com.kotev.desktop.metainfo.xml latest release is ${releaseVersion} and tauri.conf.json is ${tauriVersion}`);
+    }
+  }
   return found;
 }
 
@@ -48,6 +61,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
     builder: read('docker', 'desktop-builder.Dockerfile'),
     packageJson: read('apps', 'desktop', 'package.json'),
     cargoLock: read('Cargo.lock'),
+    metainfo: read('apps', 'desktop', 'src-tauri', 'linux', 'com.kotev.desktop.metainfo.xml'),
+    tauriVersion: JSON.parse(read('apps', 'desktop', 'src-tauri', 'tauri.conf.json')).version,
   });
   for (const problem of found) console.error(`check-release: ${problem}`);
   if (found.length > 0) process.exit(1);
