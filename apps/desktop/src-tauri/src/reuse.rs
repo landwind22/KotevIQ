@@ -221,7 +221,7 @@ impl App {
         drop(turn);
         // A passage that was offered from it goes or comes back with it. The next pass repeats what fails here, and the
         // list of offers says so until then.
-        let _ = self.repair_offers();
+        let _ = self.repair_offers(None);
         Ok(ReuseView { content_hash: content, allowed })
     }
 }

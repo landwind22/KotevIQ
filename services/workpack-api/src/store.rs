@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Mutex, PoisonError};
 
-use kotev_crypto::{ObjectKind, directory, envelope, grant, object};
+use kotev_crypto::{ObjectKind, directory, envelope, grant, object, team_objects};
 use kotev_domain::ids::{DeviceId, EventId, VersionId, WorkpackId};
 use kotev_domain::tender::Sha256Hex;
 
@@ -27,18 +27,39 @@ pub enum ObjectName {
     RecoveryGrant { epoch: u32 },
     /// `directory/<serial>.json`: one serial of the Authority's signed device directory.
     Directory { serial: u64 },
+    /// `offers/<device uuid>-<written_at>.json`: signed, double-sealed offered passages.
+    Offers { device_id: DeviceId, written_at: u64 },
+    /// `alerts/<device uuid>-<saved_at>.json`: signed, sealed alert address record.
+    AlertAddress { device_id: DeviceId, saved_at: u64 },
+    /// `standby/pc-<updated_at>.json`: signed standby sender designation.
+    StandbyPc { updated_at: u64 },
+    /// `standby/delivery-<device uuid>-<updated_at>.json`: signed, sealed standby delivery credentials.
+    StandbyDelivery { device_id: DeviceId, updated_at: u64 },
+    /// `attempts/<device uuid>-<updated_at>.json`: signed, tender-sealed reminder attempts.
+    ReminderAttempts { device_id: DeviceId, updated_at: u64 },
 }
 
 impl ObjectName {
-    /// Reads the request path after `/v1/workpacks/{workpack_id}/`: `events/{event_id}`,
-    /// `objects/{version_id}`, `keys/{epoch}/{device_id or recovery}` or `directory/{serial}`.
-    /// Each name has one accepted spelling.
+    /// Reads the request path after `/v1/workpacks/{workpack_id}/`. Each name has one accepted spelling.
     pub fn from_route(tail: &str) -> Option<Self> {
         match tail.split('/').collect::<Vec<_>>()[..] {
             ["events", id] => Some(Self::Event(canonical(id)?)),
             ["objects", id] => Some(Self::SectionVersion(canonical(id)?)),
             ["keys", epoch, recipient] => Self::grant(epoch, recipient),
             ["directory", serial] => Some(Self::Directory { serial: canonical(serial)? }),
+            ["offers", device, written_at] => {
+                Some(Self::Offers { device_id: canonical(device)?, written_at: canonical(written_at)? })
+            }
+            ["alerts", device, saved_at] => {
+                Some(Self::AlertAddress { device_id: canonical(device)?, saved_at: canonical(saved_at)? })
+            }
+            ["standby", "pc", updated_at] => Some(Self::StandbyPc { updated_at: canonical(updated_at)? }),
+            ["standby", "delivery", device, updated_at] => {
+                Some(Self::StandbyDelivery { device_id: canonical(device)?, updated_at: canonical(updated_at)? })
+            }
+            ["attempts", device, updated_at] => {
+                Some(Self::ReminderAttempts { device_id: canonical(device)?, updated_at: canonical(updated_at)? })
+            }
             _ => None,
         }
     }
@@ -46,6 +67,10 @@ impl ObjectName {
     /// Reads a stored name. Only the exact text that `Display` writes is accepted.
     pub fn parse(name: &str) -> Option<Self> {
         let (folder, file) = name.split_once('/')?;
+        let device_and_time = |stem: &str| {
+            let (device, time) = stem.rsplit_once('-')?;
+            Some((canonical(device)?, canonical(time)?))
+        };
         match folder {
             "events" => Some(Self::Event(canonical(file.strip_suffix(".json")?)?)),
             "objects" => Some(Self::SectionVersion(canonical(file.strip_suffix(".bin")?)?)),
@@ -54,6 +79,27 @@ impl ObjectName {
                 Self::grant(epoch, recipient)
             }
             "directory" => Some(Self::Directory { serial: canonical(file.strip_suffix(".json")?)? }),
+            "offers" => {
+                let (device_id, written_at) = device_and_time(file.strip_suffix(".json")?)?;
+                Some(Self::Offers { device_id, written_at })
+            }
+            "alerts" => {
+                let (device_id, saved_at) = device_and_time(file.strip_suffix(".json")?)?;
+                Some(Self::AlertAddress { device_id, saved_at })
+            }
+            "standby" => {
+                let stem = file.strip_suffix(".json")?;
+                if let Some(updated_at) = stem.strip_prefix("pc-") {
+                    Some(Self::StandbyPc { updated_at: canonical(updated_at)? })
+                } else {
+                    let (device_id, updated_at) = device_and_time(stem.strip_prefix("delivery-")?)?;
+                    Some(Self::StandbyDelivery { device_id, updated_at })
+                }
+            }
+            "attempts" => {
+                let (device_id, updated_at) = device_and_time(file.strip_suffix(".json")?)?;
+                Some(Self::ReminderAttempts { device_id, updated_at })
+            }
             _ => None,
         }
     }
@@ -74,6 +120,11 @@ impl ObjectName {
             Self::SectionVersion(_) => object::MAX_OBJECT_BYTES,
             Self::KeyGrant { .. } | Self::RecoveryGrant { .. } => grant::MAX_GRANT_BYTES,
             Self::Directory { .. } => directory::MAX_DIRECTORY_BYTES,
+            Self::Offers { .. } => team_objects::MAX_OFFERS_BYTES,
+            Self::AlertAddress { .. } => team_objects::MAX_ALERT_ADDRESS_BYTES,
+            Self::StandbyPc { .. } => team_objects::MAX_STANDBY_PC_BYTES,
+            Self::StandbyDelivery { .. } => team_objects::MAX_STANDBY_DELIVERY_BYTES,
+            Self::ReminderAttempts { .. } => team_objects::MAX_REMINDER_ATTEMPTS_BYTES,
         }
     }
 
@@ -85,6 +136,11 @@ impl ObjectName {
             Self::KeyGrant { epoch, device_id } => ObjectKind::KeyGrant { epoch, device_id },
             Self::RecoveryGrant { epoch } => ObjectKind::RecoveryGrant { epoch },
             Self::Directory { serial } => ObjectKind::Directory { serial },
+            Self::Offers { device_id, written_at } => ObjectKind::Offers { device_id, written_at },
+            Self::AlertAddress { device_id, saved_at } => ObjectKind::AlertAddress { device_id, saved_at },
+            Self::StandbyPc { updated_at } => ObjectKind::StandbyPc { updated_at },
+            Self::StandbyDelivery { device_id, updated_at } => ObjectKind::StandbyDelivery { device_id, updated_at },
+            Self::ReminderAttempts { device_id, updated_at } => ObjectKind::ReminderAttempts { device_id, updated_at },
         })
     }
 }
@@ -97,6 +153,13 @@ impl fmt::Display for ObjectName {
             Self::KeyGrant { epoch, device_id } => write!(f, "keys/{epoch}-{device_id}.json"),
             Self::RecoveryGrant { epoch } => write!(f, "keys/{epoch}-recovery.json"),
             Self::Directory { serial } => write!(f, "directory/{serial}.json"),
+            Self::Offers { device_id, written_at } => write!(f, "offers/{device_id}-{written_at}.json"),
+            Self::AlertAddress { device_id, saved_at } => write!(f, "alerts/{device_id}-{saved_at}.json"),
+            Self::StandbyPc { updated_at } => write!(f, "standby/pc-{updated_at}.json"),
+            Self::StandbyDelivery { device_id, updated_at } => {
+                write!(f, "standby/delivery-{device_id}-{updated_at}.json")
+            }
+            Self::ReminderAttempts { device_id, updated_at } => write!(f, "attempts/{device_id}-{updated_at}.json"),
         }
     }
 }
@@ -286,6 +349,11 @@ mod tests {
                 ClientName::of(ObjectKind::KeyGrant { epoch: 0, device_id }),
             ),
             (ObjectName::RecoveryGrant { epoch: 4_000_000_000 }, ClientName::recovery_grant(4_000_000_000)),
+            (ObjectName::Offers { device_id, written_at: 42 }, ClientName::offers(device_id, 42)),
+            (ObjectName::AlertAddress { device_id, saved_at: 43 }, ClientName::alert_address(device_id, 43)),
+            (ObjectName::StandbyPc { updated_at: 44 }, ClientName::standby_pc(44)),
+            (ObjectName::StandbyDelivery { device_id, updated_at: 45 }, ClientName::standby_delivery(device_id, 45)),
+            (ObjectName::ReminderAttempts { device_id, updated_at: 46 }, ClientName::reminder_attempts(device_id, 46)),
         ];
         for (ours, theirs) in pairs {
             assert_eq!(ours.to_string(), theirs.as_str());
@@ -317,6 +385,11 @@ mod tests {
             "directory/-7.json".to_owned(),
             "directory/18446744073709551616.json".to_owned(),
             "directory/7.bin".to_owned(),
+            format!("offers/{uuid}-042.json"),
+            format!("alerts/{uuid}-01.json"),
+            "standby/pc-01.json".to_owned(),
+            format!("standby/delivery-{uuid}-01.json"),
+            format!("attempts/{uuid}-01.json"),
             "desktop.ini".to_owned(),
             String::new(),
         ] {
@@ -338,6 +411,23 @@ mod tests {
         );
         assert_eq!(ObjectName::from_route("keys/0/recovery"), Some(ObjectName::RecoveryGrant { epoch: 0 }));
         assert_eq!(ObjectName::from_route("directory/7"), Some(ObjectName::Directory { serial: 7 }));
+        assert_eq!(
+            ObjectName::from_route(&format!("offers/{uuid}/42")),
+            Some(ObjectName::Offers { device_id, written_at: 42 })
+        );
+        assert_eq!(
+            ObjectName::from_route(&format!("alerts/{uuid}/43")),
+            Some(ObjectName::AlertAddress { device_id, saved_at: 43 })
+        );
+        assert_eq!(ObjectName::from_route("standby/pc/44"), Some(ObjectName::StandbyPc { updated_at: 44 }));
+        assert_eq!(
+            ObjectName::from_route(&format!("standby/delivery/{uuid}/45")),
+            Some(ObjectName::StandbyDelivery { device_id, updated_at: 45 })
+        );
+        assert_eq!(
+            ObjectName::from_route(&format!("attempts/{uuid}/46")),
+            Some(ObjectName::ReminderAttempts { device_id, updated_at: 46 })
+        );
         let hostile_directories = ["directory/07", "directory/+7", "directory/7.json", "directory/", "directory/7/8"];
         for hostile in hostile_directories {
             assert_eq!(ObjectName::from_route(hostile), None, "{hostile}");
@@ -354,5 +444,10 @@ mod tests {
         assert_eq!(ObjectName::RecoveryGrant { epoch: 1 }.max_bytes(), 8192);
         assert_eq!(ObjectName::KeyGrant { epoch: 1, device_id: id(1) }.max_bytes(), 8192);
         assert_eq!(ObjectName::Directory { serial: 1 }.max_bytes(), 64 * 1024);
+        assert_eq!(ObjectName::Offers { device_id: id(1), written_at: 1 }.max_bytes(), 4 * 1024 * 1024);
+        assert_eq!(ObjectName::AlertAddress { device_id: id(1), saved_at: 1 }.max_bytes(), 64 * 1024);
+        assert_eq!(ObjectName::StandbyPc { updated_at: 1 }.max_bytes(), 64 * 1024);
+        assert_eq!(ObjectName::StandbyDelivery { device_id: id(1), updated_at: 1 }.max_bytes(), 256 * 1024);
+        assert_eq!(ObjectName::ReminderAttempts { device_id: id(1), updated_at: 1 }.max_bytes(), 256 * 1024);
     }
 }

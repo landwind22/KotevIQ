@@ -141,6 +141,15 @@ impl Registry {
             members.team.contains(&device_id).then_some(Role::Team)
         }
     }
+
+    /// Whether `device_id` is an active team member on any Work Pack owned by `authority`.
+    pub fn is_team_member_of_authority(&self, authority: DeviceId, device_id: DeviceId) -> bool {
+        device_id != authority
+            && self
+                .workpacks
+                .values()
+                .any(|members| members.authority == authority && members.team.contains(&device_id))
+    }
 }
 
 /// The registered devices of one Work Pack, for checking who signed an object stored in it.

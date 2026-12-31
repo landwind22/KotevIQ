@@ -50,6 +50,7 @@ pub mod recovery;
 pub mod request;
 pub mod rotation;
 pub mod signature;
+pub mod team_objects;
 pub mod vault;
 pub mod wrap;
 

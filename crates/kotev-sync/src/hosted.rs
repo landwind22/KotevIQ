@@ -12,15 +12,21 @@
 //! | a section file | `/v1/workpacks/{workpack_id}/objects/{version_id}` |
 //! | a key grant | `/v1/workpacks/{workpack_id}/keys/{epoch}/{device_id}` or `.../keys/{epoch}/recovery` |
 //! | a device directory | `/v1/workpacks/{workpack_id}/directory/{serial}` |
-//! | taking out a key grant | `DELETE` a key grant's path with `?seen={SHA-256 of the bytes fetched}` |
+//! | offered passages | `/v1/workpacks/{workpack_id}/offers/{device_id}/{written_at}` |
+//! | an alert address | `/v1/workpacks/{workpack_id}/alerts/{device_id}/{saved_at}` |
+//! | standby PC choice | `/v1/workpacks/{workpack_id}/standby/pc/{updated_at}` |
+//! | standby delivery credentials | `/v1/workpacks/{workpack_id}/standby/delivery/{device_id}/{updated_at}` |
+//! | sealed reminder attempts | `/v1/workpacks/{workpack_id}/attempts/{device_id}/{updated_at}` |
+//! | taking out a key grant or standby delivery | `DELETE` its path with `?seen={SHA-256 of the bytes fetched}` |
 //! | the index | `/v1/workpacks/{workpack_id}/index`, then `?after={cursor}` while `next` is not null |
 //!
 //! `PUT` answers 201 when stored, 200 when the same bytes were already there, 409 when other
 //! bytes are, 413 when too large, 400 when malformed and 401 or 403 when not authorised. A 401 whose
 //! challenge is `kotev_crypto::request::CLOCK_SKEW_CHALLENGE` is about the clock of this PC alone. `GET`
-//! answers 200 with the bytes, or 404. `DELETE` answers 204 whether or not the grant was still
-//! there, and 403 for a grant that this device may not take out: a device may take out its own, and the
-//! Authority's device also that of the recovery kit and that of a device the Work Pack does not list.
+//! answers 200 with the bytes, or 404. `DELETE` answers 204 whether or not the object was still
+//! there, and 403 when this device may not take it out: a device may take out its own grant, and the
+//! Authority's device also that of the recovery kit, that of a device the Work Pack does not list,
+//! and any standby delivery credentials object.
 
 use kotev_app::ports::{PortError, PortErrorKind};
 
@@ -171,6 +177,21 @@ pub mod client {
                 }
                 ObjectKind::RecoveryGrant { epoch } => self.url(workpack_id, &["keys", &epoch.to_string(), "recovery"]),
                 ObjectKind::Directory { serial } => self.url(workpack_id, &["directory", &serial.to_string()]),
+                ObjectKind::Offers { device_id, written_at } => {
+                    self.url(workpack_id, &["offers", &device_id.to_string(), &written_at.to_string()])
+                }
+                ObjectKind::AlertAddress { device_id, saved_at } => {
+                    self.url(workpack_id, &["alerts", &device_id.to_string(), &saved_at.to_string()])
+                }
+                ObjectKind::StandbyPc { updated_at } => {
+                    self.url(workpack_id, &["standby", "pc", &updated_at.to_string()])
+                }
+                ObjectKind::StandbyDelivery { device_id, updated_at } => {
+                    self.url(workpack_id, &["standby", "delivery", &device_id.to_string(), &updated_at.to_string()])
+                }
+                ObjectKind::ReminderAttempts { device_id, updated_at } => {
+                    self.url(workpack_id, &["attempts", &device_id.to_string(), &updated_at.to_string()])
+                }
             }
         }
 

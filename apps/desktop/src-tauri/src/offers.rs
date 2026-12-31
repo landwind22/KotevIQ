@@ -10,11 +10,12 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::PoisonError;
 
-use kotev_app::ports::{PortResult, WorkPackStore as _};
+use kotev_app::ports::{ObjectKind, ObjectName, PortErrorKind, PortResult, Transport as _, WorkPackStore as _};
 use kotev_crypto::directory::{DirectoryEntry, VerifiedDirectory};
+use kotev_crypto::names;
 use kotev_crypto::object::{open_object, seal_object_chunked};
+use kotev_crypto::team_objects::{OFFERS_SIGNATURE, OffersFile, SealedRoute, verify_offers};
 use kotev_crypto::wrap::{open_bytes, seal_bytes};
-use kotev_crypto::{DevicePublic, Framed, Signature, names};
 use kotev_domain::ids::{DeviceId, KeyId, ReqId, SuggestionId, Uuid7, WorkpackId};
 use kotev_domain::org::Role;
 use kotev_domain::state::TenderState;
@@ -31,8 +32,9 @@ use crate::ceremonies::Withdrawn;
 use crate::error::{CommandError, ErrorCode};
 use crate::organisation_names::{FileOwnership, ownership_code};
 use crate::polish_drafts::require_before_release;
+use crate::reminders::HostedIndex;
 use crate::reuse::{OtherClients, ReuseCheck};
-use crate::team_files::{active_entry, id_bytes, read_small_json, write_json};
+use crate::team_files::{active_entry, read_small_json, write_json};
 use crate::views::{Sources, own_files, strip_path_segments};
 
 const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
@@ -40,53 +42,12 @@ const NOT_ALLOWED: CommandError = CommandError::new(ErrorCode::NotAllowed);
 const NOT_FOUND: CommandError = CommandError::new(ErrorCode::NotFound);
 const REFUSED: CommandError = CommandError::new(ErrorCode::Refused);
 const HELD_BACK: CommandError = CommandError::new(ErrorCode::HeldBack);
-const UNAVAILABLE: CommandError = CommandError::new(ErrorCode::Unavailable);
 
 const OFFERS_PREFIX: &str = "offers-";
-const OFFERS_PURPOSE: &str = "KotevIQ/offered-passages/v1";
-const OFFERS_SIGNATURE: &str = "KotevIQ/offered-passages/signature/v1";
 /// More than a person reads for one bid. The file with them stays far below what a PC reads from the shared folder.
 const MAX_OFFERS: usize = 100;
 /// The offers of a list that the Authority gets no word of.
 const MAX_HELD: usize = 1000;
-
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OffersFile {
-    route: SealedRoute,
-    sealed: String,
-    signature: Signature,
-}
-
-/// The seal and the signature are both bound to this, so that no file passes for one of another tender, PC or time.
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SealedRoute {
-    tender_id: WorkpackId,
-    signer_device_id: DeviceId,
-    /// The PC of the Authority that can open it. The PC that wrote it reads this to know when to seal it again.
-    sealed_for: DeviceId,
-    written_at: UtcMillis,
-}
-
-impl SealedRoute {
-    fn framed(&self, label: &'static str, rest: &[u8]) -> Framed {
-        let (tender, at) = (self.tender_id.to_bytes(), self.written_at.get().to_be_bytes());
-        let (from, to) = (id_bytes(self.signer_device_id.get()), id_bytes(self.sealed_for.get()));
-        Framed::new(label, &[&tender, &from, &to, &at, rest])
-    }
-
-    fn purpose(&self) -> Framed {
-        self.framed(OFFERS_PURPOSE, &[])
-    }
-}
-
-impl OffersFile {
-    fn is_signed_by(&self, device: &DevicePublic) -> bool {
-        let message = self.route.framed(OFFERS_SIGNATURE, self.sealed.as_bytes());
-        device.ed25519_public.verify(&message, &self.signature).is_ok()
-    }
-}
 
 /// The PC and the tender that a file of this name is for, or none when it is no such file.
 pub(crate) fn offers_file_of(name: &str) -> Option<(DeviceId, WorkpackId)> {
@@ -173,11 +134,16 @@ const fn searched(names: &SignedNames, is_named: bool) -> NameSearch {
     NameSearch { signer: names.signer, serial: names.serial, is_named }
 }
 
+struct SharedOffers {
+    latest_valid: Option<SealedRoute>,
+    max_timestamp: Option<UtcMillis>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OffersView {
-    /// Why nobody can offer a passage now: `released`, `closed` or `hosted_service`. None while the Bid Manager can.
+    /// Why nobody can offer a passage now: `released` or `closed`. None while the Bid Manager can.
     pub closed: Option<&'static str>,
-    /// The last change on this PC is not in the shared folder yet, so the Authority does not know of it.
+    /// The last change on this PC is not in the Work Pack yet, so the Authority does not know of it.
     pub unsent: bool,
     pub offers: Vec<OfferView>,
 }
@@ -215,19 +181,17 @@ impl App {
         if !actor.runs_the_bid() {
             return Err(NOT_ALLOWED);
         }
-        // Without the shared folder the Authority still sees what this PC took in before.
-        let _ = self.collect_offers();
+        // Without the Work Pack the Authority still sees what this PC took in before.
+        let _ = self.collect_offers(Some(tender_id), None);
         let (_, state) = self.tender(tender_id)?;
         let closed = match state.tender.as_ref().ok_or(NOT_FOUND)?.status {
-            TenderStatus::Draft | TenderStatus::Open | TenderStatus::WithAuthority => {
-                self.place.is_hosted().then_some("hosted_service")
-            }
+            TenderStatus::Draft | TenderStatus::Open | TenderStatus::WithAuthority => None,
             TenderStatus::Approved | TenderStatus::Submitted => Some("released"),
             TenderStatus::Closed | TenderStatus::Shredded => Some("closed"),
         };
         let own = self.own_offers(tender_id)?;
         let authority = self.org.current()?.authority_device();
-        let unsent = !self.place.is_hosted() && own.is_some_and(|list| list.sent_to != authority);
+        let unsent = own.is_some_and(|list| list.sent_to != authority);
         let whose = self.whose_offers(tender_id, &state)?;
         let mut offers = Vec::new();
         let offered = self.offered(tender_id)?;
@@ -273,9 +237,6 @@ impl App {
     ) -> Result<OffersView, CommandError> {
         if self.actor()?.role != Role::BidManager {
             return Err(NOT_ALLOWED);
-        }
-        if self.place.is_hosted() {
-            return Err(UNAVAILABLE);
         }
         let (_, state) = self.tender(tender_id)?;
         require_before_release(&state)?;
@@ -371,9 +332,9 @@ impl App {
         Ok(())
     }
 
-    /// The time of the latest list of this PC. A PC that was restored from a backup finds a later one in the folder.
+    /// The time of the latest list of this PC. A PC that was restored from a backup finds a later one in the Work Pack.
     fn last_number(&self, tender_id: WorkpackId, kept: Option<&OfferList>) -> Option<UtcMillis> {
-        self.shared_offers(tender_id).map(|route| route.written_at).max(kept.map(|list| list.written_at))
+        self.shared_offers_and_max(tender_id, None).max_timestamp.max(kept.map(|list| list.written_at))
     }
 
     /// The list that follows the one written at `last`. The clock of a PC can go back, and an older list would be
@@ -400,12 +361,8 @@ impl App {
 
     /// Every passage that is offered for a tender, with who offers it. A PC that is no longer in use offers nothing: it
     /// may have been stolen, and nobody could take its passages back. While this PC cannot tell which PCs were withdrawn,
-    /// none offers anything. The same holds for the hosted service, which would not bring the news that one was taken
-    /// back.
+    /// none offers anything.
     pub(crate) fn offered(&self, tender_id: WorkpackId) -> PortResult<Vec<(KeyId, Offer)>> {
-        if self.place.is_hosted() {
-            return Ok(Vec::new());
-        }
         let Some(withdrawn) = self.withdrawn() else { return Ok(Vec::new()) };
         let directory = self.org.current()?;
         let mut lists = self.store.offers_for_tender(tender_id)?;
@@ -544,11 +501,7 @@ impl App {
         self.workpack_dir().join(offers_file_name(device_id, tender_id))
     }
 
-    /// Writes the list of this PC into the shared folder, for the PC of the Authority, and keeps that it is there.
-    fn publish_offers(&self, list: &OfferList) -> Result<(), CommandError> {
-        if self.place.is_hosted() {
-            return Ok(());
-        }
+    fn build_offers_file(&self, list: &OfferList) -> Result<(DeviceId, DeviceId, OffersFile), CommandError> {
         let directory = self.org.current()?;
         active_entry(&directory, list.device_id).ok_or(NOT_LISTED)?;
         let sealed_for = directory.authority_device().ok_or(NOT_LISTED)?;
@@ -563,17 +516,68 @@ impl App {
         let route = SealedRoute { tender_id, signer_device_id, sealed_for, written_at };
         let sealed = seal_bytes(&recipient, &route.purpose(), &for_the_tender, self.entropy.as_ref())?;
         let signature = self.identity.sign(&route.framed(OFFERS_SIGNATURE, sealed.as_bytes()));
-        write_json(&self.offers_path(signer_device_id, tender_id), &OffersFile { route, sealed, signature })?;
+        Ok((signer_device_id, sealed_for, OffersFile { route, sealed, signature }))
+    }
+
+    fn publish_offers(&self, list: &OfferList) -> Result<(), CommandError> {
+        let (signer_device_id, sealed_for, file) = self.build_offers_file(list)?;
+        if self.place.is_hosted() {
+            let written_at = u64::try_from(list.written_at.get()).map_err(|_| INVALID)?;
+            let bytes = serde_json::to_vec(&file).map_err(|_| INVALID)?;
+            self.place.put(list.tender_id, &ObjectName::offers(signer_device_id, written_at), &bytes)?;
+        } else {
+            write_json(&self.offers_path(signer_device_id, list.tender_id), &file)?;
+        }
         self.store.keep_offers(list)?;
         Ok(self.store.offers_were_sent(list, sealed_for)?)
     }
 
-    /// Where the file of this PC in the shared folder is for, when it is there and nobody changed it.
-    fn shared_offers(&self, tender_id: WorkpackId) -> Option<SealedRoute> {
-        let own = self.device_public().ok()?;
-        let file = read_small_json::<OffersFile>(&self.offers_path(own.device_id, tender_id))?;
-        let is_own = (file.route.signer_device_id, file.route.tender_id) == (own.device_id, tender_id);
-        (is_own && file.is_signed_by(&own)).then_some(file.route)
+    fn hosted_offers_times(listed: &[ObjectName], owner: DeviceId) -> Vec<u64> {
+        let mut times: Vec<u64> = listed
+            .iter()
+            .filter_map(|name| match name.kind() {
+                Some(ObjectKind::Offers { device_id, written_at }) if device_id == owner => Some(written_at),
+                _ => None,
+            })
+            .collect();
+        times.sort_unstable_by_key(|ts| std::cmp::Reverse(*ts));
+        times
+    }
+
+    fn shared_offers_and_max(&self, tender_id: WorkpackId, listed: Option<&[ObjectName]>) -> SharedOffers {
+        let Ok(own) = self.device_public() else {
+            return SharedOffers { latest_valid: None, max_timestamp: None };
+        };
+        if !self.place.is_hosted() {
+            let file = read_small_json::<OffersFile>(&self.offers_path(own.device_id, tender_id));
+            let route = file
+                .filter(|file| {
+                    (file.route.signer_device_id, file.route.tender_id) == (own.device_id, tender_id)
+                        && file.is_signed_by(&own)
+                })
+                .map(|file| file.route);
+            return SharedOffers { latest_valid: route, max_timestamp: route.map(|r| r.written_at) };
+        }
+        let fetched;
+        let objects = if let Some(objects) = listed {
+            objects
+        } else {
+            let Ok(objects) = self.place.list(tender_id) else {
+                return SharedOffers { latest_valid: None, max_timestamp: None };
+            };
+            fetched = objects;
+            &fetched
+        };
+        let times = Self::hosted_offers_times(objects, own.device_id);
+        let max_timestamp = times.first().and_then(|ts| i64::try_from(*ts).ok()).and_then(|ts| UtcMillis::new(ts).ok());
+        let own_dir = [own];
+        for ts in times {
+            let Ok(bytes) = self.place.get(tender_id, &ObjectName::offers(own.device_id, ts)) else { continue };
+            if let Ok(file) = verify_offers(&bytes, tender_id, own.device_id, ts, own_dir.as_slice()) {
+                return SharedOffers { latest_valid: Some(file.route), max_timestamp };
+            }
+        }
+        SharedOffers { latest_valid: None, max_timestamp }
     }
 
     /// Writes each list of this PC again when the shared copy is gone, is not the latest, was not signed by this PC, or
@@ -581,28 +585,56 @@ impl App {
     ///
     /// Each time it becomes the latest list, with a new number. A PC that was restored from a backup cannot open what it
     /// wrote since, so what it still knows counts, and the PC of the Authority takes it in.
-    pub(crate) fn repair_offers(&self) -> Result<(), CommandError> {
-        if self.place.is_hosted() || self.actor()?.role != Role::BidManager {
+    pub(crate) fn repair_offers(&self, index: Option<&HostedIndex>) -> Result<(), CommandError> {
+        if self.actor()?.role != Role::BidManager {
             return Ok(());
         }
         let _turn = self.offer_list.lock().unwrap_or_else(PoisonError::into_inner);
-        for tender_id in self.workpacks()? {
-            // A tender that cannot be read stops the work on no other.
-            let _ = self.repair_offers_of(tender_id);
+        for tender_id in self.live_workpacks()? {
+            let _ = self.repair_offers_of(tender_id, index);
         }
         Ok(())
     }
 
-    fn repair_offers_of(&self, tender_id: WorkpackId) -> Result<(), CommandError> {
-        let (kept, shared) = (self.own_offers(tender_id)?, self.shared_offers(tender_id));
-        if kept.is_none() && shared.is_none() {
+    fn repair_offers_of(&self, tender_id: WorkpackId, index: Option<&HostedIndex>) -> Result<(), CommandError> {
+        let kept = self.own_offers(tender_id)?;
+        let authority = self.org.current()?.authority_device();
+        let (shared, last) = if self.place.is_hosted() {
+            let listed = match index.and_then(|map| map.get(&tender_id)) {
+                Some(Ok(objects)) => objects.clone(),
+                Some(Err(err)) => return Err((*err).into()),
+                None => self.place.list(tender_id)?,
+            };
+            let own_id = self.device_id();
+            let times = Self::hosted_offers_times(&listed, own_id);
+            let max_ts = times.first().and_then(|ts| i64::try_from(*ts).ok()).and_then(|ts| UtcMillis::new(ts).ok());
+            if kept.as_ref().is_some_and(|list| list.sent_to == authority && max_ts == Some(list.written_at)) {
+                let mut offers = kept.map_or_default(|list| list.offers);
+                let is_changed = self.look_again(tender_id, &mut offers)?;
+                if !is_changed {
+                    return Ok(());
+                }
+                let next = self.next_list(tender_id, max_ts, offers)?;
+                self.store.keep_offers(&next)?;
+                return self.publish_offers(&next);
+            }
+            let found = self.shared_offers_and_max(tender_id, Some(&listed));
+            (found, max_ts)
+        } else {
+            let found = self.shared_offers_and_max(tender_id, None);
+            let max_ts = found.max_timestamp;
+            (found, max_ts)
+        };
+        if kept.is_none() && shared.latest_valid.is_none() {
             return Ok(());
         }
-        let authority = self.org.current()?.authority_device();
-        let is_current = kept.as_ref().zip(shared).is_some_and(|(list, route)| {
-            route.written_at == list.written_at && list.sent_to == authority && Some(route.sealed_for) == authority
+        let is_current = kept.as_ref().zip(shared.latest_valid).is_some_and(|(list, route)| {
+            route.written_at == list.written_at
+                && shared.max_timestamp == Some(list.written_at)
+                && list.sent_to == authority
+                && Some(route.sealed_for) == authority
         });
-        let last = self.last_number(tender_id, kept.as_ref());
+        let last = last.max(kept.as_ref().map(|list| list.written_at));
         let mut offers = kept.map_or_default(|list| list.offers);
         let is_changed = self.look_again(tender_id, &mut offers)?;
         if is_current && !is_changed {
@@ -610,7 +642,6 @@ impl App {
         }
         let next = self.next_list(tender_id, last, offers)?;
         if is_changed {
-            // Before the folder, which can be out of reach: the view says then that the Authority does not know yet.
             self.store.keep_offers(&next)?;
         }
         self.publish_offers(&next)
@@ -679,14 +710,20 @@ impl App {
         Ok(is_changed)
     }
 
-    /// Removes the files of the tenders that were deleted. On the PC of the Authority it also takes in what the Bid
-    /// Managers offer.
-    pub(crate) fn collect_offers(&self) -> Result<(), CommandError> {
-        if self.place.is_hosted() {
-            return Ok(());
-        }
+    /// Removes folder files of deleted tenders. On the PC of the Authority it also takes in what Bid Managers offer.
+    pub(crate) fn collect_offers(
+        &self,
+        only: Option<WorkpackId>,
+        index: Option<&HostedIndex>,
+    ) -> Result<(), CommandError> {
         let directory = self.org.current()?;
         let withdrawn = (directory.authority_device() == Some(self.device_id())).then(|| self.withdrawn()).flatten();
+        if self.place.is_hosted() {
+            if let Some(withdrawn) = &withdrawn {
+                self.collect_hosted_offers(&directory, withdrawn, only, index)?;
+            }
+            return Ok(());
+        }
         let entries = fs::read_dir(self.workpack_dir()).map_err(|_| DATA_DIR_UNAVAILABLE)?;
         for entry in entries.flatten() {
             let Some((device_id, tender_id)) = entry.file_name().to_str().and_then(offers_file_of) else { continue };
@@ -697,7 +734,7 @@ impl App {
             let Some(withdrawn) = &withdrawn else { continue };
             let Some(file) = read_small_json::<OffersFile>(&entry.path()) else { continue };
             let is_theirs = (file.route.signer_device_id, file.route.tender_id) == (device_id, tender_id);
-            if let Some(list) = is_theirs.then(|| self.open_offers(&directory, withdrawn, &file)).flatten() {
+            if is_theirs && let OpenOffer::Opened(list) = self.open_offers(&directory, withdrawn, &file) {
                 let _turn = self.what_is_held.lock().unwrap_or_else(PoisonError::into_inner);
                 self.store.keep_offers(&list)?;
             }
@@ -705,34 +742,127 @@ impl App {
         Ok(())
     }
 
-    /// The list in `file`, when the PC of a Bid Manager signed it for this one.
-    fn open_offers(
+    fn collect_hosted_offers(
         &self,
         directory: &VerifiedDirectory,
         withdrawn: &Withdrawn,
-        file: &OffersFile,
-    ) -> Option<OfferList> {
-        let SealedRoute { tender_id, signer_device_id, written_at, .. } = file.route;
-        let signer = bid_managers_pc(directory, withdrawn, signer_device_id)?;
-        if !file.is_signed_by(&signer.device) {
-            return None;
+        only: Option<WorkpackId>,
+        index: Option<&HostedIndex>,
+    ) -> Result<(), CommandError> {
+        let workpacks = match only {
+            Some(tender_id) => vec![tender_id],
+            None => self.live_workpacks()?,
+        };
+        let dir_serial = directory.serial();
+        for tender_id in workpacks {
+            let fetched;
+            let listed = match index.and_then(|map| map.get(&tender_id)) {
+                Some(Ok(objects)) => objects.as_slice(),
+                Some(Err(_)) => continue,
+                None => {
+                    let Ok(objects) = self.place.list(tender_id) else { continue };
+                    fetched = objects;
+                    fetched.as_slice()
+                }
+            };
+            let known: BTreeMap<DeviceId, UtcMillis> = self
+                .store
+                .offers_for_tender(tender_id)?
+                .into_iter()
+                .map(|list| (list.device_id, list.written_at))
+                .collect();
+            let mut by_device: BTreeMap<DeviceId, Vec<u64>> = BTreeMap::new();
+            for name in listed {
+                let Some(ObjectKind::Offers { device_id, written_at }) = name.kind() else { continue };
+                if bid_managers_pc(directory, withdrawn, device_id).is_none() {
+                    continue;
+                }
+                let is_newer =
+                    known.get(&device_id).is_none_or(|had| i64::try_from(written_at).is_ok_and(|ts| ts > had.get()));
+                if is_newer {
+                    by_device.entry(device_id).or_default().push(written_at);
+                }
+            }
+            for (device_id, mut times) in by_device {
+                times.sort_unstable_by_key(|ts| std::cmp::Reverse(*ts));
+                for ts in times {
+                    let name = ObjectName::offers(device_id, ts);
+                    if self.is_skipped_hosted(tender_id, &name, dir_serial) {
+                        continue;
+                    }
+                    let Ok(bytes) = self.place.get(tender_id, &name) else {
+                        break;
+                    };
+                    let file = match verify_offers(&bytes, tender_id, device_id, ts, directory) {
+                        Ok(file) => file,
+                        Err(err) if err.kind == PortErrorKind::Unavailable => break,
+                        Err(_) => {
+                            self.skip_hosted(tender_id, name, dir_serial);
+                            continue;
+                        }
+                    };
+                    match self.open_offers(directory, withdrawn, &file) {
+                        OpenOffer::Opened(list) => {
+                            let _turn = self.what_is_held.lock().unwrap_or_else(PoisonError::into_inner);
+                            self.store.keep_offers(&list)?;
+                            break;
+                        }
+                        OpenOffer::Retry => break,
+                        OpenOffer::Skip => self.skip_hosted(tender_id, name, dir_serial),
+                    }
+                }
+            }
         }
-        let for_the_tender = open_bytes(&self.identity, &file.route.purpose(), &file.sealed).ok()?;
+        Ok(())
+    }
+
+    /// The list in `file`, when the PC of a Bid Manager signed it for this one.
+    fn open_offers(&self, directory: &VerifiedDirectory, withdrawn: &Withdrawn, file: &OffersFile) -> OpenOffer {
+        let SealedRoute { tender_id, signer_device_id, written_at, .. } = file.route;
+        let Some(signer) = bid_managers_pc(directory, withdrawn, signer_device_id) else {
+            return OpenOffer::Skip;
+        };
+        if !file.is_signed_by(&signer.device) {
+            return OpenOffer::Skip;
+        }
+        let for_the_tender = match open_bytes(&self.identity, &file.route.purpose(), &file.sealed) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind == PortErrorKind::Unavailable => return OpenOffer::Retry,
+            Err(_) => return OpenOffer::Skip,
+        };
         let named = names::version_id(&for_the_tender);
-        let plain = open_object(&for_the_tender, tender_id, named, self.store.as_ref()).ok()?;
-        let Listed::<Offer> { offers, held } = serde_json::from_slice(&plain).ok()?;
+        let plain = match open_object(&for_the_tender, tender_id, named, self.store.as_ref()) {
+            Ok(bytes) => bytes,
+            Err(err) if matches!(err.kind, PortErrorKind::NotFound | PortErrorKind::Unavailable) => {
+                return OpenOffer::Retry;
+            }
+            Err(_) => return OpenOffer::Skip,
+        };
+        let Ok(Listed::<Offer> { offers, held }) = serde_json::from_slice(&plain) else {
+            return OpenOffer::Skip;
+        };
         let is_clean = |offer: &Offer| strip_path_segments(offer.title.as_str()).is_ok_and(|name| name == offer.title);
         let fits = offers.len() <= MAX_OFFERS && held.len() <= MAX_HELD;
-        (fits && offers.iter().all(is_clean)).then_some(OfferList {
-            tender_id,
-            device_id: signer_device_id,
-            offered_by: signer.key_id,
-            written_at,
-            sent_to: None,
-            offers,
-            held,
-        })
+        if fits && offers.iter().all(is_clean) {
+            OpenOffer::Opened(OfferList {
+                tender_id,
+                device_id: signer_device_id,
+                offered_by: signer.key_id,
+                written_at,
+                sent_to: None,
+                offers,
+                held,
+            })
+        } else {
+            OpenOffer::Skip
+        }
     }
+}
+
+enum OpenOffer {
+    Opened(OfferList),
+    Retry,
+    Skip,
 }
 
 #[cfg(test)]

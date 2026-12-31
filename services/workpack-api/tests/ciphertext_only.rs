@@ -8,10 +8,17 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use axum::http::{Method, StatusCode};
-use common::{Org, bytes, team_workpack};
-use kotev_crypto::object::seal_object;
+use common::{NOW, Org, bytes, team_workpack};
+use kotev_crypto::object::{seal_object, seal_object_chunked};
+use kotev_crypto::team_objects::{
+    AlertAddressFile, OFFERS_SIGNATURE, OffersFile, SealedAttemptsFile, SealedRoute, StandbyDeliveryFile,
+    StandbyPcFile, address_purpose, address_signature_message, encode_sealed, sealed_attempts_message,
+    standby_delivery_purpose, standby_delivery_signature, standby_signature_message,
+};
+use kotev_crypto::wrap::seal_bytes;
 use kotev_domain::event::{DocumentAdded, EventBody};
 use kotev_domain::tender::{DocKind, ReadabilityReport};
+use kotev_domain::time::UtcMillis;
 use kotev_testkit::fixtures::{id, sha, text};
 use kotev_workpack_api::FsStore;
 
@@ -43,6 +50,99 @@ fn every_file(dir: &Path) -> Vec<Vec<u8>> {
 
 fn contains(haystack: &[u8], needle: &str) -> bool {
     haystack.windows(needle.len()).any(|window| window == needle.as_bytes())
+}
+
+async fn put_team_objects(org: &Org, wp: kotev_domain::ids::WorkpackId) {
+    let ts_ms = UtcMillis::new(i64::try_from(NOW).unwrap()).unwrap();
+    let now_i64 = i64::try_from(NOW).unwrap();
+    let authority_pub = org.authority.identity.public().unwrap();
+    let bm_pub = org.bid_manager.identity.public().unwrap();
+
+    let route = SealedRoute {
+        tender_id: wp,
+        signer_device_id: org.bid_manager.id(),
+        sealed_for: org.authority.id(),
+        written_at: ts_ms,
+    };
+    let offers_inner =
+        seal_object_chunked(format!(r#"{{"offers":["{MARKER}"]}}"#).as_bytes(), &org.key, &org.entropy).unwrap().bytes;
+    let offers_sealed = seal_bytes(&authority_pub, &route.purpose(), &offers_inner, &org.entropy).unwrap();
+    let offers_sig = org.bid_manager.identity.sign(&route.framed(OFFERS_SIGNATURE, offers_sealed.as_bytes()));
+    let offers_bytes = serde_json::to_vec(&OffersFile { route, sealed: offers_sealed, signature: offers_sig }).unwrap();
+    let offers_path = format!("/v1/workpacks/{wp}/offers/{}/{NOW}", org.bid_manager.id());
+    assert_eq!(org.call(&org.bid_manager, Method::PUT, &offers_path, offers_bytes).await.status(), StatusCode::CREATED);
+
+    let alert_sealed = seal_bytes(
+        &authority_pub,
+        &address_purpose(org.authority.id(), id(2)),
+        format!(r#"{{"email":"{MARKER}@example.org"}}"#).as_bytes(),
+        &org.entropy,
+    )
+    .unwrap();
+    let alert_msg = address_signature_message(org.bid_manager.id(), org.authority.id(), ts_ms, id(2), &alert_sealed);
+    let alert_bytes = serde_json::to_vec(&AlertAddressFile {
+        device_id: org.bid_manager.id(),
+        sealed_for: org.authority.id(),
+        saved_at: ts_ms,
+        key_id: id(2),
+        sealed: alert_sealed,
+        signature: org.bid_manager.identity.sign(&alert_msg),
+    })
+    .unwrap();
+    let alert_path = format!("/v1/workpacks/{wp}/alerts/{}/{NOW}", org.bid_manager.id());
+    assert_eq!(org.call(&org.bid_manager, Method::PUT, &alert_path, alert_bytes).await.status(), StatusCode::CREATED);
+
+    let standby_msg = standby_signature_message(org.authority.id(), Some(org.bid_manager.id()), now_i64);
+    let standby_bytes = serde_json::to_vec(&StandbyPcFile {
+        signer_device_id: org.authority.id(),
+        device_id: Some(org.bid_manager.id()),
+        updated_at: now_i64,
+        signature: org.authority.identity.sign(&standby_msg),
+    })
+    .unwrap();
+    let standby_path = format!("/v1/workpacks/{wp}/standby/pc/{NOW}");
+    assert_eq!(org.call(&org.authority, Method::PUT, &standby_path, standby_bytes).await.status(), StatusCode::CREATED);
+
+    let delivery_sealed = seal_bytes(
+        &bm_pub,
+        &standby_delivery_purpose(org.authority.id(), org.bid_manager.id()),
+        format!(r#"{{"smtp_pass":"{MARKER}"}}"#).as_bytes(),
+        &org.entropy,
+    )
+    .unwrap();
+    let delivery_msg = standby_delivery_signature(org.authority.id(), org.bid_manager.id(), now_i64, &delivery_sealed);
+    let delivery_bytes = serde_json::to_vec(&StandbyDeliveryFile {
+        signer_device_id: org.authority.id(),
+        device_id: org.bid_manager.id(),
+        sealed: delivery_sealed,
+        updated_at: now_i64,
+        signature: org.authority.identity.sign(&delivery_msg),
+    })
+    .unwrap();
+    let delivery_path = format!("/v1/workpacks/{wp}/standby/delivery/{}/{NOW}", org.bid_manager.id());
+    assert_eq!(
+        org.call(&org.authority, Method::PUT, &delivery_path, delivery_bytes).await.status(),
+        StatusCode::CREATED
+    );
+
+    let attempts_inner =
+        seal_object_chunked(format!(r#"[{{"dedupe_key":"{MARKER}"}}]"#).as_bytes(), &org.key, &org.entropy)
+            .unwrap()
+            .bytes;
+    let attempts_sealed = encode_sealed(&attempts_inner);
+    let attempts_msg = sealed_attempts_message(wp, org.authority.id(), now_i64, &attempts_sealed);
+    let attempts_bytes = serde_json::to_vec(&SealedAttemptsFile {
+        signer_device_id: org.authority.id(),
+        updated_at: now_i64,
+        sealed: attempts_sealed,
+        signature: org.authority.identity.sign(&attempts_msg),
+    })
+    .unwrap();
+    let attempts_path = format!("/v1/workpacks/{wp}/attempts/{}/{NOW}", org.authority.id());
+    assert_eq!(
+        org.call(&org.authority, Method::PUT, &attempts_path, attempts_bytes).await.status(),
+        StatusCode::CREATED
+    );
 }
 
 #[tokio::test]
@@ -84,6 +184,8 @@ async fn nothing_the_server_writes_or_logs_holds_a_byte_of_plaintext() {
     assert_eq!(bytes(org.call(&org.hse_lead, Method::GET, &object_path, Vec::new()).await).await, object.bytes);
     let refused = org.call(&org.outsider, Method::PUT, &event_path, envelope.clone()).await;
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+
+    put_team_objects(&org, wp).await;
 
     let files = every_file(data.path());
     assert!(files.contains(&envelope) && files.contains(&object.bytes), "the scan sees what was stored");

@@ -2106,7 +2106,6 @@
     },
     "closed": {
       "released": "The bid is released, so nothing more can be offered.",
-      "hosted_service": "Your organisation uses the hosted service, which cannot carry passages yet. They need a shared folder.",
       "closed": "The tender is closed, so nothing more can be offered."
     },
     "sentLater": "Offered on this PC. The shared folder is out of reach, so the Authority gets the passage once KotevIQ can write to the folder again.",

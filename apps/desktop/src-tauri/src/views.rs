@@ -1055,7 +1055,7 @@ impl App {
         // to, at the time of the event.
         let actor = self.actor_after_first_pull(tender_id)?;
         // The Bid Manager can have held a file back a minute ago. Without the folder, what this PC took in last counts.
-        let _ = self.collect_offers();
+        let _ = self.collect_offers(Some(tender_id), None);
         let _turn = self.bid_text.lock().unwrap_or_else(PoisonError::into_inner);
         let (_, state) = self.tender(tender_id)?;
         if !self.readiness(&state).ready {

@@ -154,7 +154,7 @@ export interface MemoryWorld {
   contentOf?: Record<string, string>;
   /** The shared folder is out of reach, so the Authority does not know of the last change. */
   offersUnsent?: boolean;
-  /** With the hosted service the Bid Manager can offer nothing. */
+  /** True when the organisation uses the hosted Work Pack service. */
   isHosted?: boolean;
   /** Empty until the Authority enters them, and then nobody can tell whose a file is. */
   organisationNames: string[];
@@ -2051,9 +2051,8 @@ function offersReply(world: MemoryWorld): z.input<typeof OfferedPassages> {
   if (world.session.role === "department_lead") throw refusal("not_allowed");
   const status = world.finalPolish.tender_status;
   const over = status === "closed" ? ("closed" as const) : ("released" as const);
-  const closed = world.isHosted ? ("hosted_service" as const) : null;
   return {
-    closed: BEFORE_RELEASE.has(status) ? closed : over,
+    closed: BEFORE_RELEASE.has(status) ? null : over,
     unsent: world.offersUnsent ?? false,
     // Each goes on to the new words of its clause.
     offers: (world.offers ?? []).flatMap((offer) => {
@@ -2074,7 +2073,7 @@ function offersReply(world: MemoryWorld): z.input<typeof OfferedPassages> {
 function handleOfferPassage(world: MemoryWorld, args: Record<string, unknown> | undefined, nextSeq: () => number) {
   if (world.session.role !== "bid_manager") throw refusal("not_allowed");
   const { closed, offers } = offersReply(world);
-  if (closed !== null) throw refusal(closed === "hosted_service" ? "unavailable" : "refused");
+  if (closed !== null) throw refusal("refused");
   const clause = world.desk.requirements.find((q) => q.req_id === args?.reqId && isAsked(q));
   const hit = Object.values(world.heritageCorpus)
     .flat()

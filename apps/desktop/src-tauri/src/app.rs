@@ -446,6 +446,10 @@ pub struct App {
     pub(crate) alert_addresses: Mutex<()>,
     /// Held while the list of offered passages is read and written.
     pub(crate) offer_list: Mutex<()>,
+    pub(crate) reminder_attempts_state:
+        Mutex<std::collections::BTreeMap<WorkpackId, crate::reminders::PublishedAttemptsState>>,
+    pub(crate) skipped_hosted_objects:
+        Mutex<std::collections::BTreeSet<(WorkpackId, kotev_app::ports::ObjectName, u64)>>,
     /// Held from the draw of the packs for a blind test until the file of one is in its folder.
     pub(crate) blind_draw: Mutex<()>,
     /// Held while a line of the archive is read and written.
@@ -543,12 +547,7 @@ impl App {
         };
         let service = WorkPackService::new(deps, Bus::default());
         let settings = read_local_json::<Settings>(&config.data_dir.join(SETTINGS_FILE))?;
-        let hosted = settings
-            .as_ref()
-            .and_then(|s| s.workpack_url.as_deref())
-            .map(|url| HostedTransport::new(url, identity.clone(), platform.clock.clone(), Duration::from_secs(30)));
-        let hosted = hosted.transpose()?.map(|hosted| Arc::new(hosted) as Arc<dyn Transport>);
-        let place = Arc::new(WorkPackPlace::new(config.workpack_dir.clone(), hosted));
+        let place = open_place(&config.workpack_dir, settings.as_ref(), &identity, &platform.clock)?;
         let embedder_url = settings.as_ref().and_then(|s| s.embedder_url.clone());
         let generator_url = settings
             .as_ref()
@@ -589,6 +588,8 @@ impl App {
             intake: Mutex::new(()),
             alert_addresses: Mutex::new(()),
             offer_list: Mutex::default(),
+            reminder_attempts_state: Mutex::default(),
+            skipped_hosted_objects: Mutex::default(),
             blind_draw: Mutex::default(),
             archive: Mutex::new(()),
             worker_command,
@@ -2212,6 +2213,20 @@ fn device_identity(
     stored.extend_from_slice(identity.to_keystore_bytes().as_ref());
     secrets.store(SecretName::DeviceIdentity, &stored)?;
     Ok(identity)
+}
+
+fn open_place(
+    workpack_dir: &Path,
+    settings: Option<&Settings>,
+    identity: &Arc<DeviceIdentity>,
+    clock: &Arc<dyn Clock>,
+) -> PortResult<Arc<WorkPackPlace>> {
+    let hosted = settings
+        .and_then(|s| s.workpack_url.as_deref())
+        .map(|url| HostedTransport::new(url, identity.clone(), clock.clone(), Duration::from_secs(30)))
+        .transpose()?
+        .map(|hosted| Arc::new(hosted) as Arc<dyn Transport>);
+    Ok(Arc::new(WorkPackPlace::new(workpack_dir.to_path_buf(), hosted)))
 }
 
 pub(crate) fn read_local_json<T: for<'de> Deserialize<'de>>(path: &Path) -> PortResult<Option<T>> {
