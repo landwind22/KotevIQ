@@ -36,7 +36,7 @@ pub use addendum::{AddendumDiff, AddendumScope, Change, diff_addendum};
 pub use candidates::{Candidate, Instruction, Scan, Strength, StripReason, Stripped, scan, scan_addendum};
 pub use classify::{Basis, Classification, ReviewReason, classify};
 pub use extract::{DropReason, Dropped, ExtractError, Extraction, extract, verify_quote};
-pub use interrogate::{Answer, AnswerStatus, Question, Source, answer};
+pub use interrogate::{Answer, AnswerStatus, Question, Source, answer, answer_with_embedder};
 pub use layout::{Asks, DraftWords, LayoutRule, layout_rules, layout_rules_on_pages};
 pub use record::{
     ClockTime, DeadlineCandidate, MethodCandidate, SubmissionMethod, TenderRecordDraft, draft_tender_record,

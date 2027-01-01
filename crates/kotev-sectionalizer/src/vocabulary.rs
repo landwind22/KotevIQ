@@ -93,7 +93,8 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     subject(&["limitation of liability", "limit of liability", "liability cap", "cap on liability", "liability limit"]),
 
     // The company.
-    subject(&["power of attorney", "letter of authority", "letter of authorisation", "authority to sign", "authorised to sign", "signing authority", "board resolution", "pouvoir du mandataire", "procuration", "habilitation à signer"]),
+    topic(&["authority", "authorisation", "authorization", "habilitation"]),
+    kind_of(&["authority"], &["power of attorney", "letter of authority", "letter of authorisation", "authority to sign", "authorised to sign", "signing authority", "board resolution", "pouvoir du mandataire", "procuration", "habilitation à signer"]),
     subject(&["certificate of incorporation", "incorporation", "company registration", "business registration", "certificate of registration", "registration certificate", "business licence", "trading licence", "trade licence", "articles of association", "memorandum of association"]),
     subject(&["contractor licence", "contractor registration", "contractor class", "contractor grade", "contractor classification", "building licence", "construction licence"]),
     subject(&["supplier registration", "vendor registration", "supplier database", "vendor list", "prequalification", "registered supplier", "approved supplier list"]),
@@ -113,7 +114,7 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     subject(&["data protection", "personal data", "data privacy", "gdpr"]),
     subject(&["intellectual property", "copyright", "patent"]),
     subject(&["local office", "local agent", "local branch", "local representative", "branch office", "registered office", "office in country", "in country office"]),
-    subject(&["local content", "national content", "in country value", "icv", "local participation", "local labour", "local worker", "local workforce", "local citizen", "local people", "local staff", "local community", "local employment", "local hire", "citizen", "national workforce", "indigenous", "host community"]),
+    subject(&["local content", "national content", "in country value", "icv", "local participation", "local labour", "local worker", "local workforce", "local citizen", "local people", "local staff", "local community", "local employment", "local hire", "citizen", "national workforce", "indigenous", "host community", "host county", "host region", "contenu local"]),
 
     // Bonds and guarantees.
     topic(&["security", "bond", "guarantee", "surety", "surety bond", "bank guarantee", "standby letter of credit"]),
@@ -166,7 +167,8 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     kind_of(&["people"], &["planning engineer", "planner"]),
     kind_of(&["people"], &["design manager", "lead designer", "design lead"]),
     topic(&["train", "teach", "instruct", "training course", "induction", "familiarisation", "knowledge transfer"]),
-    detail(&["people", "person", "personnel", "staff", "employee", "worker", "workforce", "labour", "crew", "manpower", "team"]),
+    detail(&["people", "person", "personnel", "staff", "employee", "worker", "workforce", "labour", "crew", "manpower", "team", "operator", "opérateur"]),
+    detail(&["full time", "dedicated", "temps plein", "dédié"]),
     subject(&["organisation chart", "organization chart", "organisational chart", "org chart", "organogram", "organisation structure", "reporting structure"]),
     kind_of(&["people"], &["apprentice", "apprenticeship", "trainee", "intern"]),
     topic(&["employ", "hire", "recruit", "take on"]),
@@ -244,7 +246,7 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     subject(&["spare part", "spare", "replacement part"]),
     topic(&["generator", "standby generator", "standby power", "emergency power", "backup power", "back up power", "ups"]),
     topic(&["outage", "shutdown", "shut down", "switch off", "power failure", "power cut", "mains failure", "blackout", "isolation"]),
-    topic(&["wheelchair", "disabled", "disability", "disabled access", "wheelchair access"]),
+    subject(&["wheelchair", "disabled", "disability", "disabled access", "wheelchair access"]),
     topic(&["horizontal directional drilling", "hdd", "directional drilling", "trenchless"]),
     topic(&["pressure safety valve", "safety valve", "relief valve", "pressure relief valve", "psv", "prv"]),
     topic(&["pipe", "piping", "pipework", "line pipe"]),
@@ -258,7 +260,8 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     // Everyday words for the same idea.
     topic(&["notice", "advance notice", "prior notice", "in advance", "beforehand", "notice period", "préavis"]),
     topic(&["existing", "existant", "existante"]),
-    subject(&["service life", "design life", "working life", "useful life", "operating life", "durée de vie"]),
+    subject(&["service life", "design life", "working life", "useful life", "operating life", "lifespan", "expected life", "designed to last", "durée de vie"]),
+    topic(&["equipment", "plant", "machinery", "apparatus", "kit", "équipement", "matériel"]),
     subject(&["mechanical and electrical", "electromechanical", "electrical plant", "electrical equipment", "mechanical plant", "électromécanique"]),
     topic(&["procure", "purchase", "buy", "acquérir"]),
     topic(&["record", "log", "enter"]),
@@ -280,6 +283,12 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     detail(&[QUANTITY, "how much", "how big", "how large", "what size", "what amount", "what percentage", "what share", "what proportion", "percent", "per cent", "amount", "size", "number", "value", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "twelve", "fifteen", "twenty", "thirty", "forty", "fifty", "hundred", "million"]),
     detail(&["how long", "how soon", "how quickly", "how fast", "how early", "by when", "when", "what date", "hour", "day", "week", "month", "year", "date", "calendar"]),
     detail(&["deadline", "closing date", "closing time", "due date", "submission date", "submission deadline", "cut off", "cutoff"]),
+    detail(&["kilowatt hour", "kwh"]),
+    detail(&["megawatt", "mw"]),
+    detail(&["kilovolt", "kv"]),
+    detail(&["kilometre", "kilometer", "km"]),
+    detail(&["millimetre", "millimeter", "mm"]),
+    detail(&["megapascal", "mpa"]),
     detail(&["standard", "code of practice", "specification", "in accordance with", "comply with", "iso", "iec", "api", "asme", "astm", "bs", "en", "ansi", "ieee", "nfpa"]),
 ];
 

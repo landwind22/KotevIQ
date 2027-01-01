@@ -134,7 +134,7 @@ const SUBSTATION: Tender = Tender {
         "Do we have to provide accommodation for the client's engineers?",
         "Are switchgear factory acceptance tests witnessed by the client?",
     ],
-    missed: &["4.2", "4.3", "4.5", "6.1"],
+    missed: &["4.2", "4.3", "4.5"],
 };
 
 const HOSPITAL: Tender = Tender {
@@ -239,7 +239,7 @@ const HOSPITAL: Tender = Tender {
         "Is a security guard service required at night?",
         "Does the lift have to be a particular brand?",
     ],
-    missed: &["1.3", "1.6", "2.4", "3.2", "3.5", "3.6", "4.1", "5.3"],
+    missed: &["1.6", "2.4", "3.2", "3.5", "3.6", "4.1"],
 };
 
 const TENDERS: &[Tender] = &[SUBSTATION, HOSPITAL];

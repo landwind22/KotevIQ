@@ -68,6 +68,13 @@ def scanned(pdf: bytes) -> bytes:
     return pictures(images(pdf))
 
 
+def degraded_scan(pdf: bytes, *, angle: float = 1.5) -> bytes:
+    """The same pages skewed and faded without a text layer, like a worn office photocopy."""
+    fade = [min(255, round(shade * 0.85 + 24)) for shade in range(256)]
+    pages = [page.rotate(angle, expand=False, fillcolor=255).point(fade) for page in images(pdf)]
+    return pictures(pages)
+
+
 def pictures(pages: list[Any], dpi: int = 200) -> bytes:
     out = io.BytesIO()
     pages[0].save(out, "PDF", save_all=True, append_images=pages[1:], resolution=dpi)

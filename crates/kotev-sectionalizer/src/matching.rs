@@ -29,6 +29,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::LazyLock;
 
+use kotev_app::ports::Embedder;
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::{Confidence, Requirement};
 
@@ -51,6 +52,14 @@ const QUALIFYING: f64 = 0.5;
 const PHRASE_REACH: usize = 2;
 /// How many words without meaning may stand between two words of a vocabulary phrase.
 const MAX_GAP: usize = 3;
+/// Minimum cosine similarity for the semantic fallback to propose a clause.
+const SEMANTIC_MIN_SCORE: f64 = 0.62;
+/// Minimum cosine gap over the runner-up for the semantic fallback to accept a single clause.
+const SEMANTIC_MIN_MARGIN: f64 = 0.06;
+/// Any look-alike clause within this cosine distance blocks semantic selection.
+const SEMANTIC_LOOK_ALIKE_WINDOW: f64 = 0.10;
+const MAX_EMBED_TEXTS: usize = 8;
+const MAX_EMBED_BYTES: usize = 6_000;
 
 /// Acronyms that name the tender itself.
 const FRAMING_ACRONYMS: &[&str] = &["rfp", "itt", "rfq", "itb"];
@@ -319,14 +328,16 @@ fn read_question(question: &str) -> Asked {
 
 struct Clause<'s> {
     req: &'s Requirement,
-    /// Every concept the clause names, with the wider ones, and every word root.
+    /// Every concept the clause names, with the wider ones, and every standalone word root.
     holds: BTreeSet<Term>,
+    /// Every word root in the clause, including modifier words inside multi-word `kind_of` phrases.
+    raw_roots: BTreeSet<Term>,
     words: Vec<String>,
     content: BTreeSet<String>,
     sequence: Vec<Option<Term>>,
 }
 
-fn insert_ocr_joined_terms(text: &[Word], holds: &mut BTreeSet<Term>) {
+fn insert_ocr_joined_terms(text: &[Word], holds: &mut BTreeSet<Term>, raw_roots: &mut BTreeSet<Term>) {
     for pair in text.windows(2) {
         if !pair[0].ends_part
             && !pair[0].is_light()
@@ -337,6 +348,7 @@ fn insert_ocr_joined_terms(text: &[Word], holds: &mut BTreeSet<Term>) {
             let joined = format!("{}{}", pair[0].lower, pair[1].lower);
             if joined.chars().count() >= 6 {
                 let r = root(&joined);
+                raw_roots.insert(Term::Root(r.clone()));
                 holds.insert(Term::Root(r.clone()));
                 if let Some(phrases) = VOCABULARY.by_first.get(&r) {
                     for phrase in phrases.iter().filter(|p| p.roots.len() == 1 && p.roots[0] == r) {
@@ -354,7 +366,17 @@ fn insert_ocr_joined_terms(text: &[Word], holds: &mut BTreeSet<Term>) {
 fn read_clause(req: &Requirement) -> Clause<'_> {
     let quote = req.quote.as_str();
     let text = read_words(quote);
-    let sequence: Vec<Option<Term>> = read_units(&text).into_iter().map(|unit| unit.term).collect();
+    let units = read_units(&text);
+    let mut compound_kind_words = BTreeSet::new();
+    for unit in &units {
+        if let Some(Term::Concept(at)) = unit.term
+            && CONCEPTS.get(at).is_some_and(|concept| !concept.broader.is_empty())
+            && unit.to - unit.from > 1
+        {
+            compound_kind_words.extend(unit.from..unit.to);
+        }
+    }
+    let sequence: Vec<Option<Term>> = units.into_iter().map(|unit| unit.term).collect();
     let mut holds: BTreeSet<Term> = sequence.iter().flatten().cloned().collect();
     let wider = holds.iter().filter_map(|term| match term {
         Term::Concept(at) => VOCABULARY.broader.get(*at),
@@ -362,8 +384,14 @@ fn read_clause(req: &Requirement) -> Clause<'_> {
     });
     let wider: Vec<Term> = wider.flatten().map(|at| Term::Concept(*at)).collect();
     holds.extend(wider);
-    holds.extend(text.iter().map(|word| Term::Root(word.root.clone())));
-    insert_ocr_joined_terms(&text, &mut holds);
+    let mut raw_roots: BTreeSet<Term> = text.iter().map(|word| Term::Root(word.root.clone())).collect();
+    holds.extend(
+        text.iter()
+            .enumerate()
+            .filter(|(idx, _)| !compound_kind_words.contains(idx))
+            .map(|(_, word)| Term::Root(word.root.clone())),
+    );
+    insert_ocr_joined_terms(&text, &mut holds, &mut raw_roots);
     // The requirement's own flags answer "are we thrown out without it?" and "is it optional?".
     let known = [(REJECTED, req.pass_fail), (OPTIONAL, !req.mandatory), (QUANTITY, states_a_number(&text))];
     holds.extend(
@@ -372,6 +400,7 @@ fn read_clause(req: &Requirement) -> Clause<'_> {
     Clause {
         req,
         holds,
+        raw_roots,
         words: text.into_iter().map(|word| word.lower).collect(),
         content: content_words(quote).into_iter().collect(),
         sequence,
@@ -442,6 +471,118 @@ fn count(n: usize) -> f64 {
     f64::from(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
+fn passes_hard_gates(asked: &Asked, clause: &Clause<'_>) -> bool {
+    asked.exact.iter().all(|word| clause.words.contains(word))
+        && asked.subjects.iter().all(|subject| clause.holds.contains(subject))
+        && !other_kind(asked, clause)
+}
+
+fn cosine_similarity(a: &[f32], b: &[f32]) -> Option<f64> {
+    if a.len() != b.len() || a.is_empty() {
+        return None;
+    }
+    let (mut dot, mut norm_a, mut norm_b) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (&x, &y) in a.iter().zip(b) {
+        let (xf, yf) = (f64::from(x), f64::from(y));
+        dot += xf * yf;
+        norm_a += xf * xf;
+        norm_b += yf * yf;
+    }
+    if norm_a <= 0.0 || norm_b <= 0.0 {
+        return None;
+    }
+    let sim = dot / (norm_a.sqrt() * norm_b.sqrt());
+    sim.is_finite().then_some(sim)
+}
+
+fn embed_in_batches(embedder: &dyn Embedder, texts: &[&str]) -> Option<Vec<Vec<f32>>> {
+    let mut all: Vec<Vec<f32>> = Vec::with_capacity(texts.len());
+    let mut expected_dim: Option<usize> = None;
+    let mut start = 0;
+    while start < texts.len() {
+        let mut end = start;
+        let mut bytes = 0_usize;
+        while end < texts.len() && end - start < MAX_EMBED_TEXTS {
+            let len = texts.get(end)?.len();
+            if end > start && bytes.saturating_add(len) > MAX_EMBED_BYTES {
+                break;
+            }
+            bytes = bytes.saturating_add(len);
+            end += 1;
+        }
+        let batch = texts.get(start..end)?;
+        let vectors = embedder.embed(batch).ok()?;
+        if vectors.len() != batch.len() {
+            return None;
+        }
+        for vec in &vectors {
+            if vec.is_empty() || !vec.iter().all(|v| v.is_finite()) {
+                return None;
+            }
+            match expected_dim {
+                None => expected_dim = Some(vec.len()),
+                Some(dim) if vec.len() != dim => return None,
+                Some(_) => {}
+            }
+        }
+        all.extend(vectors);
+        start = end;
+    }
+    Some(all)
+}
+
+fn semantic_match<'s>(
+    state: &'s TenderState,
+    question: &str,
+    embedder: &dyn Embedder,
+) -> Option<(&'s Requirement, Confidence)> {
+    let asked = read_question(question);
+    if asked.terms.is_empty() {
+        return None;
+    }
+    let clauses: Vec<Clause<'_>> = state
+        .requirements
+        .values()
+        .filter(|req| req.is_live())
+        .map(read_clause)
+        .filter(|clause| passes_hard_gates(&asked, clause))
+        .collect();
+    if clauses.is_empty() {
+        return None;
+    }
+    let mut texts: Vec<&str> = Vec::with_capacity(clauses.len() + 1);
+    texts.push(question);
+    texts.extend(clauses.iter().map(|clause| clause.req.quote.as_str()));
+    let vectors = embed_in_batches(embedder, &texts)?;
+    let (question_vec, clause_vecs) = vectors.split_first()?;
+    let mut ranked: Vec<(&Clause<'_>, f64)> = clauses
+        .iter()
+        .zip(clause_vecs)
+        .map(|(clause, vec)| Some((clause, cosine_similarity(question_vec, vec)?)))
+        .collect::<Option<Vec<_>>>()?;
+    ranked.sort_by(|(a, sim_a), (b, sim_b)| {
+        sim_b.total_cmp(sim_a).then(a.req.page.cmp(&b.req.page)).then(a.req.req_id.cmp(&b.req.req_id))
+    });
+    let (best, best_sim) = *ranked.first()?;
+    if best_sim < SEMANTIC_MIN_SCORE {
+        return None;
+    }
+    if let Some((_, runner_up_sim)) = ranked.get(1)
+        && best_sim - runner_up_sim < SEMANTIC_MIN_MARGIN
+    {
+        return None;
+    }
+    if ranked
+        .iter()
+        .skip(1)
+        .take_while(|(_, sim)| best_sim - sim <= SEMANTIC_LOOK_ALIKE_WINDOW)
+        .any(|(rival, _)| look_alike(best, rival))
+    {
+        return None;
+    }
+    Some((best.req, Confidence::Low))
+}
+
 /// The clause the question is about, if the rules can tell, and how sure they are.
 pub(crate) fn best_match<'s>(state: &'s TenderState, question: &str) -> Option<(&'s Requirement, Confidence)> {
     let asked = read_question(question);
@@ -458,9 +599,7 @@ pub(crate) fn best_match<'s>(state: &'s TenderState, question: &str) -> Option<(
     let whole: f64 = weights.iter().map(|(_, weight)| weight).sum();
     let mut scored: Vec<(&Clause<'_>, f64, usize)> = clauses
         .iter()
-        .filter(|clause| asked.exact.iter().all(|word| clause.words.contains(word)))
-        .filter(|clause| asked.subjects.iter().all(|subject| clause.holds.contains(subject)))
-        .filter(|clause| !other_kind(&asked, clause))
+        .filter(|clause| passes_hard_gates(&asked, clause))
         .filter_map(|clause| {
             let held = || weights.iter().filter(|(asked, _)| clause.holds.contains(&asked.term));
             let share = held().map(|(_, weight)| weight).sum::<f64>() / whole;
@@ -500,7 +639,7 @@ pub(crate) fn best_match<'s>(state: &'s TenderState, question: &str) -> Option<(
             .terms
             .iter()
             .filter(|a| clause.holds.contains(&a.term))
-            .all(|a| a.words.iter().all(|w| clause.holds.contains(w)))
+            .all(|a| a.words.iter().all(|w| clause.raw_roots.contains(w)))
     };
     if (!own_words(best) && (!rivals.is_empty() || close_rivals.iter().any(|rival| own_words(rival))))
         || rivals.iter().any(|rival| look_alike(best, rival) || !own_words(rival))
@@ -509,6 +648,15 @@ pub(crate) fn best_match<'s>(state: &'s TenderState, question: &str) -> Option<(
     }
     let certain = close_rivals.is_empty() && asked.content.is_subset(&best.content);
     Some((best.req, if certain { Confidence::High } else { Confidence::Low }))
+}
+
+/// Runs rule matching first and only falls back to gated semantic matching when rules return `None`.
+pub(crate) fn best_match_with_embedder<'s>(
+    state: &'s TenderState,
+    question: &str,
+    embedder: Option<&dyn Embedder>,
+) -> Option<(&'s Requirement, Confidence)> {
+    best_match(state, question).or_else(|| embedder.and_then(|e| semantic_match(state, question, e)))
 }
 
 #[cfg(test)]

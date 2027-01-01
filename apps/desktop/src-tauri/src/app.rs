@@ -50,8 +50,8 @@ use kotev_licensing::{
 };
 use kotev_readiness::Rail;
 use kotev_sectionalizer::{
-    AddendumScope, Answer, Extraction, Question, answer as answer_question, diff_addendum, draft_tender_record,
-    extract, scan, scan_addendum,
+    AddendumScope, Answer, Extraction, Question, answer_with_embedder as answer_question_with_embedder, diff_addendum,
+    draft_tender_record, extract, scan, scan_addendum,
 };
 use kotev_store::{InAppAlert, NewChunk, SourceFile, Store, SuccessLogEntry, TenderOutcome};
 use kotev_sync::hosted::{CLOCK_OFF, HostedTransport};
@@ -1826,7 +1826,14 @@ impl App {
             state.missing_items.retain(|_, m| state.requirements.contains_key(&m.req_id));
         }
         let today = state.today(self.clock.now());
-        let answer = answer_question(&state, Question::Text(question), today);
+        let embedder = self.embedder_client();
+        let measured = embedder.as_ref().map(|(e, pid)| crate::analytics::TelemetryEmbedder::new(e, self, *pid));
+        let answer = answer_question_with_embedder(
+            &state,
+            Question::Text(question),
+            today,
+            measured.as_ref().map(|m| m as &dyn kotev_app::ports::Embedder),
+        );
         self.store.append(kotev_domain::audit::AuditEntry {
             ts: self.clock.now(),
             actor_key_id: actor.key_id,

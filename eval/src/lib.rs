@@ -19,7 +19,7 @@ pub mod score;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use kotev_app::ports::TextGenerator;
+use kotev_app::ports::{Embedder, TextGenerator};
 use kotev_domain::org::Department;
 use serde::Serialize;
 use thiserror::Error;
@@ -75,14 +75,24 @@ pub struct Report {
 
 /// Reads the golden tenders of `set` in `dir`, runs each through the engine and scores it.
 pub fn evaluate(dir: &Path, set: Set, model: Option<&dyn TextGenerator>) -> Result<Report, EvalError> {
+    evaluate_with_embedder(dir, set, model, None)
+}
+
+/// Reads the golden tenders of `set` in `dir`, runs each with an optional local embedder and scores it.
+pub fn evaluate_with_embedder(
+    dir: &Path,
+    set: Set,
+    model: Option<&dyn TextGenerator>,
+    embedder: Option<&dyn Embedder>,
+) -> Result<Report, EvalError> {
     let tenders = golden::load_set(dir, set)?;
     if tenders.is_empty() {
         return Err(EvalError::EmptySet);
     }
     let mut scored = Vec::new();
     for tender in &tenders {
-        let observed =
-            run::run_tender(tender, model).map_err(|error| EvalError::Run { tender: tender.id.clone(), error })?;
+        let observed = run::run_tender_with_embedder(tender, model, embedder)
+            .map_err(|error| EvalError::Run { tender: tender.id.clone(), error })?;
         scored.push(score::score(tender, &observed));
     }
     let mut failed: Vec<Target> = scored.iter().flat_map(|t| t.failed.iter().copied()).collect();

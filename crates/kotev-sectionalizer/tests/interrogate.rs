@@ -3,14 +3,16 @@
 //! decoy gets "not found".
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use kotev_app::ports::{Embedder, PortError, PortErrorKind, PortResult};
 use kotev_domain::ids::ReqId;
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::{
     Confidence, EvidenceRef, NonEmptyText, PageNo, Requirement, RequirementKind, RequirementStatus, Supersession,
     Weight,
 };
-use kotev_sectionalizer::{AnswerStatus, Question, Source, answer};
+use kotev_sectionalizer::{AnswerStatus, Question, Source, answer, answer_with_embedder};
 use kotev_testkit::fixtures::{date, evidence, id, ts};
 
 fn requirement(n: u64, clause: &str, page: u32, quote: &str) -> Requirement {
@@ -425,4 +427,100 @@ fn t_wrong_met_ocr_space_join_recovers_split_word_without_crossing_punctuation()
     let turn_over =
         state(vec![met(requirement(1, "9.2", 2, "The Contractor shall turn over the keys on completion."))]);
     assert_eq!(asked(&turn_over, "What is the minimum turnover?"), NOT_FOUND);
+}
+
+struct StubEmbedder {
+    calls: AtomicUsize,
+    vectors: Vec<Vec<f32>>,
+    fail: bool,
+}
+
+impl StubEmbedder {
+    fn returning(vectors: Vec<Vec<f32>>) -> Self {
+        Self { calls: AtomicUsize::new(0), vectors, fail: false }
+    }
+
+    fn failing() -> Self {
+        Self { calls: AtomicUsize::new(0), vectors: Vec::new(), fail: true }
+    }
+}
+
+impl Embedder for StubEmbedder {
+    fn embed(&self, texts: &[&str]) -> PortResult<Vec<Vec<f32>>> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        if self.fail {
+            return Err(PortError::new(PortErrorKind::Unavailable, "offline"));
+        }
+        Ok(self.vectors.iter().take(texts.len()).cloned().collect())
+    }
+}
+
+fn ask_hybrid(
+    state: &TenderState,
+    question: &str,
+    embedder: &dyn Embedder,
+) -> (Option<ReqId>, AnswerStatus, Confidence) {
+    let reply = answer_with_embedder(state, Question::Text(question), date(TODAY), Some(embedder));
+    (reply.req_id, reply.status, reply.confidence)
+}
+
+#[test]
+fn fr_97_hybrid_fallback_resolves_paraphrase_at_low_confidence() {
+    let s = state(vec![
+        met(requirement(1, "4.1", 3, "The supplier shall maintain an accredited calibration laboratory.")),
+        met(requirement(2, "4.2", 4, "The supplier shall publish quarterly community newsletters.")),
+    ]);
+    // Rules return None for "metrology lab" vs "calibration laboratory".
+    assert_eq!(asked(&s, "Who maintains the metrology lab?"), NOT_FOUND);
+    let emb = StubEmbedder::returning(vec![vec![1.0, 0.0], vec![0.9, 0.1], vec![0.1, 0.9]]);
+    let reply = ask_hybrid(&s, "Who maintains the metrology lab?", &emb);
+    assert_eq!(reply, (Some(id(1)), AnswerStatus::Met, Confidence::Low));
+    assert_eq!(emb.calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn t_wrong_met_hybrid_hard_gates_block_cosine_one_decoys_without_calling_embedder() {
+    let s = state(vec![
+        met(requirement(1, "4.1", 3, "The Contractor shall hold ISO 9001 certification.")),
+        met(requirement(2, "4.2", 4, "The Contractor shall provide a bid bond.")),
+    ]);
+    let emb = StubEmbedder::returning(vec![vec![1.0, 0.0], vec![1.0, 0.0], vec![1.0, 0.0]]);
+    for decoy in ["Do we need ISO 14001 certification?", "Must we submit a performance bond?", "?"] {
+        assert_eq!(ask_hybrid(&s, decoy, &emb), NOT_FOUND, "{decoy}");
+    }
+    assert_eq!(emb.calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn uc_14_hybrid_refuses_close_margin_and_look_alike_rivals() {
+    let s = state(vec![
+        met(requirement(1, "4.1", 3, "The Contractor shall maintain facility alpha.")),
+        met(requirement(2, "4.2", 4, "The Contractor shall maintain facility beta.")),
+    ]);
+    // Margin < 0.06 (0.80 vs 0.76) -> refused.
+    let close = StubEmbedder::returning(vec![vec![1.0, 0.0], vec![0.80, 0.60], vec![0.76, 0.649_92]]);
+    assert_eq!(ask_hybrid(&s, "Which depot stays open?", &close), NOT_FOUND);
+
+    // Look-alike clauses within 0.10 cosine window -> refused.
+    let look_alike = state(vec![
+        met(requirement(1, "5.1", 4, "The Supplier must hold ISO 27001 certification for hosting.")),
+        met(requirement(2, "5.2", 4, "The Supplier must hold ISO 22301 certification for hosting.")),
+    ]);
+    let rival = StubEmbedder::returning(vec![vec![1.0, 0.0], vec![0.85, 0.526_78], vec![0.77, 0.638_04]]);
+    assert_eq!(ask_hybrid(&look_alike, "Which hosting approval applies?", &rival), NOT_FOUND);
+}
+
+#[test]
+fn uc_14_hybrid_degrades_to_not_found_on_error_or_malformed_vectors() {
+    let s = state(vec![met(requirement(1, "4.1", 3, "The supplier shall maintain a workshop."))]);
+    let cases = [
+        StubEmbedder::failing(),
+        StubEmbedder::returning(vec![vec![1.0, 0.0]]), // wrong vector count
+        StubEmbedder::returning(vec![vec![1.0, 0.0], vec![1.0]]), // mismatched dimension
+        StubEmbedder::returning(vec![vec![f32::NAN, 0.0], vec![1.0, 0.0]]), // non-finite
+        StubEmbedder::returning(vec![vec![0.0, 0.0], vec![1.0, 0.0]]), // zero norm
+    ];
+    for emb in &cases {
+        assert_eq!(ask_hybrid(&s, "Who runs the depot?", emb), NOT_FOUND);
+    }
 }

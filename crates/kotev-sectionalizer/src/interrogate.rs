@@ -9,12 +9,13 @@
 //! A match is high confidence only when the clause holds every content word of the question. Any
 //! other match is low and marked for review.
 
+use kotev_app::ports::Embedder;
 use kotev_domain::ids::{DocId, ReqId};
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::{Confidence, EvidenceRef, PageNo, Requirement, RequirementStatus, Score};
 use kotev_domain::time::PlainDate;
 
-use crate::matching::best_match;
+use crate::matching::best_match_with_embedder;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Question<'a> {
@@ -67,12 +68,23 @@ impl Answer {
 
 /// Answers a question from the tender's state on `today`.
 pub fn answer(state: &TenderState, question: Question<'_>, today: PlainDate) -> Answer {
+    answer_with_embedder(state, question, today, None)
+}
+
+/// Answers a question from the tender's state on `today`, using an optional local embedder only
+/// when rule matching returns `None` and the candidate still passes every hard refusal gate.
+pub fn answer_with_embedder(
+    state: &TenderState,
+    question: Question<'_>,
+    today: PlainDate,
+    embedder: Option<&dyn Embedder>,
+) -> Answer {
     match question {
         Question::Requirement(req_id) => state
             .requirements
             .get(&req_id)
             .map_or_else(Answer::not_found, |req| from_requirement(req, today, Confidence::High)),
-        Question::Text(text) => match best_match(state, text) {
+        Question::Text(text) => match best_match_with_embedder(state, text, embedder) {
             Some((req, match_confidence)) => from_requirement(req, today, match_confidence),
             None => Answer::not_found(),
         },
