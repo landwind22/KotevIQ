@@ -2,13 +2,15 @@
 
 This page shows how to get from a question about KotevIQ to the evidence that answers it: from a
 requirement, a decision, a threat or an operation to the code and the test. It also lists the
-limits that are admitted and still open. It describes the tree on 2026-12-24.
+limits that are admitted and still open. It describes the tree on 2027-01-01 (`72ffe8ed`). For the
+dated live-verified standards ledger and PR #30 metrics snapshot, see
+[Standards, compliance and traceability ledger](standards-and-traceability.md).
 
 ## Follow one of five chains
 
 | Start from | Follow | It ends at | What keeps it true |
 |---|---|---|---|
-| A requirement ID, such as `FR-41`, `C-12` or `UC-13` | The tests whose names start with the ID. Run `node scripts/requirements-report.mjs` | The tests, and the IDs with no test yet | The CI job `requirements-report` fails when a test names an ID the specification lacks |
+| A requirement ID, such as `FR-41`, `C-12` or `UC-13` | The tests whose names start with the ID. Run `node scripts/requirements-report.mjs` (`142` of `142` IDs covered across `1,355` tests) | The tests, and the IDs with no test yet | The CI job `requirements-report` fails when a test names an ID the specification lacks |
 | A decision | The record in the [decision index](../adr/README.md), then its Confirmation section | The tests and gates that hold the decision | A reviewer. A record is never edited, so a test it names may since have been renamed. This page, the threat model and the pages below carry the current names |
 | A threat | Its row in the [threat model](threat-model.md) | The control, the decision and the tests | `scripts/check-doc-pointers.mjs` |
 | An operation | Its diagram in [sequences](sequences.md) or [flows](flows.md) | The code, the decisions, the tests and the runbook | `scripts/check-doc-pointers.mjs` |
@@ -43,9 +45,11 @@ Each row gives the records to read in order, where the code is and where its tes
 | Passages that the Bid Manager offers | ADR-0078 | `apps/desktop/src-tauri/src/offers.rs`, `crates/kotev-store/src/offers.rs`, `apps/desktop/src/shared/offers.tsx`, `apps/desktop/src/features/operations/OfferPassage.tsx` | `apps/desktop/src-tauri/tests/offers.rs`, `apps/desktop/src-tauri/tests/suggestion_drafts.rs`, `apps/desktop/src/features/operations/offers.test.tsx` |
 | Deletion | ADR-0034, ADR-0035, ADR-0044, ADR-0066 | `crates/kotev-domain/src/fold.rs`, `crates/kotev-app/src/service.rs`, `apps/desktop/src-tauri/src/retention.rs` | `apps/desktop/src-tauri/tests/shred.rs`, `apps/desktop/src-tauri/tests/thief.rs` |
 | The hosted Work Pack & Sia storage | ADR-0014, ADR-0046, ADR-0050, ADR-0056, ADR-0058 | `services/workpack-api/src`, `services/workpack-api/src/sia_s3d.rs` | `services/workpack-api/tests`, `services/workpack-api/tests/sia_s3d.rs` |
-| The local store | ADR-0029, ADR-0042, ADR-0058 | `crates/kotev-store`, `crates/kotev-store/src/pilot.rs`, [data model](data-model.md) | `crates/kotev-store/tests`, `crates/kotev-store/tests/pilot.rs` |
+| The local store | ADR-0029, ADR-0042, ADR-0058, ADR-0095, ADR-0099 | `crates/kotev-store`, `crates/kotev-store/src/index.rs`, `crates/kotev-store/src/pilot.rs`, [data model](data-model.md) | `crates/kotev-store/tests`, `crates/kotev-store/tests/pilot.rs`, `crates/kotev-store/tests/local.rs` |
 | Local secrets, disk encryption & app lock | ADR-0020, ADR-0036, ADR-0045, ADR-0047, ADR-0058 | `apps/desktop/src-tauri/src/secrets.rs`, `apps/desktop/src-tauri/src/disk_encryption.rs`, `apps/desktop/src-tauri/src/app_lock.rs`, `apps/desktop/src-tauri/src/app.rs` | `apps/desktop/src-tauri/tests/startup.rs`, `apps/desktop/src-tauri/tests/one_process.rs`, `apps/desktop/src-tauri/tests/secret_service.rs`, `apps/desktop/src-tauri/tests/pilot_vertical_slice.rs` |
-| The window, operations & Heritage indexer | ADR-0023, ADR-0037, ADR-0038, ADR-0040, ADR-0058 | `apps/desktop/src-tauri/src/shell.rs`, `apps/desktop/src-tauri/src/views.rs`, `apps/desktop/src-tauri/src/operations.rs`, `apps/desktop/src-tauri/src/indexer.rs`, `apps/desktop/src` | `apps/desktop/src-tauri/tests/contract.rs`, `apps/desktop/src-tauri/tests/pilot_vertical_slice.rs`, `apps/desktop/src/features/operations/operations.test.tsx` |
+| The window, operations, Heritage indexer & telemetry | ADR-0023, ADR-0037, ADR-0038, ADR-0040, ADR-0058, ADR-0093, ADR-0094, ADR-0099 | `apps/desktop/src-tauri/src/shell.rs`, `apps/desktop/src-tauri/src/views.rs`, `apps/desktop/src-tauri/src/operations.rs`, `apps/desktop/src-tauri/src/indexer.rs`, `apps/desktop/src-tauri/src/analytics.rs`, `apps/desktop/src` | `apps/desktop/src-tauri/tests/contract.rs`, `apps/desktop/src-tauri/tests/indexer_cpu.rs`, `apps/desktop/src-tauri/tests/pilot_vertical_slice.rs`, `apps/desktop/src/features/operations/operations.test.tsx` |
+| Parsing worker, PDF OCR & PII redaction | ADR-0067, ADR-0099 | `worker/main.py`, `worker/kotev_worker/docling_backend.py`, `worker/kotev_worker/pii.py` | `worker/tests/test_pii.py`, `worker/tests/test_docling.py` |
+| Sectionalizer (EN/FR) | ADR-0061, ADR-0099 | `crates/kotev-sectionalizer/src/matching.rs`, `crates/kotev-sectionalizer/src/vocabulary.rs` | `crates/kotev-sectionalizer/tests/french.rs`, `crates/kotev-sectionalizer/tests/own_words.rs` |
 | Mailbox search | FR-17 | `apps/desktop/src-tauri/src/gaps.rs`, `apps/desktop/src-tauri/src/pst.rs` | `apps/desktop/src-tauri/tests/remaining_ids.rs` |
 | Reminders | ADR-0028, ADR-0029, ADR-0047, ADR-0058 | `apps/desktop/src-tauri/src/reminders.rs`, `crates/kotev-deadline`, `crates/kotev-notify` | `apps/desktop/src-tauri/tests/reminders.rs` |
 | Clocks and alerts | ADR-0042, ADR-0048, ADR-0049 | `crates/kotev-app/src/service.rs`, `apps/desktop/src-tauri/src/app.rs` | `apps/desktop/src-tauri/tests/clock.rs` |

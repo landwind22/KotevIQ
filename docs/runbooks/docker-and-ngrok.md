@@ -91,6 +91,45 @@ sudo systemctl enable podman-restart.service
 sudo podman ps -a --filter restart-policy=always
 ```
 
+### Rebuilding with Verified OCI Revision Labels (Podman)
+
+Buildah caches stage-2 `LABEL` instructions when only `ARG VCS_REF` or `ARG BUILD_DATE` values
+change. Back up the current tags, pass explicit `--label` overrides alongside `--build-arg`, and
+verify the stamped labels before recreating the stack:
+
+```bash
+set -euo pipefail
+test -z "$(git status --porcelain --untracked-files=all)" || { echo "dirty or untracked files in working tree; build from a clean commit snapshot" >&2; exit 1; }
+if [ -z "${KOTEV_TAG:-}" ] && [ -f .env ]; then
+  KOTEV_TAG=$(awk -F= '/^[[:space:]]*KOTEV_TAG=/{sub(/^[[:space:]]*KOTEV_TAG=/,""); gsub(/^[[:space:]"'\'']+|[[:space:]"'\''\r]+$/,""); v=$0} END{print v}' .env)
+fi
+export KOTEV_TAG="${KOTEV_TAG:-local}"
+SHA=$(git rev-parse --short HEAD)
+NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+podman tag "localhost/koteviq/workpack-api:${KOTEV_TAG}" localhost/koteviq/workpack-api:previous
+podman tag "localhost/koteviq/web:${KOTEV_TAG}" localhost/koteviq/web:previous
+podman build -f docker/workpack-api.Dockerfile \
+  --build-arg VCS_REF="$SHA" --build-arg BUILD_DATE="$NOW" \
+  --label "org.opencontainers.image.revision=$SHA" --label "org.opencontainers.image.created=$NOW" \
+  -t "localhost/koteviq/workpack-api:${KOTEV_TAG}" .
+podman build -f docker/web.Dockerfile \
+  --build-arg VCS_REF="$SHA" --build-arg BUILD_DATE="$NOW" \
+  --label "org.opencontainers.image.revision=$SHA" --label "org.opencontainers.image.created=$NOW" \
+  -t "localhost/koteviq/web:${KOTEV_TAG}" .
+for img in "localhost/koteviq/workpack-api:${KOTEV_TAG}" "localhost/koteviq/web:${KOTEV_TAG}"; do
+  got=$(podman inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "org.opencontainers.image.created"}}' "$img")
+  test "$got" = "$SHA $NOW" || { echo "label mismatch on $img: got '$got', expected '$SHA $NOW'" >&2; exit 1; }
+done
+podman compose -f docker-compose.yml -f docker-compose.podman.yml up -d --force-recreate --no-build
+podman image prune -f
+```
+
+After recreating containers (and restarting `koteviq-ngrok.service` if running as a systemd user
+unit), verify both `http://127.0.0.1:8080` and the public ngrok HTTPS URL: `/healthz` (`200`),
+`/readyz` (`200`), `/metrics` (`403` at the gateway), `/` (`200`), unsigned
+`GET /v1/workpacks/test/index` (`400`; `POST` returns `405`), and a hashed `/assets/index-*.js`
+response carrying `Content-Encoding: gzip`.
+
 ### Connecting Desktop Clients Over ngrok
 
 1. Register your devices and Work Pack IDs in `docker/config/registry.json` (or point

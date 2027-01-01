@@ -274,11 +274,17 @@ derives `-t 6 -tb 10` on 12 CPUs via `cpu_thread_plan` and keeps `-c 2048` for e
   `p95 = 177.13 ms` (`median 167.06 ms`, slowest `197.04 ms`; all under `1,000 ms`, excluding query
   embedding). Earlier baseline at lighter load
   (`7.17`) measured keyword `p95 = 272.95 ms`, vector `p95 = 271.65 ms`, reopen `7.13 ms` + first
-  query `165.61 ms`. Background indexing with wall-time `CpuBudget` (`max_cpu_percent: Some(15)`)
-  over 160 local files measured **`6.1%` of one core** in release (`0.060 s` CPU over `0.976 s` wall)
-  and **`8.2%`** in debug (`0.110 s` CPU over `1.347 s` wall), below the `< 20%` † target.
+  query `165.61 ms`. Background indexing with continuous `active_since` wall-time `CpuBudget`
+  (`max_cpu_percent: Some(15)`) over 160 × ~5.1 KiB local files (`72ffe8ed`, 2 local debug runs,
+  eliminating 10 ms `/proc/self/stat` tick-quantization noise on CI) measured **`13.0%`**
+  (`0.450 s` CPU / `3.463 s` wall) and **`13.1%`** (`0.470 s` CPU / `3.577 s` wall), below the
+  `< 20%` target; an earlier 35-byte stub run measured **`6.1%`** in release (`0.060 s` /
+  `0.976 s`) and **`8.2%`** in debug (`0.110 s` / `1.347 s`). End-to-end production laptop A/B
+  speedups remain inconclusive until the 8 GiB / 32 GiB laptops and 10+ real tenders are measured
+  (`G-19`, `G-06`).
   A search still compares the whole vectors of the 500 passages with the closest rotated codes
-  ([ADR-0095](adr/ADR-0095-a-short-code-chooses-which-passages-a-search-by-meaning-compares.md));
+  ([ADR-0095](adr/ADR-0095-a-short-code-chooses-which-passages-a-search-by-meaning-compares.md),
+  [ADR-0099](adr/ADR-0099-rotated-binary-codes-continuous-cpu-pacing-telemetry-and-linear-pii.md));
   before ADR-0095 it compared every vector and took `3.3` to `3.9 s`.
 - **Dense chunk batch limit and live retrieval check:** Under bare `--embeddings` (`512`-token
   default micro-batch), a dense 1,200-character EPC chunk (`640` tokens) failed with HTTP `400`;
@@ -304,7 +310,7 @@ derives `-t 6 -tb 10` on 12 CPUs via `cpu_thread_plan` and keeps `-c 2048` for e
   ISO/IEC 42001 human-oversight guidance.
 - Local inference and embedding calls are instrumented via an in-store OpenTelemetry GenAI
   (`gen_ai.*`) ring buffer (`ai_telemetry_ring`, capped at 2,000 rows) recording only operation,
-  active model ID, latency, token estimates, model-server process RSS (`/proc/<pid>/status` `VmRSS` on Linux), and fixed error class —
+  active model ID, latency, token estimates, model-server process RSS (`/proc/<pid>/status` `VmRSS` on Linux, captured atomically with the client URL via `attach_mode_a_with_pids`), and fixed error class —
   never prompts, document prose, or file paths. Both `TelemetryGenerator` and `TelemetryEmbedder`
   populate it across generation, heritage indexing, Final Polish retrieval, and heritage search.
 - The EU AI Act's Article 50 transparency duties apply from August 2026. Whether and how they

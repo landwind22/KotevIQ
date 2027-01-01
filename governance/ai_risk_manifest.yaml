@@ -7,7 +7,7 @@
 # `verified_by` lists test function names, or the literal `none-yet`.
 # `node scripts/requirements-report.mjs` fails if a listed name is not a test in the repository.
 
-as_of: 2026-12-20
+as_of: 2027-01-01
 system: KotevIQ desktop app, local-first, with an optional cloud generation mode (Mode B)
 owners: the two technical founders (CODEOWNERS)
 references:
@@ -16,6 +16,8 @@ references:
   model_licences: docs/adr/ADR-0011-model-and-data-licences.md
   standards: docs/adr/ADR-0012-standards-baseline-november-2026.md
   december_2026_standards: docs/adr/ADR-0055-december-2026-standards-rust-stable-and-post-quantum-roadmap.md
+  standards_ledger: docs/architecture/standards-and-traceability.md
+  perf_reliability_adr: docs/adr/ADR-0099-rotated-binary-codes-continuous-cpu-pacing-telemetry-and-linear-pii.md
 
 risks:
   - id: AIR-01
@@ -34,7 +36,10 @@ risks:
       - t_injection_a_model_that_obeys_hidden_text_changes_no_status_and_no_checked_routing
       - t_injection_hidden_text_on_one_clause_cannot_reach_the_others
       - t_injection_instructions_inside_a_source_cannot_make_a_failing_suggestion_pass
-    status: mitigated in code; the blind evaluation on golden tenders does not run yet
+    status: >-
+      mitigated in code; synthetic full eval 76/81 (93.8%, t03 21/26 = 80.8%, 108/108 recall, exit 1)
+      and external World Bank EN/FR 27/32 (84.4%, 32/33 recall, exit 1); 10+ real client tenders
+      remain open (G-06)
 
   - id: AIR-02
     title: A confident wrong "met" answer
@@ -95,7 +100,9 @@ risks:
       - c_03_a_candidate_that_cites_the_wrong_page_is_dropped
       - uc_14_low_confidence_is_marked_for_review
       - fr_107_a_requirement_that_was_read_wrong_holds_the_release_until_the_authority_corrects_it
-    status: mitigated in code; recall of mandatory requirements not measured
+    status: >-
+      mitigated in code; synthetic full eval 108/108 mandatory recall and external World Bank EN/FR
+      32/33 (97.0%) mandatory recall; 10+ real client tenders remain open (G-06)
 
   - id: AIR-05
     title: Client data sent to a cloud model provider (Mode B)
@@ -204,11 +211,17 @@ risks:
     owasp_llm_2026: "LLM06:2026"
     severity: medium
     control: >-
-      Hardware tiers pick the model; llama-server launches with --no-webui and --reasoning off on
-      generation roles. Indexing enforces bounded depth/file caps and yields cooperatively. The
-      three-laptop benchmark decides the default model.
+      Hardware tiers pick the largest pinned model fitting host RAM via Tier::for_ram_bytes;
+      llama-server derives split (decode, batch) threads via cpu_thread_plan (-t 6 -tb 10 on 12
+      logical CPUs), launches with --no-webui, -ctk q8_0 -ctv q8_0 --cache-reuse 256, and
+      --reasoning off on generation roles (temperature 0.0). Background indexing enforces bounded
+      depth/file caps and continuous active_since CpuBudget pacing (15% idle / uncapped foreground),
+      and TelemetryGenerator/TelemetryEmbedder log zero-prose metrics with atomic server-PID VmRSS
+      into ai_telemetry_ring. The three-laptop benchmark decides the default model.
     verified_by:
       - air_11_hardware_tiers_select_bounded_models_and_disable_webui_and_hidden_reasoning
+      - uc_03_background_indexing_stays_under_twenty_percent_cpu
+      - telemetry_generator_and_embedder_record_zero_prose_metrics
     status: >-
       first 16 GB CPU laptop benchmark completed 2026-12-19 (i7-1355U, Qwen3-8B-Q4_K_M.gguf,
       llama-server b13501): single full 3-tender run (n = 1) measured 5.43 tok/s median (range
@@ -277,7 +290,8 @@ aibom_inventory:
       note: >-
         634,553,760 bytes (605.16 MiB); verified and benchmarked on CPU 2026-12-19 (shipped args
         64.37 ms/query median, 10.56 chunks/s batch, 0.75-0.76 GiB RSS; 13.13 chunks/s batch with
-        -t 8 -tb 10 -c 2048; current llama_server_args passes those flags). Replaces blocked EmbeddingGemma-300m.
+        -t 8 -tb 10 -c 2048; current llama_server_args derives -t 6 -tb 10 on 12 CPUs via
+        cpu_thread_plan and keeps -c 2048). Replaces blocked EmbeddingGemma-300m.
     - bom_ref: model-embeddinggemma-300m
       type: machine-learning-model
       name: embeddinggemma-300m-Q8_0.gguf

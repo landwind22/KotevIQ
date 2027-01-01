@@ -56,7 +56,8 @@ What works today, and what does not:
 - **The interface runs against both the real Tauri core and a full simulation mode.** All seven
   screens — Authority Desk, Section Workspace, Readiness Detail, Final Polish, Alerts & Delivery,
   Operations & Governance, and Pilot Metrics — plus first-run Enrolment run in English and French
-  with WCAG 2.2 AA zero-axe-violation compliance (`pnpm --dir apps/desktop dev` runs sample mode;
+  with zero automated `axe` WCAG 2.2 AA violations (manual screen-reader and 200% zoom testing
+  remain open in G-22; `pnpm --dir apps/desktop dev` runs sample mode;
   `vite build --mode shell` strips sample data completely). Its users and principles are in
   `apps/desktop/PRODUCT.md` and its visual system in `apps/desktop/DESIGN.md`
   ([ADR-0037](docs/adr/ADR-0037-record-the-interface-design-and-show-dates-as-the-core-counts-them.md),
@@ -73,14 +74,17 @@ What works today, and what does not:
   [ADR-0058](docs/adr/ADR-0058-milestones-1-to-4-pilot-wiring-security-eval-and-sia-ga-hardening.md)).
 - **Evaluation harness progress (`eval/README.md`).** On the three synthetic tenders (keyword
   fallback, no model), mandatory recall is **100%** (`108/108`), `23/23` decoys are answered
-  `"not found"`, and there are `0` confident wrong `"met"` answers. Answer accuracy misses its 90%
-  target: **65.4%** (`17/26`) on the held-out tender `t03`, and `87.7%` (`71/81`) over all three,
-  two of which the matcher was developed on
-  ([ADR-0061](docs/adr/ADR-0061-match-a-question-to-its-clause-by-concept-and-word-root-and-leave-embeddings-out.md)).
-  Live local CPU runs with
-  `Qwen3-8B-Q4_K_M.gguf` and `bge-m3-q8_0.gguf` are documented in `eval/README.md` and
-  `docs/MODEL_CARD.md`; ten+ real non-synthetic pilot tenders remain required for held-out
-  validation.
+  `"not found"`, and there are `0` confident wrong `"met"` answers. Overall synthetic answer
+  accuracy is **`93.8%` (`76/81`)**, while `t03` remains below its 90% per-tender target at
+  **`80.8%` (`21/26`, exit `1`)**, and two external open-access World Bank tenders (EN/FR, outside
+  git) score **`84.4%` (`27/32`)** answers and **`97.0%` (`32/33`)** mandatory recall (exit `1`,
+  [ADR-0061](docs/adr/ADR-0061-match-a-question-to-its-clause-by-concept-and-word-root-and-leave-embeddings-out.md),
+  [ADR-0099](docs/adr/ADR-0099-rotated-binary-codes-continuous-cpu-pacing-telemetry-and-linear-pii.md)).
+  Live local CPU runs with `Qwen3-8B-Q4_K_M.gguf` and `bge-m3-q8_0.gguf`, rotated short-code
+  benchmarks, and the live-verified standards matrix are documented in `eval/README.md`,
+  `docs/MODEL_CARD.md`, and
+  [docs/architecture/standards-and-traceability.md](docs/architecture/standards-and-traceability.md);
+  ten+ real non-synthetic pilot tenders remain required for held-out validation (`G-06`).
 - **The event fold has been rebuilt; one part is still missing before a pilot.** The fold that
   failed three independent reviews is replaced by one designed from four candidates and attacked
   three times in an executable model before it was built
@@ -209,7 +213,7 @@ What works today, and what does not:
   Authority's PC stops the standby PC from sending. Evidence with no expiry date counts as
   valid for as long as it is attached. The Final Polish check cannot read meaning.
 - **Every specification requirement ID has a test.** `node scripts/requirements-report.mjs`
-  reported 138 of 138 IDs with a test, and 712 tests that carry an ID.
+  reported 142 of 142 IDs with a test, and 1,355 tests that carry an ID.
 - **The hosted Work Pack API** stores no tender content in the clear and passes its tests, including the real
   client against the real server and the scripted team's PCs syncing through it. It stores a key
   grant only from a device that may grant its epoch, so no member can lock a PC out of a tender
@@ -249,8 +253,9 @@ What works today, and what does not:
   `ubuntu-24.04`. The Windows job builds with default features and runs
   `dpapi_roundtrips_and_deletes_a_secret_on_windows`. The Tauri window is built on Linux only,
   in the `linux-shell` job.
-- **Not verified anywhere:** a macOS build, the Tauri window on Windows or macOS, TLS paths, a
-  real llama-server, a real phone or modem for SMS.
+- **Not verified anywhere:** a macOS build, the Tauri window on Windows or macOS, TLS paths,
+  8 GiB / 32 GiB `llama-server` laptops (a 16 GiB CPU laptop was measured `2026-12-19`, see
+  `docs/MODEL_CARD.md`, `G-19`), and a real phone or modem for SMS.
 - **Who decided.** An AI agent acting as engineering lead made most of the recorded decisions,
   and the repository owner has not reviewed them. The index in `docs/adr/` says who decided each
   one ([ADR-0027](docs/adr/ADR-0027-say-who-made-each-recorded-decision.md)).
