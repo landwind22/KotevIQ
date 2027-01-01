@@ -10,7 +10,7 @@
 //!    evidence. The domain refuses a "met" without unexpired evidence, so "met" is earned here
 //!    exactly as it is in the product. Evidence for a requirement the engine did not extract has
 //!    nowhere to go and is not attached.
-//! 5. Each golden question is asked in the asker's own words through `answer_with_embedder`, on `asked_on`.
+//! 5. Each golden question is asked in the asker's own words through `answer_with_embedder_cached`, on `asked_on`.
 
 use std::collections::BTreeMap;
 
@@ -25,7 +25,8 @@ use kotev_domain::org::Department;
 use kotev_domain::tender::{DocKind, EvidenceForm, EvidenceRef, ReadabilityReport, RequirementStatus, Sha256Hex};
 use kotev_domain::time::UtcMillis;
 use kotev_sectionalizer::{
-    ExtractError, Question, answer_with_embedder, diff_addendum, draft_tender_record, extract, scan, scan_addendum,
+    ClauseVectorCache, ExtractError, Question, answer_with_embedder_cached, diff_addendum, draft_tender_record,
+    extract, scan, scan_addendum,
 };
 use kotev_testkit::World;
 use kotev_testkit::fakes::SeqIds;
@@ -61,6 +62,16 @@ pub fn run_tender_with_embedder(
     golden: &GoldenTender,
     model: Option<&dyn TextGenerator>,
     embedder: Option<&dyn Embedder>,
+) -> Result<Observed, RunError> {
+    run_tender_with_options(golden, model, embedder, true)
+}
+
+/// Runs `golden` with explicit control over per-tender clause-embedding reuse.
+pub fn run_tender_with_options(
+    golden: &GoldenTender,
+    model: Option<&dyn TextGenerator>,
+    embedder: Option<&dyn Embedder>,
+    use_embed_cache: bool,
 ) -> Result<Observed, RunError> {
     let mut world = World::new();
     world.now = morning_of(golden.received_on)?;
@@ -144,11 +155,29 @@ pub fn run_tender_with_embedder(
     attach_evidence(&mut world, golden, &assign(&golden.requirements, &extracted), &req_ids)?;
 
     let state = world.state();
-    let answers = golden
+    let answers = answer_questions(&state, golden, &req_ids, embedder, use_embed_cache);
+    Ok(Observed { extracted, answers })
+}
+
+fn answer_questions(
+    state: &kotev_domain::state::TenderState,
+    golden: &GoldenTender,
+    req_ids: &[ReqId],
+    embedder: Option<&dyn Embedder>,
+    use_embed_cache: bool,
+) -> Vec<Asked> {
+    let mut cache = ClauseVectorCache::new();
+    golden
         .questions
         .iter()
         .map(|q| {
-            let reply = answer_with_embedder(&state, Question::Text(&q.ask), golden.asked_on, embedder);
+            let reply = answer_with_embedder_cached(
+                state,
+                Question::Text(&q.ask),
+                golden.asked_on,
+                embedder,
+                use_embed_cache.then_some(&mut cache),
+            );
             Asked {
                 status: match reply.status {
                     kotev_sectionalizer::AnswerStatus::Met => Status::Met,
@@ -160,8 +189,7 @@ pub fn run_tender_with_embedder(
                 confidence: reply.confidence,
             }
         })
-        .collect();
-    Ok(Observed { extracted, answers })
+        .collect()
 }
 
 fn morning_of(date: kotev_domain::time::PlainDate) -> Result<UtcMillis, RunError> {

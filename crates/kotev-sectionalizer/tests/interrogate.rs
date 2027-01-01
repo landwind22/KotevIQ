@@ -12,7 +12,9 @@ use kotev_domain::tender::{
     Confidence, EvidenceRef, NonEmptyText, PageNo, Requirement, RequirementKind, RequirementStatus, Supersession,
     Weight,
 };
-use kotev_sectionalizer::{AnswerStatus, Question, Source, answer, answer_with_embedder};
+use kotev_sectionalizer::{
+    AnswerStatus, ClauseVectorCache, Question, Source, answer, answer_with_embedder, answer_with_embedder_cached,
+};
 use kotev_testkit::fixtures::{date, evidence, id, ts};
 
 fn requirement(n: u64, clause: &str, page: u32, quote: &str) -> Requirement {
@@ -692,4 +694,151 @@ fn t_wrong_met_si_units_are_hard_gated_across_rules_and_hybrid_while_preserving_
 
     let mw = state(vec![met(requirement(1, "4.2", 1, "The generator shall be rated 35 megawatts."))]);
     assert_eq!(asked(&mw, "Must the generator be rated 35 MW?"), (Some(id(1)), AnswerStatus::Met, Confidence::Low));
+}
+
+#[test]
+fn fr_97_hybrid_cache_reuses_clause_vectors_invalidates_on_quote_change_and_rejects_dim_drift() {
+    struct RecordingEmbedder {
+        batches: std::sync::Mutex<Vec<Vec<String>>>,
+        dim: std::sync::atomic::AtomicUsize,
+    }
+    impl Embedder for RecordingEmbedder {
+        fn embed(&self, texts: &[&str]) -> PortResult<Vec<Vec<f32>>> {
+            self.batches.lock().unwrap().push(texts.iter().map(|t| (*t).to_owned()).collect());
+            let dim = self.dim.load(Ordering::Relaxed);
+            Ok(texts
+                .iter()
+                .map(|t| {
+                    let mut v = vec![0.0_f32; dim];
+                    if t.contains("workshop") || t.contains("50 km") || t.contains("locally") {
+                        v[0] = 1.0;
+                    } else {
+                        v[1] = 1.0;
+                    }
+                    v
+                })
+                .collect())
+        }
+    }
+
+    let s = state(vec![
+        met(requirement(1, "4.1", 1, "Works shall be fabricated within 50 km of the plant.")),
+        met(requirement(2, "4.2", 2, "The supplier shall maintain a marine wharf.")),
+    ]);
+    let emb =
+        RecordingEmbedder { batches: std::sync::Mutex::new(Vec::new()), dim: std::sync::atomic::AtomicUsize::new(2) };
+    let mut cache = ClauseVectorCache::new();
+
+    let first = answer_with_embedder_cached(
+        &s,
+        Question::Text("Must work be done locally?"),
+        date("2027-02-01"),
+        Some(&emb),
+        Some(&mut cache),
+    );
+    assert_eq!((first.req_id, first.status, first.confidence), (Some(id(1)), AnswerStatus::Met, Confidence::Low));
+    assert_eq!(cache.len(), 2);
+    assert_eq!(emb.batches.lock().unwrap()[0].len(), 3);
+
+    let second = answer_with_embedder_cached(
+        &s,
+        Question::Text("Must fabrication happen locally?"),
+        date("2027-02-01"),
+        Some(&emb),
+        Some(&mut cache),
+    );
+    assert_eq!((second.req_id, second.status, second.confidence), (Some(id(1)), AnswerStatus::Met, Confidence::Low));
+    assert_eq!(emb.batches.lock().unwrap()[1], vec!["Must fabrication happen locally?".to_owned()]);
+
+    let updated = state(vec![
+        met(requirement(1, "4.1", 1, "Works shall be fabricated at a regional workshop.")),
+        met(requirement(2, "4.2", 2, "The supplier shall maintain a marine wharf.")),
+    ]);
+    let third = answer_with_embedder_cached(
+        &updated,
+        Question::Text("Must work be done locally?"),
+        date("2027-02-01"),
+        Some(&emb),
+        Some(&mut cache),
+    );
+    assert_eq!((third.req_id, third.status, third.confidence), (Some(id(1)), AnswerStatus::Met, Confidence::Low));
+    assert_eq!(emb.batches.lock().unwrap()[2].len(), 2);
+
+    let sub = cache.subset(&BTreeSet::from([id(2)]));
+    assert_eq!(sub.len(), 1);
+
+    emb.dim.store(3, Ordering::Relaxed);
+    let drifted = answer_with_embedder_cached(
+        &updated,
+        Question::Text("Must fabrication happen locally?"),
+        date("2027-02-01"),
+        Some(&emb),
+        Some(&mut cache),
+    );
+    assert_eq!((drifted.req_id, drifted.status, drifted.confidence), NOT_FOUND);
+    assert_eq!(cache.len(), 2);
+
+    let other_tender = state(vec![met(requirement(10, "9.1", 1, "Bespoke cranes operate during night shifts."))]);
+    let mixed_dim = StubEmbedder::returning(vec![vec![1.0, 0.0, 0.0], vec![0.0, 1.0]]);
+    let rejected = answer_with_embedder_cached(
+        &other_tender,
+        Question::Text("Do cranes run after dusk?"),
+        date("2027-02-01"),
+        Some(&mixed_dim),
+        Some(&mut cache),
+    );
+    assert_eq!((rejected.req_id, rejected.status, rejected.confidence), NOT_FOUND);
+    assert_eq!(cache.len(), 2);
+}
+
+#[test]
+fn t_wrong_met_french_post_nominal_doc_kinds_are_hard_gated_across_rules_and_hybrid() {
+    let emb = StubEmbedder::returning(vec![vec![1.0, 0.0], vec![1.0, 0.0]]);
+    for (clause, question) in [
+        (
+            "Le soumissionnaire doit fournir une garantie de soumission.",
+            "Faut-il fournir une garantie de bonne exécution ?",
+        ),
+        ("L'entrepreneur doit remettre un plan de levage.", "Faut-il remettre un plan de sécurité ?"),
+        (
+            "Le fournisseur doit présenter un certificat d'étalonnage.",
+            "Faut-il présenter un certificat de conformité ?",
+        ),
+        (
+            "Le soumissionnaire doit joindre une attestation d'assurance.",
+            "Faut-il joindre une attestation de régularité fiscale ?",
+        ),
+    ] {
+        let s = state(vec![met(requirement(1, "4.1", 1, clause))]);
+        assert_eq!(asked(&s, question), NOT_FOUND, "{clause} vs {question}");
+        assert_eq!(ask_hybrid(&s, question, &emb), NOT_FOUND, "{clause} vs {question}");
+    }
+    assert_eq!(emb.calls.load(Ordering::Relaxed), 0);
+
+    for (clause, question) in [
+        ("Le soumissionnaire doit fournir une garantie de soumission.", "Faut-il fournir une garantie de soumission ?"),
+        (
+            "Le fournisseur doit présenter un certificat de conformité ISO 9001.",
+            "Faut-il présenter un certificat de conformité ISO 9001 ?",
+        ),
+        ("L'entrepreneur doit remettre un plan de sécurité du site.", "Faut-il remettre un plan de sécurité ?"),
+    ] {
+        let s = state(vec![met(requirement(1, "4.1", 1, clause))]);
+        assert_eq!(asked(&s, question), (Some(id(1)), AnswerStatus::Met, Confidence::High), "{clause} vs {question}");
+    }
+
+    let form_d = state(vec![met(requirement(1, "4.1", 1, "Form D lists subcontractors."))]);
+    assert_eq!(asked(&form_d, "Form D names subcontractors?"), (Some(id(1)), AnswerStatus::Met, Confidence::Low));
+}
+
+#[test]
+fn fr_97_uk_and_us_licence_spellings_match_and_gate_symmetrically() {
+    let uk = state(vec![met(requirement(1, "4.1", 1, "The Contractor shall hold a valid operating licence."))]);
+    assert_eq!(asked(&uk, "Do we need an operating license?"), (Some(id(1)), AnswerStatus::Met, Confidence::Low));
+    let us = state(vec![met(requirement(1, "4.1", 1, "The Contractor shall hold a valid operating license."))]);
+    assert_eq!(asked(&us, "Do we need an operating licence?"), (Some(id(1)), AnswerStatus::Met, Confidence::Low));
+    let emb = StubEmbedder::returning(vec![vec![1.0, 0.0], vec![1.0, 0.0]]);
+    assert_eq!(asked(&uk, "Do we need a mining license?"), NOT_FOUND);
+    assert_eq!(ask_hybrid(&uk, "Do we need a mining license?", &emb), NOT_FOUND);
+    assert_eq!(emb.calls.load(Ordering::Relaxed), 0);
 }

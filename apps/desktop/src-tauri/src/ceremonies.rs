@@ -771,6 +771,7 @@ impl App {
         if confirm != "DESTROY" {
             return Err(INVALID);
         }
+        self.clear_interrogation_cache();
         self.store.close_for_good(told)?;
         for name in [
             crate::secrets::SecretName::StoreKey,

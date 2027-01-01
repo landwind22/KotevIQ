@@ -150,3 +150,89 @@ fn fr_71_cli_refuses_non_loopback_or_unkeyed_embed_url() {
     assert_eq!(missing_key.status.code(), Some(2), "stderr: {}", String::from_utf8_lossy(&missing_key.stderr));
     assert!(String::from_utf8_lossy(&missing_key.stderr).contains("LLAMA_API_KEY"));
 }
+
+#[test]
+fn cli_parses_no_embed_cache_flag_without_consuming_next_flag() {
+    let out = Command::new(eval_bin())
+        .args(["--no-embed-cache", "--set", "smoke", "--embed-url", "http://192.0.2.1:8080"])
+        .env("LLAMA_API_KEY", "test-session-key")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("loopback"), "expected loopback refusal, got: {stderr}");
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+    let server = std::thread::spawn(move || {
+        while !stop_srv.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    let mut raw = Vec::new();
+                    let mut buf = [0_u8; 4096];
+                    let header_end = loop {
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let headers = String::from_utf8_lossy(&raw[..header_end]).to_ascii_lowercase();
+                    let content_len: usize = headers
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .unwrap()
+                        .trim()
+                        .parse()
+                        .unwrap();
+                    while raw.len() < header_end + content_len {
+                        let n = stream.read(&mut buf).unwrap();
+                        assert!(n > 0);
+                        raw.extend_from_slice(&buf[..n]);
+                    }
+                    let parsed: serde_json::Value =
+                        serde_json::from_slice(&raw[header_end..header_end + content_len]).unwrap();
+                    let count = parsed["input"].as_array().unwrap().len();
+                    let data: Vec<_> =
+                        (0..count).map(|index| serde_json::json!({"index": index, "embedding": [1.0, 0.0]})).collect();
+                    let body = serde_json::json!({ "data": data }).to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let off = Command::new(eval_bin())
+        .args(["--set", "smoke", "--no-embed-cache", "--embed-url", &format!("http://{addr}")])
+        .env("LLAMA_API_KEY", "test-key-cache")
+        .output()
+        .unwrap();
+    let on = Command::new(eval_bin())
+        .args(["--set", "smoke", "--embed-url", &format!("http://{addr}")])
+        .env("LLAMA_API_KEY", "test-key-cache")
+        .output()
+        .unwrap();
+    stop.store(true, Ordering::Relaxed);
+    server.join().unwrap();
+
+    assert_ne!(off.status.code(), Some(2), "stderr: {}", String::from_utf8_lossy(&off.stderr));
+    assert_ne!(on.status.code(), Some(2), "stderr: {}", String::from_utf8_lossy(&on.stderr));
+    assert!(String::from_utf8_lossy(&off.stdout).contains("cache=off"));
+    assert!(String::from_utf8_lossy(&on.stdout).contains("cache=on"));
+}

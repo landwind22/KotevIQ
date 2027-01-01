@@ -30,9 +30,10 @@
 //! already pass every hard refusal gate above and accepts a winner solely at low confidence.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use kotev_app::ports::Embedder;
+use kotev_domain::ids::ReqId;
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::{Confidence, Requirement};
 
@@ -60,6 +61,95 @@ const SEMANTIC_MIN_MARGIN: f64 = 0.06;
 const SEMANTIC_LOOK_ALIKE_WINDOW: f64 = 0.10;
 const MAX_EMBED_TEXTS: usize = 8;
 const MAX_EMBED_BYTES: usize = 6_000;
+const MAX_CACHED_CLAUSES: usize = 2_048;
+const FRENCH_GENITIVE: &[&str] = &["de", "du", "des", "d"];
+
+#[derive(Debug, Clone, Default)]
+pub struct ClauseVectorCache {
+    dim: Option<usize>,
+    entries: BTreeMap<ReqId, (String, Arc<[f32]>)>,
+}
+
+impl ClauseVectorCache {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[must_use]
+    pub const fn dimension(&self) -> Option<usize> {
+        self.dim
+    }
+
+    pub fn clear(&mut self) {
+        self.dim = None;
+        self.entries.clear();
+    }
+
+    #[must_use]
+    pub fn subset(&self, keep: &BTreeSet<ReqId>) -> Self {
+        let entries: BTreeMap<ReqId, (String, Arc<[f32]>)> = self
+            .entries
+            .iter()
+            .filter(|(req_id, _)| keep.contains(*req_id))
+            .map(|(req_id, (quote, vec))| (*req_id, (quote.clone(), Arc::clone(vec))))
+            .collect();
+        let dim = (!entries.is_empty()).then_some(self.dim).flatten();
+        Self { dim, entries }
+    }
+
+    pub fn merge_from(&mut self, other: &Self) {
+        let Some(other_dim) = other.dim else {
+            return;
+        };
+        if let Some(dim) = self.dim
+            && dim != other_dim
+        {
+            return;
+        }
+        self.dim = Some(other_dim);
+        for (req_id, (quote, vec)) in &other.entries {
+            if vec.len() != other_dim || !has_nonzero_norm(vec) {
+                continue;
+            }
+            if !self.entries.contains_key(req_id) && self.entries.len() >= MAX_CACHED_CLAUSES {
+                continue;
+            }
+            self.entries.insert(*req_id, (quote.clone(), Arc::clone(vec)));
+        }
+    }
+
+    fn get(&self, req_id: ReqId, quote: &str) -> Option<Arc<[f32]>> {
+        let (cached_quote, vec) = self.entries.get(&req_id)?;
+        (cached_quote == quote).then(|| Arc::clone(vec))
+    }
+
+    fn insert(&mut self, req_id: ReqId, quote: &str, vec: Arc<[f32]>) {
+        if !has_nonzero_norm(&vec) {
+            return;
+        }
+        if let Some(dim) = self.dim
+            && vec.len() != dim
+        {
+            return;
+        }
+        if !self.entries.contains_key(&req_id) && self.entries.len() >= MAX_CACHED_CLAUSES {
+            return;
+        }
+        self.dim = Some(vec.len());
+        self.entries.insert(req_id, (quote.to_owned(), vec));
+    }
+}
 
 /// Acronyms that name the tender itself.
 const FRAMING_ACRONYMS: &[&str] = &["rfp", "itt", "rfq", "itb"];
@@ -144,6 +234,8 @@ struct Word {
     root: String,
     /// Written as an acronym or with a digit.
     exact: bool,
+    /// Followed by an apostrophe (such as French `d'`).
+    elided: bool,
     /// Punctuation that ends a part of the sentence follows.
     ends_part: bool,
 }
@@ -182,6 +274,7 @@ fn read_words(text: &str) -> Vec<Word> {
             root: root(&lower),
             lower,
             exact: digit || acronym,
+            elided: rest.starts_with(['\'', '\u{2019}']),
             // The full stop of "1.5" ends nothing.
             ends_part: rest.starts_with([',', ';', ':', '?', '!', '.']) && next.is_none_or(char::is_whitespace),
         });
@@ -273,6 +366,7 @@ struct Asked {
     exact: Vec<String>,
     sequence: Vec<Option<Term>>,
     content: BTreeSet<String>,
+    doc_kinds: BTreeMap<String, BTreeSet<Term>>,
 }
 
 fn read_question(question: &str) -> Asked {
@@ -284,6 +378,7 @@ fn read_question(question: &str) -> Asked {
         exact: Vec::new(),
         sequence: Vec::new(),
         content: content_words(question).into_iter().collect(),
+        doc_kinds: doc_kinds(&text, &units, false),
     };
     let mut named = false;
     let mut qualifies = false;
@@ -329,7 +424,7 @@ struct Clause<'s> {
     req: &'s Requirement,
     holds: BTreeSet<Term>,
     literal_roots: BTreeSet<Term>,
-    compound_doc_kinds: BTreeMap<String, BTreeSet<Term>>,
+    doc_kinds: BTreeMap<String, BTreeSet<Term>>,
     words: Vec<String>,
     content: BTreeSet<String>,
     sequence: Vec<Option<Term>>,
@@ -366,23 +461,15 @@ fn read_clause(req: &Requirement) -> Clause<'_> {
     let text = read_words(quote);
     let units = read_units(&text);
     let mut compound_kind_words = BTreeSet::new();
-    let mut compound_doc_kinds: BTreeMap<String, BTreeSet<Term>> = BTreeMap::new();
+    let doc_kinds = doc_kinds(&text, &units, true);
     for unit in &units {
         if let Some(Term::Concept(at)) = unit.term
             && unit.to - unit.from > 1
             && let Some(concept) = CONCEPTS.get(at)
+            && !concept.broader.is_empty()
         {
-            if !concept.broader.is_empty() {
-                let stop = if concept.keep_head { unit.to.saturating_sub(1) } else { unit.to };
-                compound_kind_words.extend(unit.from..stop);
-            }
-            if !concept.keep_head {
-                for word in text.get(unit.from..unit.to).unwrap_or_default() {
-                    if is_document_noun(&word.lower) {
-                        compound_doc_kinds.entry(word.root.clone()).or_default().insert(Term::Concept(at));
-                    }
-                }
-            }
+            let stop = if concept.keep_head { unit.to.saturating_sub(1) } else { unit.to };
+            compound_kind_words.extend(unit.from..stop);
         }
     }
     let sequence: Vec<Option<Term>> = units.into_iter().map(|unit| unit.term).collect();
@@ -410,23 +497,69 @@ fn read_clause(req: &Requirement) -> Clause<'_> {
         req,
         holds,
         literal_roots,
-        compound_doc_kinds,
+        doc_kinds,
         words: text.into_iter().map(|word| word.lower).collect(),
         content: content_words(quote).into_iter().collect(),
         sequence,
     }
 }
 
-/// The terms that name the kind of `document` wherever it stands: up to three right before it,
-/// back to the first word without meaning, number or detail.
-fn kinds_of<'t>(sequence: &'t [Option<Term>], document: &Term) -> BTreeSet<&'t Term> {
-    let mut kinds = BTreeSet::new();
-    for (at, _) in sequence.iter().enumerate().filter(|(_, term)| term.as_ref() == Some(document)) {
-        let before = sequence.get(..at).unwrap_or_default().iter().rev().take(3);
-        kinds.extend(before.map_while(Option::as_ref).take_while(|term| match term {
-            Term::Root(word) => !word.chars().any(|c| c.is_ascii_digit()),
-            Term::Concept(_) => !term.role().is_detail(),
-        }));
+fn is_kind_term(term: &Term) -> bool {
+    match term {
+        Term::Root(word) => !word.chars().any(|c| c.is_ascii_digit()),
+        Term::Concept(_) => !term.role().is_detail(),
+    }
+}
+
+fn doc_kinds(text: &[Word], units: &[Unit], include_compound: bool) -> BTreeMap<String, BTreeSet<Term>> {
+    let mut kinds: BTreeMap<String, BTreeSet<Term>> = BTreeMap::new();
+    for (at, unit) in units.iter().enumerate() {
+        match &unit.term {
+            Some(Term::Root(doc)) if DOCUMENT_ROOTS.contains(doc) => {
+                let before = units.get(..at).unwrap_or_default().iter().rev().take(3);
+                let pre = before.map_while(|u| u.term.as_ref()).take_while(|term| is_kind_term(term));
+                kinds.entry(doc.clone()).or_default().extend(pre.cloned());
+                let doc_ends_part = text.get(unit.from..unit.to).and_then(<[_]>::last).is_some_and(|w| w.ends_part);
+                if !doc_ends_part
+                    && let Some(prep) = units.get(at + 1)
+                    && prep.term.is_none()
+                    && prep.to == prep.from + 1
+                    && let Some(prep_word) = text.get(prep.from)
+                    && FRENCH_GENITIVE.contains(&prep_word.lower.as_str())
+                    && (prep_word.lower != "d" || prep_word.elided)
+                    && !prep_word.ends_part
+                {
+                    let mut entry = BTreeSet::new();
+                    for after in units.get(at + 2..).unwrap_or_default().iter().take(3) {
+                        let Some(term) = &after.term else {
+                            break;
+                        };
+                        if !is_kind_term(term) {
+                            break;
+                        }
+                        entry.insert(term.clone());
+                        if text.get(after.from..after.to).and_then(<[_]>::last).is_some_and(|w| w.ends_part) {
+                            break;
+                        }
+                    }
+                    if !entry.is_empty() {
+                        kinds.entry(doc.clone()).or_default().extend(entry);
+                    }
+                }
+            }
+            Some(Term::Concept(at_c))
+                if include_compound
+                    && unit.to - unit.from > 1
+                    && CONCEPTS.get(*at_c).is_some_and(|concept| !concept.keep_head) =>
+            {
+                for word in text.get(unit.from..unit.to).unwrap_or_default() {
+                    if is_document_noun(&word.lower) {
+                        kinds.entry(word.root.clone()).or_default().insert(Term::Concept(*at_c));
+                    }
+                }
+            }
+            _ => {}
+        }
     }
     kinds
 }
@@ -442,16 +575,14 @@ fn other_kind(asked: &Asked, clause: &Clause<'_>) -> bool {
         if !DOCUMENT_ROOTS.contains(word) {
             return false;
         }
-        let compound_named = clause.compound_doc_kinds.get(word);
-        if !clause.holds.contains(term) && compound_named.is_none() {
+        let named = clause.doc_kinds.get(word);
+        if !clause.holds.contains(term) && named.is_none() {
             return false;
         }
-        let wanted = kinds_of(&asked.sequence, term);
-        let mut named = kinds_of(&clause.sequence, term);
-        if let Some(extra) = compound_named {
-            named.extend(extra.iter());
-        }
-        !wanted.iter().all(|kind| clause.holds.contains(*kind)) && !named.iter().all(|kind| wanted.contains(*kind))
+        let wanted = asked.doc_kinds.get(word);
+        let wanted_in_clause = wanted.is_none_or(|set| set.iter().all(|kind| clause.holds.contains(kind)));
+        let named_in_wanted = named.is_none_or(|set| set.iter().all(|kind| wanted.is_some_and(|w| w.contains(kind))));
+        !wanted_in_clause && !named_in_wanted
     })
 }
 
@@ -507,6 +638,14 @@ fn passes_hard_gates(asked: &Asked, clause: &Clause<'_>) -> bool {
     asked.exact.iter().all(|word| clause.words.contains(word))
         && asked.required_terms.iter().all(|required| clause.holds.contains(required))
         && !other_kind(asked, clause)
+}
+
+fn has_nonzero_norm(v: &[f32]) -> bool {
+    if v.is_empty() || !v.iter().all(|x| x.is_finite()) {
+        return false;
+    }
+    let norm: f64 = v.iter().map(|&x| f64::from(x) * f64::from(x)).sum();
+    norm > 0.0 && norm.is_finite()
 }
 
 fn cosine_similarity(a: &[f32], b: &[f32]) -> Option<f64> {
@@ -567,6 +706,7 @@ fn semantic_match<'s>(
     state: &'s TenderState,
     question: &str,
     embedder: &dyn Embedder,
+    mut cache: Option<&mut ClauseVectorCache>,
 ) -> Option<(&'s Requirement, Confidence)> {
     let asked = read_question(question);
     if asked.terms.is_empty() {
@@ -582,14 +722,67 @@ fn semantic_match<'s>(
     if clauses.is_empty() {
         return None;
     }
-    let mut texts: Vec<&str> = Vec::with_capacity(clauses.len() + 1);
+    let mut cached_vecs: Vec<Option<Arc<[f32]>>> = vec![None; clauses.len()];
+    let mut miss_indices: Vec<usize> = Vec::new();
+    for (idx, clause) in clauses.iter().enumerate() {
+        let hit = cache.as_deref().and_then(|c| c.get(clause.req.req_id, clause.req.quote.as_str()));
+        if hit.is_some() {
+            if let Some(slot) = cached_vecs.get_mut(idx) {
+                *slot = hit;
+            }
+        } else {
+            miss_indices.push(idx);
+        }
+    }
+    let mut texts: Vec<&str> = Vec::with_capacity(miss_indices.len() + 1);
     texts.push(question);
-    texts.extend(clauses.iter().map(|clause| clause.req.quote.as_str()));
+    for &idx in &miss_indices {
+        if let Some(clause) = clauses.get(idx) {
+            texts.push(clause.req.quote.as_str());
+        }
+    }
     let vectors = embed_in_batches(embedder, &texts)?;
-    let (question_vec, clause_vecs) = vectors.split_first()?;
+    let (question_vec, new_clause_vecs) = vectors.split_first()?;
+    if !has_nonzero_norm(question_vec) || new_clause_vecs.len() != miss_indices.len() {
+        return None;
+    }
+    if let Some(c) = cache.as_deref()
+        && let Some(cached_dim) = c.dim
+        && question_vec.len() != cached_dim
+        && miss_indices.len() < clauses.len()
+    {
+        return None;
+    }
+    let expected_dim = question_vec.len();
+    for vec in new_clause_vecs {
+        if vec.len() != expected_dim || !has_nonzero_norm(vec) {
+            return None;
+        }
+    }
+    if let Some(c) = cache.as_deref_mut()
+        && let Some(cached_dim) = c.dim
+        && expected_dim != cached_dim
+    {
+        c.clear();
+    }
+    let mut resolved: Vec<Arc<[f32]>> = Vec::with_capacity(clauses.len());
+    for (&idx, vec) in miss_indices.iter().zip(new_clause_vecs) {
+        let arc_vec: Arc<[f32]> = Arc::from(vec.as_slice());
+        if let Some(slot) = cached_vecs.get_mut(idx) {
+            *slot = Some(Arc::clone(&arc_vec));
+        }
+        if let Some(c) = cache.as_deref_mut()
+            && let Some(clause) = clauses.get(idx)
+        {
+            c.insert(clause.req.req_id, clause.req.quote.as_str(), arc_vec);
+        }
+    }
+    for slot in cached_vecs {
+        resolved.push(slot?);
+    }
     let mut ranked: Vec<(&Clause<'_>, f64)> = clauses
         .iter()
-        .zip(clause_vecs)
+        .zip(&resolved)
         .map(|(clause, vec)| Some((clause, cosine_similarity(question_vec, vec)?)))
         .collect::<Option<Vec<_>>>()?;
     ranked.sort_by(|(a, sim_a), (b, sim_b)| {
@@ -682,12 +875,13 @@ pub(crate) fn best_match<'s>(state: &'s TenderState, question: &str) -> Option<(
     Some((best.req, if certain { Confidence::High } else { Confidence::Low }))
 }
 
-pub(crate) fn best_match_with_embedder<'s>(
+pub(crate) fn best_match_with_embedder_cached<'s>(
     state: &'s TenderState,
     question: &str,
     embedder: Option<&dyn Embedder>,
+    cache: Option<&mut ClauseVectorCache>,
 ) -> Option<(&'s Requirement, Confidence)> {
-    best_match(state, question).or_else(|| embedder.and_then(|e| semantic_match(state, question, e)))
+    best_match(state, question).or_else(|| embedder.and_then(|e| semantic_match(state, question, e, cache)))
 }
 
 #[cfg(test)]

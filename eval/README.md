@@ -12,6 +12,7 @@ cargo run -p kotev-eval -- --set full --report eval.json     # every release
 cargo run -p kotev-eval -- --set full --golden /secure/golden  # real tenders kept outside the repository
 LLAMA_API_KEY=<session-key> cargo run --release -p kotev-eval -- --set full --llama-url http://127.0.0.1:8089
 LLAMA_API_KEY=<session-key> cargo run --release -p kotev-eval -- --set full --embed-url http://127.0.0.1:18090
+LLAMA_API_KEY=<session-key> cargo run --release -p kotev-eval -- --set full --embed-url http://127.0.0.1:18090 --no-embed-cache
 cargo test -p kotev-eval                                     # the smoke set as a regression test
 ```
 
@@ -60,11 +61,11 @@ specification gives them no number.
    publishes a manifest that claims the status with the evidence. The domain refuses a "met"
    without unexpired evidence, so "met" is earned the way it is in the product. Evidence for a
    requirement the engine did not extract has nowhere to go.
-5. Each question is asked in its own words through the sectionaliser's `answer`, on `asked_on`.
+5. Each question is asked in its own words through the sectionaliser's `answer_with_embedder_cached`, on `asked_on`.
 
 No model runs by default: the classifier uses its keyword fallback, which is what the product
-does when no local model is available and what CI can run today. `run::run_tender` takes an
-`Option<&dyn TextGenerator>`; a real local model plugs in there unchanged.
+does when no local model is available and what CI can run today. `run::run_tender_with_options`
+takes an `Option<&dyn TextGenerator>`, an `Option<&dyn Embedder>`, and `use_embed_cache`.
 
 ## How each score is defined
 
@@ -495,7 +496,14 @@ overall **`79/81` (`97.5%`)**, `answers_95ci=[91.4%, 99.3%]`, `macro_f1=68.1%`, 
 `ece=0.6253`, **PASS (exit 0)**, `calls=60 texts=460 ok=60 errors=0`, embedder `total_ms` median
 `103,628 ms` (range `70,908–189,201 ms`), `run_ms` median `103,932 ms` (range `71,204–189,629 ms`;
 2.67× spread under heavy shared host load, so latency is indicative/inconclusive pending idle
-`G-19` runs).
+`G-19` runs). With the bounded per-tender `ClauseVectorCache` enabled by default
+([ADR-0101](../docs/adr/ADR-0101-bounded-clause-vector-cache-and-unified-doc-kind-gating.md);
+disable with `--no-embed-cache`), 5 alternating A/B pairs on `i7-1355U` (shared host load
+`9.40–22.56`, RSS paged `773.3 → 374.7–413.7 MiB` in pairs 3–5) produced identical `79/81`
+(`t03 24/26`, `0` CWM, `0` errors) scores on every run: uncached `calls=60 texts=460` median
+`total_ms` `145,185 ms` (`126,633–482,157 ms`) dropped to cached `calls=25 texts=147` (`-58.3%`
+calls, `-68.0%` texts) median `40,971 ms` (`33,129–171,995 ms`, `3.54×` faster median,
+`2.78×–3.82×` across all 5 pairs; idle latency remains inconclusive pending `G-19`).
 `t01` and `t02` have zero missed answers in `eval/tests/smoke.rs` (`KNOWN` is empty).
 
 Caveat: `t01`, `t02`, and `t03` have all now been read during rule development, so none is held
@@ -506,7 +514,7 @@ out. The non-golden checks score:
 | Own-words questions (`crates/kotev-sectionalizer/tests/own_words.rs`) | 40/53 | 41/53 | 44/53 (`substation` 23/26, `hospital` 21/27) |
 | Decoys of the same file refused | 26/26 | 26/26 | 26/26 |
 | Extra decoys over t01 and t02 refused (`eval/tests/decoys.rs`, zero-model) | 57/60 | 57/60 | 57/60 |
-| Extra decoys over t01 and t02 refused (live `bge-m3` `--embed-url`) | — | — | 57/60 (`0` new leaks, `0` CWM, `calls=187 texts=1453 errors=0`) |
+| Extra decoys over t01 and t02 refused (live `bge-m3` `--embed-url`, uncached / cached) | — | — | 57/60 (`0` new leaks, `0` CWM; uncached `calls=187 texts=1453`, cached `calls=41 texts=125`) |
 
 ### External open-access World Bank tenders (kept outside git)
 

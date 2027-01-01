@@ -85,13 +85,24 @@ pub fn evaluate_with_embedder(
     model: Option<&dyn TextGenerator>,
     embedder: Option<&dyn Embedder>,
 ) -> Result<Report, EvalError> {
+    evaluate_with_options(dir, set, model, embedder, true)
+}
+
+/// Reads the golden tenders of `set` in `dir` with explicit control over per-tender clause-embedding caching.
+pub fn evaluate_with_options(
+    dir: &Path,
+    set: Set,
+    model: Option<&dyn TextGenerator>,
+    embedder: Option<&dyn Embedder>,
+    use_embed_cache: bool,
+) -> Result<Report, EvalError> {
     let tenders = golden::load_set(dir, set)?;
     if tenders.is_empty() {
         return Err(EvalError::EmptySet);
     }
     let mut scored = Vec::new();
     for tender in &tenders {
-        let observed = run::run_tender_with_embedder(tender, model, embedder)
+        let observed = run::run_tender_with_options(tender, model, embedder, use_embed_cache)
             .map_err(|error| EvalError::Run { tender: tender.id.clone(), error })?;
         scored.push(score::score(tender, &observed));
     }

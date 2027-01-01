@@ -16,7 +16,8 @@ use kotev_domain::state::TenderState;
 use kotev_domain::tender::{Confidence, EvidenceRef, PageNo, Requirement, RequirementStatus, Score};
 use kotev_domain::time::PlainDate;
 
-use crate::matching::best_match_with_embedder;
+pub use crate::matching::ClauseVectorCache;
+use crate::matching::best_match_with_embedder_cached;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Question<'a> {
@@ -80,12 +81,24 @@ pub fn answer_with_embedder(
     today: PlainDate,
     embedder: Option<&dyn Embedder>,
 ) -> Answer {
+    answer_with_embedder_cached(state, question, today, embedder, None)
+}
+
+/// Answers a question from the tender's state on `today`, reusing caller-scoped clause vectors
+/// across questions while preserving every hard refusal gate and the low-confidence cap.
+pub fn answer_with_embedder_cached(
+    state: &TenderState,
+    question: Question<'_>,
+    today: PlainDate,
+    embedder: Option<&dyn Embedder>,
+    cache: Option<&mut ClauseVectorCache>,
+) -> Answer {
     match question {
         Question::Requirement(req_id) => state
             .requirements
             .get(&req_id)
             .map_or_else(Answer::not_found, |req| from_requirement(req, today, Confidence::High)),
-        Question::Text(text) => match best_match_with_embedder(state, text, embedder) {
+        Question::Text(text) => match best_match_with_embedder_cached(state, text, embedder, cache) {
             Some((req, match_confidence)) => from_requirement(req, today, match_confidence),
             None => Answer::not_found(),
         },

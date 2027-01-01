@@ -29,6 +29,8 @@ nd = "nd"
 etender = "etender"
 # Nigeria's National Identification Number.
 nin = "nin"
+# Stem root unifying UK/US licence, licences, license, licenses, licensed, and licensing (roots.rs).
+licens = "licens"
 # "certi-\nfication": the same line-end hyphenation, in the evaluation harness's own tests.
 certi = "certi"
 # "look-alikes".

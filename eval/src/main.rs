@@ -1,4 +1,4 @@
-//! `kotev-eval --set smoke|full [--report <file.json>] [--golden <dir>] [--llama-url <http://127.0.0.1:PORT>] [--embed-url <http://127.0.0.1:PORT>] [--llama-timeout-secs <N>] [--verify-model <file.gguf>]`
+//! `kotev-eval --set smoke|full [--report <file.json>] [--golden <dir>] [--llama-url <http://127.0.0.1:PORT>] [--embed-url <http://127.0.0.1:PORT>] [--no-embed-cache] [--llama-timeout-secs <N>] [--verify-model <file.gguf>]`
 //!
 //! Runs a golden set through the engine, prints a table per tender and overall, writes the JSON
 //! report when asked, and exits 0 when every target is met, 1 when one is missed, and 2 when the
@@ -18,9 +18,9 @@ use kotev_ai::{API_KEY_ENV, ApiKey, LlamaClient, ModelRole, Tier, model_for, ver
 use kotev_app::ports::{Embedder, GenerationRequest, PortResult, TextGenerator};
 use kotev_eval::golden::Set;
 use kotev_eval::score::{MissReason, Ratio, Scores, Target, TenderScore};
-use kotev_eval::{Report, evaluate_with_embedder};
+use kotev_eval::{Report, evaluate_with_options};
 
-const USAGE: &str = "usage: kotev-eval --set smoke|full [--report <file.json>] [--golden <dir>] [--llama-url <http://127.0.0.1:PORT>] [--embed-url <http://127.0.0.1:PORT>] [--llama-timeout-secs <N>] [--verify-model <file.gguf>]";
+const USAGE: &str = "usage: kotev-eval --set smoke|full [--report <file.json>] [--golden <dir>] [--llama-url <http://127.0.0.1:PORT>] [--embed-url <http://127.0.0.1:PORT>] [--no-embed-cache] [--llama-timeout-secs <N>] [--verify-model <file.gguf>]";
 const DEFAULT_LLAMA_TIMEOUT_SECS: u64 = 60;
 
 struct Args {
@@ -29,6 +29,7 @@ struct Args {
     golden: PathBuf,
     llama_url: Option<String>,
     embed_url: Option<String>,
+    use_embed_cache: bool,
     llama_timeout_secs: u64,
     verify_model: Option<PathBuf>,
 }
@@ -36,8 +37,13 @@ struct Args {
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let (mut set, mut report, mut golden, mut llama_url, mut embed_url, mut verify_model) =
         (None, None, None, None, None, None);
+    let mut use_embed_cache = true;
     let mut llama_timeout_secs = DEFAULT_LLAMA_TIMEOUT_SECS;
     while let Some(flag) = args.next() {
+        if flag == "--no-embed-cache" {
+            use_embed_cache = false;
+            continue;
+        }
         let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
             "--set" => {
@@ -69,6 +75,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         golden: golden.unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/golden"))),
         llama_url,
         embed_url,
+        use_embed_cache,
         llama_timeout_secs,
         verify_model,
     })
@@ -198,7 +205,7 @@ fn main() -> ExitCode {
     let generator: Option<&dyn TextGenerator> = model.as_ref().map(|m| m as &dyn TextGenerator);
     let emb: Option<&dyn Embedder> = embedder.as_ref().map(|e| e as &dyn Embedder);
     let started = Instant::now();
-    let report = match evaluate_with_embedder(&args.golden, args.set, generator, emb) {
+    let report = match evaluate_with_options(&args.golden, args.set, generator, emb, args.use_embed_cache) {
         Ok(report) => report,
         Err(error) => {
             eprintln!("{error}");
@@ -218,7 +225,8 @@ fn main() -> ExitCode {
     }
     if let Some(stats) = &embedder {
         println!(
-            "kotev-eval: embedder calls={} texts={} ok={} errors={} total_ms={} run_ms={elapsed_ms}",
+            "kotev-eval: embedder cache={} calls={} texts={} ok={} errors={} total_ms={} run_ms={elapsed_ms}",
+            if args.use_embed_cache { "on" } else { "off" },
             stats.calls.load(Ordering::Relaxed),
             stats.texts.load(Ordering::Relaxed),
             stats.ok.load(Ordering::Relaxed),
