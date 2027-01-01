@@ -14,7 +14,7 @@
 //!    assembles the `RequirementsExtracted` event body.
 //! 3. [`draft_tender_record`] proposes deadlines and the submission method for the Authority (FR-05).
 //! 4. [`diff_addendum`] compares a re-run over an addendum with the live requirements (FR-06).
-//! 5. [`answer`] answers "how did you address this requirement?" (FR-97).
+//! 5. [`answer`] and [`answer_with_embedder`] answer "how did you address this requirement?" (FR-97).
 //!
 //! The crate performs no I/O. Parsed pages, the model and identifiers arrive through the ports in
 //! `kotev_app::ports`.

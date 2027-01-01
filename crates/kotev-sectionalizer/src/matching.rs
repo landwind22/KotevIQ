@@ -25,6 +25,9 @@
 //!
 //! Only a question whose every content word stands in the clause is matched at high confidence. A
 //! match that rests on a synonym or a word root is always low, and so marked for review.
+//!
+//! When rules return `None` and a local embedder is supplied, the fallback ranks only clauses that
+//! already pass every hard refusal gate above and accepts a winner solely at low confidence.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::LazyLock;
@@ -52,11 +55,8 @@ const QUALIFYING: f64 = 0.5;
 const PHRASE_REACH: usize = 2;
 /// How many words without meaning may stand between two words of a vocabulary phrase.
 const MAX_GAP: usize = 3;
-/// Minimum cosine similarity for the semantic fallback to propose a clause.
 const SEMANTIC_MIN_SCORE: f64 = 0.62;
-/// Minimum cosine gap over the runner-up for the semantic fallback to accept a single clause.
 const SEMANTIC_MIN_MARGIN: f64 = 0.06;
-/// Any look-alike clause within this cosine distance blocks semantic selection.
 const SEMANTIC_LOOK_ALIKE_WINDOW: f64 = 0.10;
 const MAX_EMBED_TEXTS: usize = 8;
 const MAX_EMBED_BYTES: usize = 6_000;
@@ -328,16 +328,14 @@ fn read_question(question: &str) -> Asked {
 
 struct Clause<'s> {
     req: &'s Requirement,
-    /// Every concept the clause names, with the wider ones, and every standalone word root.
     holds: BTreeSet<Term>,
-    /// Every word root in the clause, including modifier words inside multi-word `kind_of` phrases.
-    raw_roots: BTreeSet<Term>,
+    literal_roots: BTreeSet<Term>,
     words: Vec<String>,
     content: BTreeSet<String>,
     sequence: Vec<Option<Term>>,
 }
 
-fn insert_ocr_joined_terms(text: &[Word], holds: &mut BTreeSet<Term>, raw_roots: &mut BTreeSet<Term>) {
+fn insert_ocr_joined_terms(text: &[Word], holds: &mut BTreeSet<Term>, literal_roots: &mut BTreeSet<Term>) {
     for pair in text.windows(2) {
         if !pair[0].ends_part
             && !pair[0].is_light()
@@ -348,7 +346,7 @@ fn insert_ocr_joined_terms(text: &[Word], holds: &mut BTreeSet<Term>, raw_roots:
             let joined = format!("{}{}", pair[0].lower, pair[1].lower);
             if joined.chars().count() >= 6 {
                 let r = root(&joined);
-                raw_roots.insert(Term::Root(r.clone()));
+                literal_roots.insert(Term::Root(r.clone()));
                 holds.insert(Term::Root(r.clone()));
                 if let Some(phrases) = VOCABULARY.by_first.get(&r) {
                     for phrase in phrases.iter().filter(|p| p.roots.len() == 1 && p.roots[0] == r) {
@@ -384,14 +382,14 @@ fn read_clause(req: &Requirement) -> Clause<'_> {
     });
     let wider: Vec<Term> = wider.flatten().map(|at| Term::Concept(*at)).collect();
     holds.extend(wider);
-    let mut raw_roots: BTreeSet<Term> = text.iter().map(|word| Term::Root(word.root.clone())).collect();
+    let mut literal_roots: BTreeSet<Term> = text.iter().map(|word| Term::Root(word.root.clone())).collect();
     holds.extend(
         text.iter()
             .enumerate()
             .filter(|(idx, _)| !compound_kind_words.contains(idx))
             .map(|(_, word)| Term::Root(word.root.clone())),
     );
-    insert_ocr_joined_terms(&text, &mut holds, &mut raw_roots);
+    insert_ocr_joined_terms(&text, &mut holds, &mut literal_roots);
     // The requirement's own flags answer "are we thrown out without it?" and "is it optional?".
     let known = [(REJECTED, req.pass_fail), (OPTIONAL, !req.mandatory), (QUANTITY, states_a_number(&text))];
     holds.extend(
@@ -400,7 +398,7 @@ fn read_clause(req: &Requirement) -> Clause<'_> {
     Clause {
         req,
         holds,
-        raw_roots,
+        literal_roots,
         words: text.into_iter().map(|word| word.lower).collect(),
         content: content_words(quote).into_iter().collect(),
         sequence,
@@ -639,7 +637,7 @@ pub(crate) fn best_match<'s>(state: &'s TenderState, question: &str) -> Option<(
             .terms
             .iter()
             .filter(|a| clause.holds.contains(&a.term))
-            .all(|a| a.words.iter().all(|w| clause.raw_roots.contains(w)))
+            .all(|a| a.words.iter().all(|w| clause.literal_roots.contains(w)))
     };
     if (!own_words(best) && (!rivals.is_empty() || close_rivals.iter().any(|rival| own_words(rival))))
         || rivals.iter().any(|rival| look_alike(best, rival) || !own_words(rival))
@@ -650,7 +648,6 @@ pub(crate) fn best_match<'s>(state: &'s TenderState, question: &str) -> Option<(
     Some((best.req, if certain { Confidence::High } else { Confidence::Low }))
 }
 
-/// Runs rule matching first and only falls back to gated semantic matching when rules return `None`.
 pub(crate) fn best_match_with_embedder<'s>(
     state: &'s TenderState,
     question: &str,

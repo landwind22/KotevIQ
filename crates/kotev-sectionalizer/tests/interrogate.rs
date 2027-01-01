@@ -470,7 +470,6 @@ fn fr_97_hybrid_fallback_resolves_paraphrase_at_low_confidence() {
         met(requirement(1, "4.1", 3, "The supplier shall maintain an accredited calibration laboratory.")),
         met(requirement(2, "4.2", 4, "The supplier shall publish quarterly community newsletters.")),
     ]);
-    // Rules return None for "metrology lab" vs "calibration laboratory".
     assert_eq!(asked(&s, "Who maintains the metrology lab?"), NOT_FOUND);
     let emb = StubEmbedder::returning(vec![vec![1.0, 0.0], vec![0.9, 0.1], vec![0.1, 0.9]]);
     let reply = ask_hybrid(&s, "Who maintains the metrology lab?", &emb);
@@ -503,11 +502,9 @@ fn uc_14_hybrid_refuses_close_margin_and_look_alike_rivals() {
         met(requirement(1, "4.1", 3, "The Contractor shall maintain facility alpha.")),
         met(requirement(2, "4.2", 4, "The Contractor shall maintain facility beta.")),
     ]);
-    // Margin < 0.06 (0.80 vs 0.76) -> refused.
     let close = StubEmbedder::returning(vec![vec![1.0, 0.0], vec![0.80, 0.60], vec![0.76, 0.649_92]]);
     assert_eq!(ask_hybrid(&s, "Which depot stays open?", &close), NOT_FOUND);
 
-    // Look-alike clauses within 0.10 cosine window -> refused.
     let look_alike = state(vec![
         met(requirement(1, "5.1", 4, "The Supplier must hold ISO 27001 certification for hosting.")),
         met(requirement(2, "5.2", 4, "The Supplier must hold ISO 22301 certification for hosting.")),
@@ -520,13 +517,13 @@ fn uc_14_hybrid_refuses_close_margin_and_look_alike_rivals() {
 fn uc_14_hybrid_degrades_to_not_found_on_error_or_malformed_vectors() {
     let s = state(vec![met(requirement(1, "4.1", 3, "The supplier shall maintain a workshop."))]);
     let cases = [
-        StubEmbedder::failing(),
-        StubEmbedder::returning(vec![vec![1.0, 0.0]]), // wrong vector count
-        StubEmbedder::returning(vec![vec![1.0, 0.0], vec![1.0]]), // mismatched dimension
-        StubEmbedder::returning(vec![vec![f32::NAN, 0.0], vec![1.0, 0.0]]), // non-finite
-        StubEmbedder::returning(vec![vec![0.0, 0.0], vec![1.0, 0.0]]), // zero norm
+        ("offline", StubEmbedder::failing()),
+        ("wrong-count", StubEmbedder::returning(vec![vec![1.0, 0.0]])),
+        ("dim-mismatch", StubEmbedder::returning(vec![vec![1.0, 0.0], vec![1.0]])),
+        ("non-finite", StubEmbedder::returning(vec![vec![f32::NAN, 0.0], vec![1.0, 0.0]])),
+        ("zero-norm", StubEmbedder::returning(vec![vec![0.0, 0.0], vec![1.0, 0.0]])),
     ];
-    for emb in &cases {
-        assert_eq!(ask_hybrid(&s, "Who runs the depot?", emb), NOT_FOUND);
+    for (label, emb) in &cases {
+        assert_eq!(ask_hybrid(&s, "Who runs the depot?", emb), NOT_FOUND, "{label}");
     }
 }

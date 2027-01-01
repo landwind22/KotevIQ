@@ -1,4 +1,4 @@
-//! CLI tests for `kotev-eval --llama-url` loopback enforcement and request counting.
+//! CLI tests for `kotev-eval --llama-url` and `--embed-url` loopback enforcement and request counting.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
 
 use std::io::{Read as _, Write as _};

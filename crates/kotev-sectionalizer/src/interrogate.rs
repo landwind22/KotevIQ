@@ -2,7 +2,8 @@
 //!
 //! The answer has four fields: status, source (clause and page), evidence and confidence. Status
 //! comes from tender state and its scoring rule (C-04), never from a model. A free-text question
-//! is matched to a requirement by rules: the [`matching`](crate::matching) module says how. A
+//! is matched to a requirement by rules first, with an optional gated local-embedding fallback
+//! capped at low confidence: the [`matching`](crate::matching) module says how. A
 //! question that matches nothing is a decoy and gets "not found". So does a question that two
 //! clauses fit equally well: a status read from either would be a guess.
 //!

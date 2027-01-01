@@ -10,7 +10,7 @@
 //!    evidence. The domain refuses a "met" without unexpired evidence, so "met" is earned here
 //!    exactly as it is in the product. Evidence for a requirement the engine did not extract has
 //!    nowhere to go and is not attached.
-//! 5. Each golden question is asked in the asker's own words through `answer`, on `asked_on`.
+//! 5. Each golden question is asked in the asker's own words through `answer_with_embedder`, on `asked_on`.
 
 use std::collections::BTreeMap;
 
