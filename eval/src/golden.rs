@@ -10,9 +10,9 @@ use std::io;
 use std::ops::Range;
 use std::path::Path;
 
-use kotev_app::ports::ParsedPage;
+use kotev_app::ports::{DocumentParser, OcrProvenance, ParsedPage, PortErrorKind};
 use kotev_domain::org::Department;
-use kotev_domain::tender::PageNo;
+use kotev_domain::tender::{PageNo, ReadabilityReport};
 use kotev_domain::time::PlainDate;
 use kotev_sectionalizer::AddendumScope;
 use serde::Deserialize;
@@ -47,12 +47,25 @@ pub struct GoldenTender {
     pub requirements: Vec<Reference>,
     pub evidence: Vec<Holding>,
     pub questions: Vec<GoldenQuestion>,
+    pub table_checks: Vec<TableCheck>,
+}
+
+/// An expected Markdown pipe-table row to verify OCR table reconstruction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableCheck {
+    pub id: String,
+    pub document: usize,
+    pub page: PageNo,
+    pub cells: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GoldenDocument {
     pub id: String,
     pub kind: GoldenDocKind,
+    pub from_file: bool,
+    pub readability: ReadabilityReport,
+    pub ocr_provenance: Option<OcrProvenance>,
     pub pages: Vec<ParsedPage>,
 }
 
@@ -220,6 +233,14 @@ pub enum Problem {
     ExpectDisagreesWithEvidence { expected: ExpectedStatus, implied: ExpectedStatus },
     #[error("the tender needs at least one mandatory requirement, one decoy and one other question")]
     TooFewCases,
+    #[error("document file path must be a relative path inside the tender folder")]
+    InvalidDocumentPath,
+    #[error("a document with file cannot also list ocr_pages")]
+    OcrPagesWithFile,
+    #[error("a document with file requires --worker or --worker-bin")]
+    WorkerRequired,
+    #[error("worker failed to parse document ({0:?})")]
+    WorkerParse(PortErrorKind),
 }
 
 #[derive(Deserialize)]
@@ -234,6 +255,17 @@ struct RawFile {
     evidence: Vec<Spanned<RawEvidence>>,
     #[serde(default)]
     question: Vec<Spanned<RawQuestion>>,
+    #[serde(default)]
+    table_check: Vec<Spanned<RawTableCheck>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTableCheck {
+    id: String,
+    document: String,
+    page: u32,
+    cells: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -268,6 +300,8 @@ enum RawScope {
 struct RawDocument {
     id: String,
     kind: RawKind,
+    #[serde(default)]
+    file: Option<String>,
     #[serde(default)]
     ocr_pages: Vec<u32>,
     amends: Option<String>,
@@ -330,6 +364,15 @@ pub type PageReader<'a> = dyn Fn(&str) -> Result<Vec<String>, (String, Problem)>
 /// Reads every golden tender in `dir` that belongs to `set`, sorted by folder name. Each
 /// sub-folder of `dir` is a tender; plain files beside them are ignored.
 pub fn load_set(dir: &Path, set: Set) -> Result<Vec<GoldenTender>, GoldenError> {
+    load_set_with_parser(dir, set, None)
+}
+
+/// Variant of [`load_set`] that parses `file = "..."` documents through `parser`.
+pub fn load_set_with_parser(
+    dir: &Path,
+    set: Set,
+    parser: Option<&dyn DocumentParser>,
+) -> Result<Vec<GoldenTender>, GoldenError> {
     let unreadable = |problem| GoldenError { tender: String::from("(golden folder)"), at: Location::Folder, problem };
     let entries = std::fs::read_dir(dir).map_err(|e| unreadable(Problem::Io(e.kind())))?;
     let mut folders = Vec::new();
@@ -342,7 +385,7 @@ pub fn load_set(dir: &Path, set: Set) -> Result<Vec<GoldenTender>, GoldenError> 
     folders.sort();
     let mut tenders = Vec::new();
     for folder in folders {
-        let tender = load_tender(&folder)?;
+        let tender = load_tender_with_parser(&folder, parser)?;
         if set == Set::Full || tender.smoke {
             tenders.push(tender);
         }
@@ -352,13 +395,21 @@ pub fn load_set(dir: &Path, set: Set) -> Result<Vec<GoldenTender>, GoldenError> 
 
 /// Reads one golden tender folder.
 pub fn load_tender(folder: &Path) -> Result<GoldenTender, GoldenError> {
+    load_tender_with_parser(folder, None)
+}
+
+/// Reads one golden tender folder, parsing `file = "..."` documents through `parser`.
+pub fn load_tender_with_parser(
+    folder: &Path,
+    parser: Option<&dyn DocumentParser>,
+) -> Result<GoldenTender, GoldenError> {
     let id = folder.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     let source = std::fs::read_to_string(folder.join(DATA_FILE)).map_err(|e| GoldenError {
         tender: id.clone(),
         at: Location::Line(1),
         problem: Problem::Io(e.kind()),
     })?;
-    parse(&id, &source, &|document| read_pages(&folder.join(document)))
+    parse_with_context(&id, &source, &|document| read_pages(&folder.join(document)), Some(folder), parser)
 }
 
 fn read_pages(dir: &Path) -> Result<Vec<String>, (String, Problem)> {
@@ -391,6 +442,16 @@ fn read_pages(dir: &Path) -> Result<Vec<String>, (String, Problem)> {
 
 /// Parses `golden.toml` source for the tender `id`, reading each document's pages through `pages`.
 pub fn parse(id: &str, source: &str, pages: &PageReader<'_>) -> Result<GoldenTender, GoldenError> {
+    parse_with_context(id, source, pages, None, None)
+}
+
+fn parse_with_context(
+    id: &str,
+    source: &str,
+    pages: &PageReader<'_>,
+    folder: Option<&Path>,
+    parser: Option<&dyn DocumentParser>,
+) -> Result<GoldenTender, GoldenError> {
     let p = Parser { id, source };
     let raw: RawFile = toml::from_str(source).map_err(|e| {
         let line = e.span().map_or(1, |span| p.line_of(&span));
@@ -406,7 +467,7 @@ pub fn parse(id: &str, source: &str, pages: &PageReader<'_>) -> Result<GoldenTen
 
     let mut documents = Vec::new();
     for spanned in raw.document {
-        let document = p.document(&spanned, &documents, pages)?;
+        let document = p.document(&spanned, &documents, pages, folder, parser)?;
         documents.push(document);
     }
     if !documents.iter().any(|d| d.kind == GoldenDocKind::Main) {
@@ -427,6 +488,7 @@ pub fn parse(id: &str, source: &str, pages: &PageReader<'_>) -> Result<GoldenTen
         requirements,
         evidence: Vec::new(),
         questions: Vec::new(),
+        table_checks: Vec::new(),
     };
     for spanned in raw.evidence {
         let holding = p.holding(&spanned, &golden)?;
@@ -435,6 +497,10 @@ pub fn parse(id: &str, source: &str, pages: &PageReader<'_>) -> Result<GoldenTen
     for spanned in raw.question {
         let question = p.question(&spanned, &golden)?;
         golden.questions.push(question);
+    }
+    for spanned in raw.table_check {
+        let check = p.table_check(&spanned, &golden)?;
+        golden.table_checks.push(check);
     }
 
     let has_mandatory = golden.requirements.iter().any(|r| r.mandatory);
@@ -473,6 +539,8 @@ impl Parser<'_> {
         spanned: &Spanned<RawDocument>,
         earlier: &[GoldenDocument],
         pages: &PageReader<'_>,
+        folder: Option<&Path>,
+        parser: Option<&dyn DocumentParser>,
     ) -> Result<GoldenDocument, GoldenError> {
         let (span, doc) = (spanned.span(), spanned.get_ref());
         if earlier.iter().any(|d| d.id == doc.id) {
@@ -494,6 +562,9 @@ impl Parser<'_> {
             },
             (RawKind::Addendum, _, _) => return Err(self.fail(&span, Problem::AddendumIncomplete)),
         };
+        if let Some(rel) = doc.file.as_deref() {
+            return self.document_from_file(&span, doc, kind, rel, folder, parser);
+        }
         let texts = pages(&doc.id)
             .map_err(|(entry, problem)| self.fail_at(Location::Pages { document: doc.id.clone(), entry }, problem))?;
         let ocr: BTreeSet<u32> = doc.ocr_pages.iter().copied().collect();
@@ -509,12 +580,77 @@ impl Parser<'_> {
                     heading_path: Vec::new(),
                     ocr_used: ocr.contains(&n),
                     ocr_confidence: None,
-                    page_kind: kotev_app::ports::PageKind::Native,
+                    page_kind: if ocr.contains(&n) {
+                        kotev_app::ports::PageKind::Scan
+                    } else {
+                        kotev_app::ports::PageKind::Native
+                    },
                     blocks: Vec::new(),
                 })
             })
             .collect();
-        Ok(GoldenDocument { id: doc.id.clone(), kind, pages })
+        Ok(GoldenDocument {
+            id: doc.id.clone(),
+            kind,
+            from_file: false,
+            readability: ReadabilityReport::default(),
+            ocr_provenance: None,
+            pages,
+        })
+    }
+
+    fn document_from_file(
+        &self,
+        span: &Range<usize>,
+        doc: &RawDocument,
+        kind: GoldenDocKind,
+        rel: &str,
+        folder: Option<&Path>,
+        parser: Option<&dyn DocumentParser>,
+    ) -> Result<GoldenDocument, GoldenError> {
+        if !doc.ocr_pages.is_empty() {
+            return Err(self.fail(span, Problem::OcrPagesWithFile));
+        }
+        let rel_path = Path::new(rel);
+        let rel_ok = !rel.trim().is_empty()
+            && !rel_path.is_absolute()
+            && rel_path
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir));
+        if !rel_ok {
+            return Err(self.fail(span, Problem::InvalidDocumentPath));
+        }
+        let Some(base_folder) = folder else {
+            return Err(self.fail(span, Problem::InvalidDocumentPath));
+        };
+        let canon_folder =
+            std::fs::canonicalize(base_folder).map_err(|_| self.fail(span, Problem::InvalidDocumentPath))?;
+        let canon_file = std::fs::canonicalize(base_folder.join(rel_path))
+            .map_err(|_| self.fail(span, Problem::InvalidDocumentPath))?;
+        if !canon_file.starts_with(&canon_folder) || !canon_file.is_file() {
+            return Err(self.fail(span, Problem::InvalidDocumentPath));
+        }
+        let Some(worker) = parser else {
+            return Err(self.fail(span, Problem::WorkerRequired));
+        };
+        let readability =
+            worker.preflight(&canon_file).map_err(|err| self.fail(span, Problem::WorkerParse(err.kind)))?;
+        if readability.password_protected {
+            return Err(self.fail(span, Problem::WorkerParse(PortErrorKind::Denied)));
+        }
+        let parsed = worker.parse(&canon_file).map_err(|err| self.fail(span, Problem::WorkerParse(err.kind)))?;
+        if parsed.pages.is_empty() {
+            return Err(self
+                .fail_at(Location::Pages { document: doc.id.clone(), entry: String::from("file") }, Problem::NoPages));
+        }
+        Ok(GoldenDocument {
+            id: doc.id.clone(),
+            kind,
+            from_file: true,
+            readability,
+            ocr_provenance: parsed.ocr_provenance,
+            pages: parsed.pages,
+        })
     }
 
     fn requirement(
@@ -540,7 +676,7 @@ impl Parser<'_> {
         if req.quote.trim().is_empty() {
             return Err(self.fail(&span, Problem::EmptyText));
         }
-        if !on_page(&req.quote, &page.text) {
+        if !doc.from_file && !on_page(&req.quote, &page.text) {
             return Err(self.fail(&span, Problem::QuoteNotOnPage));
         }
         if req.pass_fail && !req.mandatory {
@@ -601,6 +737,28 @@ impl Parser<'_> {
             }
         };
         Ok(GoldenQuestion { id: q.id.clone(), ask: q.ask.clone(), expect })
+    }
+
+    fn table_check(&self, spanned: &Spanned<RawTableCheck>, golden: &GoldenTender) -> Result<TableCheck, GoldenError> {
+        let (span, check) = (spanned.span(), spanned.get_ref());
+        if golden.table_checks.iter().any(|existing| existing.id == check.id) {
+            return Err(self.fail(&span, Problem::DuplicateId(check.id.clone())));
+        }
+        let (document, doc) = golden
+            .documents
+            .iter()
+            .enumerate()
+            .find(|(_, d)| d.id == check.document)
+            .ok_or_else(|| self.fail(&span, Problem::UnknownDocument(check.document.clone())))?;
+        let page =
+            doc.pages.iter().find(|p| p.number.get() == check.page).ok_or_else(|| {
+                self.fail(&span, Problem::PageOutOfRange { page: check.page, pages: doc.pages.len() })
+            })?;
+        if check.id.trim().is_empty() || check.cells.is_empty() || check.cells.iter().any(|cell| cell.trim().is_empty())
+        {
+            return Err(self.fail(&span, Problem::EmptyText));
+        }
+        Ok(TableCheck { id: check.id.clone(), document, page: page.number, cells: check.cells.clone() })
     }
 }
 

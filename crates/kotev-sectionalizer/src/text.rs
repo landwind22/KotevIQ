@@ -167,8 +167,13 @@ impl PageText {
     /// Returns the raw Unicode scalar range `[start, end)` matching `quote` under rule C-03.
     pub fn find_char_span(&self, quote: &str) -> Option<(usize, usize)> {
         let (u_start, u_end) = self.find_unit_span(quote)?;
+        let last_idx = u_end.checked_sub(1)?;
         let start = self.spans.get(u_start)?.0;
-        let end = self.spans.get(u_end.checked_sub(1)?)?.1;
+        let end = match self.units.get(last_idx) {
+            Some(Unit::LineEndHyphen) => self.spans.get(last_idx)?.0.checked_add(1)?,
+            Some(Unit::Char(_)) => self.spans.get(last_idx)?.1,
+            None => return None,
+        };
         Some((start, end))
     }
 
@@ -390,5 +395,9 @@ mod tests {
         let unicode_hyphen = "Dash require\u{2010}\nment check.";
         let unicode_span = PageText::new(unicode_hyphen).find_char_span("requirement");
         assert_eq!(unicode_span.map(|r| slice(unicode_hyphen, r)).as_deref(), Some("require\u{2010}\nment"));
+
+        let trailing_hyphen = "A well-\nknown clause.";
+        let hyphen_span = PageText::new(trailing_hyphen).find_char_span("well-");
+        assert_eq!(hyphen_span.map(|r| slice(trailing_hyphen, r)).as_deref(), Some("well-"));
     }
 }

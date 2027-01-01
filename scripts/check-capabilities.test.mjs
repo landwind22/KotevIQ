@@ -45,3 +45,9 @@ test('an isolation hook that drops a command is reported', () => {
   tree.isolation = ['session', 'final_polish'];
   assert.match(findViolations(tree).join('\n'), /isolation hook and build.rs name different commands/);
 });
+
+test('duplicate commands masquerading as matching length are reported', () => {
+  const tree = clean();
+  tree.isolation = ['session', 'session', 'final_polish'];
+  assert.match(findViolations(tree).join('\n'), /isolation hook and build.rs name different commands/);
+});

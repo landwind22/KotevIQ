@@ -662,7 +662,11 @@ struct StoredBlockSpan {
 }
 
 fn parse_stored_blocks(raw: &str) -> Result<Vec<StoredBlockSpan>, CommandError> {
-    serde_json::from_str(raw).map_err(|_| CORRUPT)
+    let blocks: Vec<StoredBlockSpan> = serde_json::from_str(raw).map_err(|_| CORRUPT)?;
+    if blocks.iter().any(|block| block.char_start > block.char_end) {
+        return Err(CORRUPT);
+    }
+    Ok(blocks)
 }
 
 fn parse_critical_field_views(raw: &str) -> Result<Vec<CriticalFieldView>, CommandError> {
@@ -717,6 +721,46 @@ fn unit_bbox_to_bp(raw: [f64; 4]) -> Option<[u16; 4]> {
         }
     }
     (out[0] < out[2] && out[1] < out[3]).then_some(out)
+}
+
+fn build_source_clause_view(
+    req: &Requirement,
+    stored_review: Option<&kotev_app::ports::StoredRequirementReview>,
+    page_index: Option<&kotev_sectionalizer::PageText>,
+    blocks: &[StoredBlockSpan],
+) -> Result<SourceClauseView, CommandError> {
+    let (review_reasons, critical_fields) = if let Some(rev) = stored_review {
+        (rev.reasons.clone(), parse_critical_field_views(&rev.critical_fields_json)?)
+    } else {
+        let detected = kotev_sectionalizer::detect_critical_fields(req.quote.as_str());
+        let mut reasons = Vec::new();
+        if detected.iter().any(|field| field.lookalike) {
+            reasons.push("critical_field_lookalike".to_owned());
+        }
+        let fields = detected
+            .into_iter()
+            .map(|field| {
+                Ok(CriticalFieldView {
+                    kind: field.kind.as_str(),
+                    value: NonEmptyText::new(&field.value).map_err(|_| CORRUPT)?,
+                    lookalike: field.lookalike,
+                })
+            })
+            .collect::<Result<Vec<_>, CommandError>>()?;
+        (reasons, fields)
+    };
+    let crop_bbox = page_index.and_then(|index| clause_crop_bbox(req.quote.as_str(), index, blocks));
+    Ok(SourceClauseView {
+        req_id: req.req_id,
+        clause_ref: req.clause_ref.clone(),
+        quote: req.quote.clone(),
+        counts: req.counts(),
+        is_gate: req.is_gate(),
+        status: req.status,
+        review_reasons,
+        critical_fields,
+        crop_bbox,
+    })
 }
 
 fn clause_crop_bbox(
@@ -918,7 +962,8 @@ impl App {
             Some(mine.into_iter().map(|r| r.req_id).collect())
         };
         let reviews = self.store.requirement_reviews_for_doc(opened.workpack_id, doc_id)?;
-        let provenance = if runs_the_bid { self.store.tender_page_provenance(doc_id, page)? } else { None };
+        let provenance =
+            if runs_the_bid { self.store.tender_page_provenance(opened.workpack_id, doc_id, page)? } else { None };
         let can_render_crop = runs_the_bid
             && self
                 .resolve_crop_candidates(opened.workpack_id, doc_id, &document.sha256)?
@@ -928,7 +973,11 @@ impl App {
             Some(raw) => parse_stored_blocks(raw)?,
             None => Vec::new(),
         };
-        let page_index = provenance.as_ref().map(|prov| kotev_sectionalizer::PageText::new(&prov.text));
+        let page_index = if can_render_crop {
+            provenance.as_ref().map(|prov| kotev_sectionalizer::PageText::new(&prov.text))
+        } else {
+            None
+        };
         let clauses: Vec<SourceClauseView> = state
             .requirements
             .values()
@@ -937,45 +986,7 @@ impl App {
                     && (r.doc_id, r.page) == (doc_id, page)
                     && allowed_reqs.as_ref().is_none_or(|ids| ids.contains(&r.req_id))
             })
-            .map(|r| {
-                let stored_review = reviews.get(&r.req_id);
-                let (review_reasons, critical_fields) = if let Some(rev) = stored_review {
-                    (rev.reasons.clone(), parse_critical_field_views(&rev.critical_fields_json)?)
-                } else {
-                    let detected = kotev_sectionalizer::detect_critical_fields(r.quote.as_str());
-                    let mut reasons = Vec::new();
-                    if detected.iter().any(|field| field.lookalike) {
-                        reasons.push("critical_field_lookalike".to_owned());
-                    }
-                    let fields = detected
-                        .into_iter()
-                        .filter_map(|field| {
-                            Some(CriticalFieldView {
-                                kind: field.kind.as_str(),
-                                value: NonEmptyText::new(&field.value).ok()?,
-                                lookalike: field.lookalike,
-                            })
-                        })
-                        .collect();
-                    (reasons, fields)
-                };
-                let crop_bbox = if can_render_crop {
-                    page_index.as_ref().and_then(|index| clause_crop_bbox(r.quote.as_str(), index, &parsed_blocks))
-                } else {
-                    None
-                };
-                Ok(SourceClauseView {
-                    req_id: r.req_id,
-                    clause_ref: r.clause_ref.clone(),
-                    quote: r.quote.clone(),
-                    counts: r.counts(),
-                    is_gate: r.is_gate(),
-                    status: r.status,
-                    review_reasons,
-                    critical_fields,
-                    crop_bbox,
-                })
-            })
+            .map(|r| build_source_clause_view(r, reviews.get(&r.req_id), page_index.as_ref(), &parsed_blocks))
             .collect::<Result<Vec<_>, CommandError>>()?;
         let (page_text, page_kind, page_ocr_used, page_ocr_confidence) = match provenance {
             Some(prov) => (Some(prov.text), Some(prov.page_kind.as_str()), prov.ocr_used, prov.ocr_confidence),
@@ -1013,10 +1024,10 @@ impl App {
         max_width: Option<u32>,
     ) -> Result<SourceCropView, CommandError> {
         let actor = self.actor()?;
-        let opened = self.open_source(doc_id, page)?;
         if !actor.runs_the_bid() {
             return Err(NOT_ALLOWED);
         }
+        let opened = self.open_source(doc_id, page)?;
         if max_width.is_some_and(|w| !(64..=1_600).contains(&w)) {
             return Err(INVALID);
         }

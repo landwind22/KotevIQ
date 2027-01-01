@@ -76,7 +76,14 @@ function permissionSets(toml) {
 }
 
 function sameSet(left, right) {
-  return left.length === right.length && left.every((item) => right.includes(item));
+  const leftSet = new Set(left);
+  const rightSet = new Set(right);
+  return (
+    left.length === leftSet.size &&
+    right.length === rightSet.size &&
+    leftSet.size === rightSet.size &&
+    [...leftSet].every((item) => rightSet.has(item))
+  );
 }
 
 /// The capability faults in one tree, as sentences.

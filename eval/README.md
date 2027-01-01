@@ -10,6 +10,8 @@ evaluator would, and fails when the engine misses a target.
 cargo run -p kotev-eval -- --set smoke                       # every pull request
 cargo run -p kotev-eval -- --set full --report eval.json     # every release
 cargo run -p kotev-eval -- --set full --golden /secure/golden  # real tenders kept outside the repository
+cargo run -p kotev-eval -- --set full --golden /secure/golden --worker  # parse file-backed PDF/image/MD tenders via worker/.venv
+cargo run -p kotev-eval -- --set full --golden /secure/golden --worker-bin /path/to/kotev-worker --worker-timeout-secs 300
 LLAMA_API_KEY=<session-key> cargo run --release -p kotev-eval -- --set full --llama-url http://127.0.0.1:8089
 LLAMA_API_KEY=<session-key> cargo run --release -p kotev-eval -- --set full --embed-url http://127.0.0.1:18090
 LLAMA_API_KEY=<session-key> cargo run --release -p kotev-eval -- --set full --embed-url http://127.0.0.1:18090 --no-embed-cache
@@ -100,6 +102,7 @@ targets, which gate.
 | Calibration (Brier score & ECE) | Brier score and Expected Calibration Error across confidence buckets (`low` = 0.35, `medium` = 0.65, `high` = 0.90) for answer correctness |
 | Per-department F1 & macro-F1 | per-department TP/FP/FN precision, recall, F1, and unweighted macro-F1 across all 5 EPC departments |
 | Cohen's κ | chance-corrected agreement statistic (`cohens_kappa`) on multi-class department routing and FR-100 blind evaluator band agreement |
+| OCR & table fidelity (`ocr:` / `overall_ocr`) | emitted whenever a tender uses `file`, has OCR/unreadable pages, or lists `[[table_check]]`: reports page/OCR counts, weighted mean & min OCR confidence, critical-field exact match ratio, fraction of corrupted critical fields flagged by `critical_field_lookalike` or `low_ocr_confidence`, Markdown pipe-table row accuracy, and missed `table_check` IDs (never tender text or file paths) |
 
 A right status read from the wrong clause is a wrong answer, and if that status is "met" it is a
 confident wrong "met". A wrong "met" at low confidence is wrong but not confident: the engine has
@@ -109,10 +112,12 @@ marked it for review (UC-14).
 
 1. Pick a neutral folder name. Keep real tenders out of this repository: put them in a folder on
    an encrypted disk and pass it with `--golden`. Only synthetic tenders belong in `eval/golden/`.
-2. Export each document's text one page per file. With poppler:
+2. Either point `[[document]]` directly at the source file with `file = "itt.pdf"` (relative to the
+   tender folder) and run with `--worker` / `--worker-bin`, **or** export each document's text one
+   page per file with poppler:
    `for p in $(seq 1 N); do pdftotext -layout -f $p -l $p tender.pdf itt/$p.txt; done`. For a
-   scanned tender, use the OCR text the product's worker produces and list those pages in
-   `ocr_pages`.
+   scanned tender in text-folder mode, use the OCR text the product's worker produces and list
+   those pages in `ocr_pages`.
 3. Write `golden.toml` by reading the tender, as described above. Two people writing the list
    apart and reconciling it is closer to the blind protocol than one.
 4. Run `cargo run -p kotev-eval -- --set full --golden <folder>`. Fix every error it names.
@@ -149,9 +154,16 @@ asked_on = 2027-02-15     # required: the questions are asked on this date
 note = "What this tender tests."   # optional
 
 [[document]]
-id = "itt"                # the folder that holds the pages
+id = "itt"                # the folder that holds the pages (or document label when file is set)
 kind = "main"             # main | annex | addendum
-ocr_pages = [7, 8]        # optional: pages whose text came from OCR
+ocr_pages = [7, 8]        # optional: pages whose text came from OCR (text-folder mode only)
+# file = "itt.pdf"        # optional: relative path inside this tender folder; requires --worker or --worker-bin
+
+[[table_check]]           # optional: expected Markdown pipe-table row for OCR fidelity checks
+id = "T1"
+document = "itt"
+page = 4
+cells = ["1", "Steel pipe, 12 inch", "340"]
 
 [[document]]
 id = "addendum-1"
@@ -187,9 +199,16 @@ expect = "met"            # met | partly_met | not_met | not_found
 - At least one `main` document. An addendum names an earlier `main` or `annex` document in `amends`.
 - Requirement, question and document ids are unique. Every `document`, `requirement` and page
   number refers to something that exists.
-- Each requirement's `quote` appears word for word on its page. Runs of whitespace count as one
-  space, and a word broken by a hyphen at a line end may be written whole or with its hyphen.
-  Nothing else is tolerated.
+- For text-folder documents, each requirement's `quote` appears word for word on its page (runs of
+  whitespace count as one space, and a word broken by a hyphen at a line end may be written whole
+  or with its hyphen; nothing else is tolerated). For `file = "..."` documents, `QuoteNotOnPage` is
+  intentionally skipped so OCR character errors are measured in `OcrEvalMetrics` rather than
+  aborting the run.
+- `file` must be a non-empty relative path resolving inside the tender folder (no absolute paths,
+  `..`, or symlink escapes), cannot be combined with `ocr_pages`, requires `--worker` or
+  `--worker-bin`, rejects password-protected PDFs, and requires at least one parsed page.
+- `[[table_check]]` requires a unique non-empty `id`, a known `document` and `page`, and non-empty
+  `cells` with no blank cell string.
 - `pass_fail = true` needs `mandatory = true`.
 - At most one `[[evidence]]` per requirement. `expires_on` is on or after `received_on`, because
   the domain refuses a "met" claim with expired evidence.
