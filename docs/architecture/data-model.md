@@ -157,9 +157,9 @@ Nothing in these tables is synced.
 | `blind_pack` | (`tender_id`, `round`, `evaluator`) | What each of the two evaluators of a release got: the code of the sheet, which version comes first, the accepted difference, and the requirement IDs with their weights (`FR-100`, ADR-0094). It never leaves this PC and goes with the tender |
 | `blind_score` | (`tender_id`, `round`, `evaluator`) | What an evaluator found, as numbers beside the title of the tender (`FR-100`, ADR-0094). It outlives the tender |
 | `eval_run_ledger` | `run_id` | Persisted `kotev-eval` run summaries with provenance (`synthetic` vs `pilot`) and calibration metrics (Brier, ECE, macro-F1) |
-| `ai_telemetry_ring` | `telemetry_id` | Bounded (2,000 rows) OTel GenAI `gen_ai.*` local inference/embedding ring buffer (zero prompts/prose) |
+| `ai_telemetry_ring` | `telemetry_id` | Bounded (2,000 rows) local SQLite inference/embedding telemetry ring buffer (zero prompts/prose; no OTLP exporter, `gen_ai.*` semantic-convention export unverified) |
 | `audit_checkpoint` | `id` = 1 | Incremental `O(Δ)` audit chain verification checkpoint (`last_seq`, `last_hash`, `verified_at`) |
-| `dept_roi_rollup` | (`quarter`, `department`) | Shred-surviving numeric quarterly ROI counters (`useful_forgotten`, `useful_known`, `not_useful`, `tender_count`); surfaced only when `tender_count >= 5` (NIST SP 800-226) |
+| `dept_roi_rollup` | (`quarter`, `department`) | Shred-surviving exact numeric quarterly ROI counters (`useful_forgotten`, `useful_known`, `not_useful`, `tender_count`); surfaced only when `tender_count >= 5` (cohort suppression; differential privacy unimplemented) |
 | `org_policy` | `id` = 1 | The organisation policy as JSON, including the standby PC the Authority named |
 | `organisation_names` | `id` = 1 | The newest names of the organisation and of other clients that this PC took in, with the PC that signed them and their number (ADR-0071, ADR-0092) |
 | `section_publish` | `section_id` | The owner's publish choice per section (FR-86) |
@@ -169,7 +169,7 @@ Nothing in these tables is synced.
 | `source_file`, `chunk` | `file_id`; `chunk_rowid` | The PC's own files and their chunks. Paths stay here. A file read again with the same path and bytes keeps its `file_id`, because suggestions cite it. |
 | `chunk_fts` | rowid = `chunk_rowid` | FTS5 over `chunk.text` and `chunk.heading_path`, external content |
 | `chunk_vector` | `chunk_rowid` | The embedding of a passage: 1,024 little-endian `float32` (ADR-0057). A passage that was read while no model ran has none yet |
-| `chunk_code` | `chunk_rowid` | 128-byte rotated binary short code: deterministic Rademacher sign flips + 10-stage Fast Walsh-Hadamard Transform sign bits. A search by meaning reads these first, then compares the full vectors of the closest 500 candidates (ADR-0095, ADR-0099) |
+| `chunk_code` | `chunk_rowid` | 128-byte rotated binary short code: deterministic Rademacher sign flips + 10-stage Fast Walsh-Hadamard Transform sign bits. `vector_search` reads these first, then compares the full vectors of at least 500 candidates (`FEWEST_CANDIDATES = 500`, scaling upward with the requested hit limit) (ADR-0095, ADR-0099) |
 | `match` | `match_id` | Requirement matches and their ratings |
 
 ## How a commit writes
@@ -457,10 +457,11 @@ only while this PC does not remember it yet, to learn whether it now holds the t
 
 ## Rotated binary short codes (migration 0035, ADR-0099)
 
-- `chunk_code` keeps the same 128-byte width per chunk as migration 0034 (ADR-0095), adding zero
-  bytes on disk.
+- `chunk_code` keeps the same 128-byte steady-state width per chunk as migration 0034 (ADR-0095);
+  the migration transaction itself uses temporary journal/page space while rewriting existing rows.
 - `rotated_binary_code` applies deterministic Rademacher sign flips (`RADEMACHER_SIGNS`) followed by
   a 10-stage Fast Walsh-Hadamard Transform across all 1,024 dimensions before taking sign bits,
-  preventing mean/outlier axes in anisotropic dense embeddings from collapsing Hamming distance.
+  reducing Hamming-distance collapse on anisotropic dense embeddings (though extreme anisotropic
+  inputs can still share sign bits).
 - `Migration::Rust` v35 runs `reencode_chunk_codes`, reading `chunk_vector` in 1,024-row batches
   and replacing `chunk_code` rows inside the migration transaction.

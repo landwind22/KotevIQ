@@ -4,7 +4,7 @@ date: 2027-01-01
 decision-makers: AI agent, for the repository owner to review
 ---
 
-# Rotate short codes, pace all background indexing work, capture live model RSS, and harden PII detection
+# Rotate short codes, pace FolderIndexer work, capture live model RSS, and harden PII detection
 
 ## Context and Problem Statement
 
@@ -40,21 +40,27 @@ Chosen option: close all five gaps in pure Rust and stdlib Python inside the exi
 set (PR #30, squash-merged at `72ffe8edb52e2f02109af645b693ff46be14cce4`).
 
 1. **Rotated binary short codes (`crates/kotev-store/src/index.rs`, `crates/kotev-store/src/migrate.rs`).**
-   Keep ADR-0095's 128-byte code width and 500-candidate rerank (`FEWEST_CANDIDATES = 500`).
-   Encode `chunk_code` via deterministic Rademacher sign flips followed by a 10-stage Fast
-   Walsh-Hadamard Transform (`rotated_binary_code`). Re-encode existing rows in 1,024-row batches
-   during `Migration::Rust` v35 (`reencode_chunk_codes`) with zero extra disk bytes.
+   Keep ADR-0095's 128-byte code width and minimum 500-candidate rerank (`FEWEST_CANDIDATES = 500`,
+   scaling upward with the requested hit limit). Encode `chunk_code` via deterministic Rademacher
+   sign flips followed by a 10-stage Fast Walsh-Hadamard Transform (`rotated_binary_code`).
+   Re-encode existing rows in 1,024-row batches during `Migration::Rust` v35
+   (`reencode_chunk_codes`); steady-state per-row code width stays 128 bytes, though the
+   migration transaction uses temporary journal/page space while rewriting rows.
 2. **Continuous background CPU pacing (`apps/desktop/src-tauri/src/indexer.rs`).**
-   Track active wall time continuously via `FolderIndexer::active_since` and `pace_active` under
-   `CpuBudget` (`max_cpu_percent: Some(15)` idle, `None` foreground) with 25 ms interruptible
-   slices, `Battery`-only discharge pause, late `stop()` checks before and inside
-   `embed_sub_batched` and `fill_missing_vectors`, pacing on failed embedder batches before
+   Track active wall time continuously inside `FolderIndexer` via `FolderIndexer::active_since`
+   and `pace_active` under `CpuBudget` (`max_cpu_percent: Some(15)` idle, `None` foreground) with
+   25 ms interruptible slices, `Battery`-only discharge pause, late `stop()` checks before and
+   inside `embed_sub_batched` and `fill_missing_vectors`, pacing on failed embedder batches before
    breaking, and pacing of trailing flush and cleanup work. Keep `MAX_FILES_PER_PASS` separate from
-   `stopped` so file-limit passes still backfill missing vectors.
+   `stopped` so file-limit passes still backfill missing vectors. (`forget_files_outside` and
+   `tidy_word_index`, called around `index_selected_folders` by the idle entrypoint in
+   `apps/desktop/src-tauri/src/app.rs`, sit outside `CpuBudget` pacing.)
 3. **RAM-aware local AI launch and atomic server-PID telemetry (`crates/kotev-ai/src/llama.rs`,
    `apps/desktop/src-tauri/src/mode_a.rs`, `apps/desktop/src-tauri/src/app.rs`,
    `apps/desktop/src-tauri/src/analytics.rs`, `apps/desktop/src-tauri/src/shell.rs`).**
-   Select the largest pinned tier fitting detected RAM via `Tier::for_ram_bytes` (`8/16/32 GiB`).
+   Detect RAM from `/proc/meminfo` on Linux only (`detect_system_ram_bytes`), falling back to
+   `Tier::Ram16Gb` on other platforms or on read/parse failure; `Tier::for_ram_bytes` maps
+   `< 12 GiB` to `Ram8Gb`, `< 28 GiB` to `Ram16Gb`, and `>= 28 GiB` to `Ram32Gb`.
    Compute `(decode, batch)` threads via `cpu_thread_plan` (`-t 6 -tb 10` on 12 logical CPUs).
    Pass `-ctk q8_0 -ctv q8_0 --cache-reuse 256` with `temperature: 0.0` for generation.
    Store `(url, pid)` atomically in `embedder_url` and `generator_url` via

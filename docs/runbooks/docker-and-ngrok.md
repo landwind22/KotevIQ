@@ -98,20 +98,25 @@ change. Back up the current tags, pass explicit `--label` overrides alongside `-
 verify the stamped labels before recreating the stack:
 
 ```bash
+set -euo pipefail
+git diff --quiet && git diff --cached --quiet || { echo "dirty working tree; build from a clean commit snapshot" >&2; exit 1; }
+export KOTEV_TAG=local
 SHA=$(git rev-parse --short HEAD)
 NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-podman tag localhost/koteviq/workpack-api:local localhost/koteviq/workpack-api:previous
-podman tag localhost/koteviq/web:local localhost/koteviq/web:previous
+podman tag "localhost/koteviq/workpack-api:${KOTEV_TAG}" localhost/koteviq/workpack-api:previous
+podman tag "localhost/koteviq/web:${KOTEV_TAG}" localhost/koteviq/web:previous
 podman build -f docker/workpack-api.Dockerfile \
   --build-arg VCS_REF="$SHA" --build-arg BUILD_DATE="$NOW" \
   --label "org.opencontainers.image.revision=$SHA" --label "org.opencontainers.image.created=$NOW" \
-  -t localhost/koteviq/workpack-api:local .
+  -t "localhost/koteviq/workpack-api:${KOTEV_TAG}" .
 podman build -f docker/web.Dockerfile \
   --build-arg VCS_REF="$SHA" --build-arg BUILD_DATE="$NOW" \
   --label "org.opencontainers.image.revision=$SHA" --label "org.opencontainers.image.created=$NOW" \
-  -t localhost/koteviq/web:local .
-podman inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "org.opencontainers.image.created"}}' \
-  localhost/koteviq/workpack-api:local localhost/koteviq/web:local
+  -t "localhost/koteviq/web:${KOTEV_TAG}" .
+for img in "localhost/koteviq/workpack-api:${KOTEV_TAG}" "localhost/koteviq/web:${KOTEV_TAG}"; do
+  got=$(podman inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}} {{index .Config.Labels "org.opencontainers.image.created"}}' "$img")
+  test "$got" = "$SHA $NOW" || { echo "label mismatch on $img: got '$got', expected '$SHA $NOW'" >&2; exit 1; }
+done
 podman compose -f docker-compose.yml -f docker-compose.podman.yml up -d --force-recreate --no-build
 podman image prune -f
 ```
