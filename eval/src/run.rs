@@ -103,7 +103,12 @@ pub fn run_tender_with_options(
             }),
         )?;
         doc_ids.push(doc_id);
-        parsed.push(ParsedDocument { sha256: fingerprint(n), pages: document.pages.clone(), margins: String::new() });
+        parsed.push(ParsedDocument {
+            sha256: fingerprint(n),
+            pages: document.pages.clone(),
+            margins: String::new(),
+            ocr_provenance: None,
+        });
     }
 
     for (n, ((document, doc), doc_id)) in (0_u64..).zip(golden.documents.iter().zip(&parsed).zip(&doc_ids)) {

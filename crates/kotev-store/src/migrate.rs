@@ -48,6 +48,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Sql(include_str!("../migrations/0033_the_blind_test.sql")),
     Migration::Sql(include_str!("../migrations/0034_a_short_code_finds_a_vector.sql")),
     Migration::Rust(crate::index::reencode_chunk_codes),
+    Migration::Sql(include_str!("../migrations/0036_ocr_provenance.sql")),
 ];
 
 pub(crate) fn to_latest(conn: &mut Connection) -> PortResult<()> {
@@ -487,5 +488,35 @@ mod tests {
         let section_count: i64 =
             conn.query_row("SELECT count(*) FROM section WHERE tender_id = 't1'", [], |row| row.get(0)).unwrap();
         assert_eq!(section_count, 1);
+    }
+
+    #[test]
+    fn migration_0036_adds_ocr_provenance_and_preserves_existing_chunks() {
+        let mut conn = connection();
+        to_version(&mut conn, 35).unwrap();
+        conn.execute(
+            "INSERT INTO source_file (file_id, folder_id, path, sha256, size, modified_at)
+             VALUES ('f1', 'd1', '/docs/f1', '00', 10, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO chunk (rowid, file_id, page, text) VALUES (1, 'f1', 1, 'legacy chunk')", []).unwrap();
+        to_latest(&mut conn).unwrap();
+        assert_eq!(version(&conn), i64::try_from(MIGRATIONS.len()).unwrap());
+        let (text, ocr_used, ocr_conf): (String, bool, Option<u8>) = conn
+            .query_row("SELECT text, ocr_used, ocr_confidence FROM chunk WHERE rowid = 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .unwrap();
+        assert_eq!((text.as_str(), ocr_used, ocr_conf), ("legacy chunk", false, None));
+        conn.execute(
+            "INSERT INTO ocr_run (run_id, source_file_id, doc_sha256, engine, languages_json, pages_total, pages_ocr, created_at)
+             VALUES ('r1', 'f1', '00', 'rapidocr-onnxruntime', '[\"iso:fr\"]', 1, 1, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM source_file WHERE file_id = 'f1'", []).unwrap();
+        let remaining: i64 = conn.query_row("SELECT count(*) FROM ocr_run", [], |r| r.get(0)).unwrap();
+        assert_eq!(remaining, 0);
     }
 }

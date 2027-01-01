@@ -93,9 +93,13 @@ fn document(pages: &[&str]) -> ParsedDocument {
                 text: (*text).to_owned(),
                 heading_path: Vec::new(),
                 ocr_used: false,
+                ocr_confidence: None,
+                page_kind: kotev_app::ports::PageKind::Native,
+                blocks: Vec::new(),
             })
             .collect(),
         margins: String::new(),
+        ocr_provenance: None,
     }
 }
 

@@ -20,7 +20,7 @@ use kotev_domain::ids::Uuid7;
 use kotev_domain::tender::{PageNo, Sha256Hex};
 use kotev_domain::time::UtcMillis;
 use kotev_heritage::{FolderChoices, FolderDecision, chunk_document, decide, lies_in};
-use kotev_store::{FolderRuleKind, HeritageFolderRule, NewChunk, SourceFile, Store};
+use kotev_store::{FolderRuleKind, HeritageFolderRule, NewChunk, NewOcrRun, SourceFile, Store};
 use kotev_worker_client::UNSUPPORTED_FORMAT;
 use sha2::{Digest as _, Sha256};
 
@@ -31,7 +31,8 @@ const SQLITE_BATCH_FILES: usize = 25;
 const EMBED_MAX_CHUNKS: usize = 8;
 const EMBED_MAX_CHARS: usize = 6_000;
 const FILL_MAX_CHUNKS: u32 = 256;
-const SUPPORTED_EXTENSIONS: &[&str] = &["txt", "text", "md", "markdown", "docx", "pdf", "xlsx", "pptx", "zip"];
+const SUPPORTED_EXTENSIONS: &[&str] =
+    &["txt", "text", "md", "markdown", "docx", "pdf", "xlsx", "pptx", "zip", "png", "jpg", "jpeg", "tif", "tiff"];
 
 /// True when a Linux battery reports Discharging, so background indexing can pause (UC-03).
 pub fn indexing_paused_on_battery() -> bool {
@@ -219,6 +220,8 @@ struct OwnedChunk {
     heading_path: Vec<String>,
     text: String,
     goes_on: bool,
+    ocr_used: bool,
+    ocr_confidence: Option<u8>,
     embedding: Option<Vec<f32>>,
 }
 
@@ -231,6 +234,7 @@ struct PendingFile {
     modified_at: UtcMillis,
     margins: String,
     chunks: Vec<OwnedChunk>,
+    ocr_run: Option<NewOcrRun>,
 }
 
 /// An allowed folder that is there.
@@ -398,12 +402,14 @@ impl FolderIndexer<'_> {
                         heading_path: &c.heading_path,
                         text: &c.text,
                         goes_on: c.goes_on,
+                        ocr_used: c.ocr_used,
+                        ocr_confidence: c.ocr_confidence,
                         embedding: c.embedding.as_deref(),
                     })
                     .collect()
             })
             .collect();
-        let pairs: Vec<(SourceFile<'_>, &[NewChunk<'_>])> = batch
+        let pairs: Vec<(SourceFile<'_>, &[NewChunk<'_>], Option<&NewOcrRun>)> = batch
             .iter()
             .zip(chunk_vecs.iter())
             .map(|(pf, chunks)| {
@@ -418,10 +424,11 @@ impl FolderIndexer<'_> {
                         margins: &pf.margins,
                     },
                     chunks.as_slice(),
+                    pf.ocr_run.as_ref(),
                 )
             })
             .collect();
-        match self.store.index_files_batch(&pairs) {
+        match self.store.index_files_batch_with_ocr(&pairs) {
             Ok(written) => {
                 self.summary.files_indexed =
                     self.summary.files_indexed.saturating_add(u32::try_from(written.len()).unwrap_or(u32::MAX));
@@ -430,14 +437,13 @@ impl FolderIndexer<'_> {
                     self.summary.chunks_written.saturating_add(u32::try_from(chunks_count).unwrap_or(u32::MAX));
             }
             Err(_) => {
-                for (source, chunks) in &pairs {
-                    match self.store.index_file(source, chunks) {
-                        Ok(rowids) => {
+                for (source, chunks, ocr_run) in &pairs {
+                    match self.store.index_files_batch_with_ocr(&[(*source, *chunks, *ocr_run)]) {
+                        Ok(written) => {
                             self.summary.files_indexed = self.summary.files_indexed.saturating_add(1);
-                            self.summary.chunks_written = self
-                                .summary
-                                .chunks_written
-                                .saturating_add(u32::try_from(rowids.len()).unwrap_or(u32::MAX));
+                            let count: usize = written.iter().map(Vec::len).sum();
+                            self.summary.chunks_written =
+                                self.summary.chunks_written.saturating_add(u32::try_from(count).unwrap_or(u32::MAX));
                         }
                         Err(_) => {
                             self.summary.files_failed = self.summary.files_failed.saturating_add(1);
@@ -519,12 +525,18 @@ impl FolderIndexer<'_> {
                 heading_path: chunk.heading_path,
                 text: chunk.text,
                 goes_on: chunk.goes_on,
+                ocr_used: chunk.ocr_used,
+                ocr_confidence: chunk.ocr_confidence,
                 embedding,
             })
             .collect();
+        let file_id = self.ids.next();
+        let ocr_run = parsed.ocr_provenance.as_ref().map(|prov| {
+            ocr_run_for_parsed(self.ids.next(), file_id, &parsed.sha256, parsed.pages.len(), prov, self.now)
+        });
 
         self.pending.push(PendingFile {
-            file_id: self.ids.next(),
+            file_id,
             folder_id,
             path: path.to_path_buf(),
             sha256: parsed.sha256,
@@ -532,6 +544,7 @@ impl FolderIndexer<'_> {
             modified_at,
             margins: parsed.margins,
             chunks: owned_chunks,
+            ocr_run,
         });
         if self.pending.len() >= SQLITE_BATCH_FILES {
             self.flush_pending();
@@ -549,6 +562,31 @@ impl FolderIndexer<'_> {
     /// The index may hold the text of an earlier version, which the file does not show any more.
     fn forget_text(&self, path: &Path) -> PortResult<()> {
         self.store.remove_path(path)
+    }
+}
+
+fn ocr_run_for_parsed(
+    run_id: Uuid7,
+    file_id: Uuid7,
+    doc_sha256: &Sha256Hex,
+    pages_total: usize,
+    prov: &kotev_app::ports::OcrProvenance,
+    created_at: UtcMillis,
+) -> NewOcrRun {
+    NewOcrRun {
+        run_id,
+        tender_id: None,
+        doc_id: None,
+        source_file_id: Some(file_id),
+        doc_sha256: doc_sha256.clone(),
+        engine: prov.engine.clone(),
+        model_manifest_sha256: prov.model_manifest_sha256.clone(),
+        languages: prov.languages.clone(),
+        pages_total: u32::try_from(pages_total).unwrap_or(u32::MAX),
+        pages_ocr: prov.pages_ocr,
+        mean_confidence: prov.mean_confidence,
+        min_confidence: prov.min_confidence,
+        created_at,
     }
 }
 
@@ -779,10 +817,18 @@ fn parse_local_file(path: &Path, ext: &str, parser: Option<&dyn DocumentParser>)
         .enumerate()
         .filter_map(|(idx, page)| {
             let num = NonZeroU32::new(u32::try_from(idx + 1).ok()?)?;
-            Some(ParsedPage { number: num, text: page.to_owned(), heading_path: Vec::new(), ocr_used: false })
+            Some(ParsedPage {
+                number: num,
+                text: page.to_owned(),
+                heading_path: Vec::new(),
+                ocr_used: false,
+                ocr_confidence: None,
+                page_kind: kotev_app::ports::PageKind::Native,
+                blocks: Vec::new(),
+            })
         })
         .collect();
-    ParseOutcome::Parsed(ParsedDocument { sha256, pages, margins: String::new() })
+    ParseOutcome::Parsed(ParsedDocument { sha256, pages, margins: String::new(), ocr_provenance: None })
 }
 
 #[cfg(test)]
@@ -1058,6 +1104,7 @@ mod tests {
                 sha256: Sha256Hex::parse(&"0".repeat(64)).unwrap(),
                 pages: Vec::new(),
                 margins: String::new(),
+                ocr_provenance: None,
             })
         }
     }
@@ -1106,9 +1153,17 @@ mod tests {
 
         fn parse(&self, path: &Path) -> PortResult<ParsedDocument> {
             let text = (*self.0.lock().unwrap())?.to_owned();
-            let page = ParsedPage { number: NonZeroU32::MIN, text, heading_path: Vec::new(), ocr_used: false };
+            let page = ParsedPage {
+                number: NonZeroU32::MIN,
+                text,
+                heading_path: Vec::new(),
+                ocr_used: false,
+                ocr_confidence: None,
+                page_kind: kotev_app::ports::PageKind::Native,
+                blocks: Vec::new(),
+            };
             let sha256 = Sha256Hex::parse(&hex::encode(Sha256::digest(fs::read(path).unwrap()))).unwrap();
-            Ok(ParsedDocument { sha256, pages: vec![page], margins: String::new() })
+            Ok(ParsedDocument { sha256, pages: vec![page], margins: String::new(), ocr_provenance: None })
         }
     }
 

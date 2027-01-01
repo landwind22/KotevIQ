@@ -210,8 +210,22 @@ def test_fr_80_typed_and_scanned_pages_of_one_file_keep_their_numbers_and_headin
         joined.import_pages(pypdfium2.PdfDocument(part))
     path = tmp_path / "joined.pdf"
     joined.save(path)
-    pages = parse.parse_file(str(path), [backend])["pages"]
+    parsed = parse.parse_file(str(path), [backend])
+    assert_conforms(parsed, "parse.result.json")
+    pages = parsed["pages"]
     assert [(page["number"], page["ocr_used"]) for page in pages] == [(1, False), (2, True), (3, False)]
+    assert pages[1]["ocr_confidence"] is not None
+    assert 0 <= pages[1]["ocr_confidence"] <= 100
+    assert pages[1]["page_kind"] == "scan"
+    assert pages[0]["page_kind"] == "native"
+    assert parsed["ocr_provenance"] is not None
+    assert parsed["ocr_provenance"]["pages_ocr"] == 1
+    assert parsed["ocr_provenance"]["engine"] == "rapidocr-onnxruntime"
+    assert any(block["bbox"] is not None for block in pages[1]["blocks"])
+    crop = docling_backend.render_crop(str(path), 2, (0.0, 0.0, 1.0, 0.5), max_width=480)
+    assert_conforms(crop, "render_crop.result.json")
+    assert isinstance(crop["width"], int)
+    assert crop["width"] <= 480
     assert all(body[0][3] in page["text"] for page in pages[1:])
     assert all(any("Quality and safety" in heading for heading in page["heading_path"]) for page in pages[1:])
 

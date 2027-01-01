@@ -47,7 +47,7 @@ pub use analytics::{
     JobQueueSummary, MIN_ROI_COHORT_TENDERS, OperationalAnalytics, PolishRoiSummary, RAPID_ACCEPT_THRESHOLD_MS,
     ReminderSlaSummary, StoredEvalRun, TenderReadinessPoint,
 };
-pub use archive::{ProvenSetHandover, ProvenSetItem};
+pub use archive::{NewOcrRun, ProvenSetHandover, ProvenSetItem, StoredOcrRun, TenderPageProvenance};
 pub use audit::AuditVerification;
 pub use blind_test::{BlindPack, BlindScore};
 pub use index::{EMBEDDING_DIM, IndexedChunk, NewChunk, NotedFile, SourceFile};

@@ -49,6 +49,26 @@ impl WorkPackStore for Store {
             project::write(&tx, commit.workpack_id, &commit.fold.state, (commit.readiness, commit.change))?;
             if let Some(pages) = &commit.pages {
                 archive::keep_pages(&tx, commit.workpack_id, pages)?;
+                if let Some(run) = pages.ocr_run {
+                    archive::insert_ocr_run(
+                        &tx,
+                        &archive::NewOcrRun {
+                            run_id: run.run_id,
+                            tender_id: Some(commit.workpack_id),
+                            doc_id: Some(pages.doc_id),
+                            source_file_id: None,
+                            doc_sha256: run.doc_sha256.clone(),
+                            engine: run.engine.clone(),
+                            model_manifest_sha256: run.model_manifest_sha256.clone(),
+                            languages: run.languages.clone(),
+                            pages_total: run.pages_total,
+                            pages_ocr: run.pages_ocr,
+                            mean_confidence: run.mean_confidence,
+                            min_confidence: run.min_confidence,
+                            created_at: run.created_at,
+                        },
+                    )?;
+                }
             }
             for entry in commit.audit {
                 audit::append(&tx, self.digest.as_ref(), entry.clone())?;

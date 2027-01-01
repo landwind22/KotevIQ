@@ -1535,6 +1535,20 @@ impl App {
         self.store.release_file(workpack_id, round)
     }
 
+    /// Reads local OCR provenance for one ingested tender page (never synced).
+    pub fn tender_page_provenance(
+        &self,
+        doc_id: DocId,
+        page: kotev_domain::tender::PageNo,
+    ) -> PortResult<Option<kotev_store::TenderPageProvenance>> {
+        self.store.tender_page_provenance(doc_id, page)
+    }
+
+    /// Lists local OCR/parsing ledger rows recorded for one tender (never synced).
+    pub fn ocr_runs_for_tender(&self, tender_id: WorkpackId) -> PortResult<Vec<kotev_store::StoredOcrRun>> {
+        self.store.ocr_runs_for_tender(tender_id)
+    }
+
     /// Whether the underlying file-backed SQLCipher connection is currently closed in RAM (FR-74).
     pub fn store_is_sealed(&self) -> bool {
         self.store.is_sealed()
@@ -2081,8 +2095,31 @@ impl App {
         // Nobody may have asked for the status since the idle limit passed, and then the store is still open (FR-74).
         self.check_unlocked()
             .map_err(|_| AppError::Port(PortError::new(PortErrorKind::Denied, "the app is locked")))?;
-        let pages: Vec<(u32, String)> = parsed.pages.iter().map(|p| (p.number.get(), p.text.clone())).collect();
-        self.service.add_document(workpack_id, &actor, added_doc, event, &pages)?;
+        let pages: Vec<kotev_app::ports::StoredTenderPage> = parsed
+            .pages
+            .iter()
+            .map(|p| kotev_app::ports::StoredTenderPage {
+                number: p.number.get(),
+                text: p.text.clone(),
+                ocr_used: p.ocr_used,
+                ocr_confidence: p.ocr_confidence,
+                page_kind: p.page_kind,
+                blocks_json: serialize_page_blocks(&p.blocks),
+            })
+            .collect();
+        let ocr_run = parsed.ocr_provenance.as_ref().map(|prov| kotev_app::ports::TenderOcrRun {
+            run_id: self.ids.next(),
+            doc_sha256: parsed.sha256.clone(),
+            engine: prov.engine.clone(),
+            model_manifest_sha256: prov.model_manifest_sha256.clone(),
+            languages: prov.languages.clone(),
+            pages_total: u32::try_from(parsed.pages.len()).unwrap_or(u32::MAX),
+            pages_ocr: prov.pages_ocr,
+            mean_confidence: prov.mean_confidence,
+            min_confidence: prov.min_confidence,
+            created_at: self.clock.now(),
+        });
+        self.service.add_document(workpack_id, &actor, added_doc, event, &pages, ocr_run.as_ref())?;
         for alert in &alerts {
             let _ = self.store.record_in_app_alert(alert);
         }
@@ -2305,6 +2342,25 @@ impl Drop for GenerationTurn<'_> {
     fn drop(&mut self) {
         self.0.active_generators.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+fn serialize_page_blocks(blocks: &[kotev_app::ports::PageBlock]) -> Option<String> {
+    if blocks.is_empty() {
+        return None;
+    }
+    let items: Vec<serde_json::Value> = blocks
+        .iter()
+        .map(|block| {
+            serde_json::json!({
+                "kind": block.kind.as_str(),
+                "char_start": block.char_start,
+                "char_end": block.char_end,
+                "bbox": block.bbox.map(kotev_app::ports::NormalizedBbox::to_unit_f64),
+                "confidence": block.confidence,
+            })
+        })
+        .collect();
+    serde_json::to_string(&items).ok()
 }
 
 fn initial_generator_url(settings: Option<&Settings>) -> Option<String> {

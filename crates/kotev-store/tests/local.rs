@@ -54,6 +54,8 @@ fn index(store: &Store, file_id: Uuid7, path: &str, texts: &[&str]) -> Vec<i64> 
             heading_path: &headings,
             text,
             goes_on: false,
+            ocr_used: false,
+            ocr_confidence: None,
             embedding: Some(embedding),
         })
         .collect();
@@ -284,12 +286,28 @@ fn an_embedding_of_the_wrong_width_or_not_finite_is_refused() {
         modified_at: ts("2026-11-01T09:00:00Z"),
         margins: "",
     };
-    let chunk = NewChunk { page: None, heading_path: &[], text: "a", goes_on: false, embedding: Some(&short) };
+    let chunk = NewChunk {
+        page: None,
+        heading_path: &[],
+        text: "a",
+        goes_on: false,
+        ocr_used: false,
+        ocr_confidence: None,
+        embedding: Some(&short),
+    };
     assert_eq!(
         t.store.index_file(&file, &[chunk]).unwrap_err(),
         PortError::new(PortErrorKind::Invalid, "an embedding has the wrong width")
     );
-    let zero_chunk = NewChunk { page: None, heading_path: &[], text: "a", goes_on: false, embedding: Some(&zero) };
+    let zero_chunk = NewChunk {
+        page: None,
+        heading_path: &[],
+        text: "a",
+        goes_on: false,
+        ocr_used: false,
+        ocr_confidence: None,
+        embedding: Some(&zero),
+    };
     assert_eq!(
         t.store.index_file(&file, &[zero_chunk]).unwrap_err(),
         PortError::new(PortErrorKind::Invalid, "an embedding cannot be the zero vector")
@@ -314,6 +332,8 @@ fn vector_search_uses_cosine_distance_invariant_to_vector_magnitude() {
             heading_path: &headings,
             text: "chunk zero",
             goes_on: false,
+            ocr_used: false,
+            ocr_confidence: None,
             embedding: Some(&long_axis_0),
         },
         NewChunk {
@@ -321,6 +341,8 @@ fn vector_search_uses_cosine_distance_invariant_to_vector_magnitude() {
             heading_path: &headings,
             text: "chunk one",
             goes_on: false,
+            ocr_used: false,
+            ocr_confidence: None,
             embedding: Some(&short_axis_1),
         },
     ];
@@ -435,6 +457,8 @@ fn search_p95_over_200_000_keyword_chunks_stays_under_one_second() {
                     heading_path: &headings,
                     text,
                     goes_on: false,
+                    ocr_used: false,
+                    ocr_confidence: None,
                     embedding: None,
                 }]
             })
@@ -488,6 +512,8 @@ fn index_200_000_vector_chunks(store: &Store) {
                     heading_path: &headings,
                     text,
                     goes_on: false,
+                    ocr_used: false,
+                    ocr_confidence: None,
                     embedding: Some(embedding),
                 }]
             })
@@ -537,6 +563,8 @@ fn fr_13_a_search_by_meaning_finds_what_a_comparison_with_every_passage_finds() 
             heading_path: &[],
             text: "A passage.",
             goes_on: false,
+            ocr_used: false,
+            ocr_confidence: None,
             embedding: Some(vector),
         })
         .collect();
@@ -660,6 +688,8 @@ fn fr_13_rotated_codes_preserve_recall_on_anisotropic_dense_vectors() {
             heading_path: &headings,
             text: "Anisotropic dense passage.",
             goes_on: false,
+            ocr_used: false,
+            ocr_confidence: None,
             embedding: Some(v),
         })
         .collect();
@@ -728,6 +758,8 @@ fn benchmark_dense_200_000_anisotropic_vectors_recall_and_p95() {
                     heading_path: &headings,
                     text,
                     goes_on: false,
+                    ocr_used: false,
+                    ocr_confidence: None,
                     embedding: Some(emb),
                 }]
             })
@@ -935,6 +967,8 @@ fn fr_106_a_file_is_found_by_its_page_headers_passages_and_headings_and_by_no_ot
                 heading_path,
                 text,
                 goes_on: false,
+                ocr_used: false,
+                ocr_confidence: None,
                 embedding: None,
             })
             .collect();
@@ -981,6 +1015,8 @@ fn fr_106_a_zip_file_is_found_only_when_each_document_in_it_is() {
                 heading_path,
                 text,
                 goes_on: false,
+                ocr_used: false,
+                ocr_confidence: None,
                 embedding: None,
             })
             .collect();
@@ -1024,6 +1060,8 @@ fn fr_106_a_name_is_found_across_two_passages_of_a_page_and_nowhere_else() {
                 heading_path,
                 text,
                 goes_on: false,
+                ocr_used: false,
+                ocr_confidence: None,
                 embedding: None,
             })
             .collect();
@@ -1066,6 +1104,8 @@ fn fr_106_a_file_that_is_read_again_unchanged_keeps_its_id_and_a_changed_one_doe
             heading_path: &[],
             text: "Kestrel Marine",
             goes_on: false,
+            ocr_used: false,
+            ocr_confidence: None,
             embedding: None,
         };
         t.store.index_file(&file, &[chunk]).unwrap();
@@ -1106,6 +1146,8 @@ fn fr_16_the_notes_on_a_file_are_made_once_and_again_when_the_file_is_read_again
             heading_path: &headings,
             text,
             goes_on,
+            ocr_used: false,
+            ocr_confidence: None,
             embedding: None,
         });
         t.store.index_file(&file, &chunks).unwrap();
@@ -1261,4 +1303,52 @@ fn the_org_policy_is_the_default_until_one_is_saved() {
     let policy = OrgPolicy { mode_a_lock: true, sms_enabled: true, ..OrgPolicy::default() };
     t.store.set_org_policy(&policy).unwrap();
     assert_eq!(t.store.org_policy().unwrap(), policy);
+}
+
+#[test]
+fn index_files_batch_with_ocr_replaces_stale_ocr_run_on_reindex() {
+    let t = temp_store();
+    let digest = sha(12);
+    let file = SourceFile {
+        file_id: uuid7(501),
+        folder_id: uuid7(99),
+        path: Path::new("/records/scan-pack.pdf"),
+        sha256: &digest,
+        size: 1024,
+        modified_at: ts("2027-02-01T10:00:00Z"),
+        margins: "",
+    };
+    let chunk = NewChunk {
+        page: Some(PageNo::MIN),
+        heading_path: &[],
+        text: "Clause 4.1",
+        goes_on: false,
+        ocr_used: true,
+        ocr_confidence: Some(85),
+        embedding: None,
+    };
+    let first_run = kotev_store::NewOcrRun {
+        run_id: uuid7(601),
+        tender_id: None,
+        doc_id: None,
+        source_file_id: Some(uuid7(999)),
+        doc_sha256: digest.clone(),
+        engine: "rapidocr-onnxruntime".into(),
+        model_manifest_sha256: None,
+        languages: vec!["iso:fr".into()],
+        pages_total: 1,
+        pages_ocr: 1,
+        mean_confidence: Some(85),
+        min_confidence: Some(85),
+        created_at: ts("2027-02-01T10:00:00Z"),
+    };
+    let second_run = kotev_store::NewOcrRun { run_id: uuid7(602), mean_confidence: Some(92), ..first_run.clone() };
+    let chunks = [chunk];
+    t.store.index_files_batch_with_ocr(&[(file, &chunks, Some(&first_run))]).unwrap();
+    t.store.index_files_batch_with_ocr(&[(file, &chunks, Some(&second_run))]).unwrap();
+
+    let runs = t.store.ocr_runs_for_source_file(uuid7(501)).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].run_id, uuid7(602));
+    assert_eq!(runs[0].mean_confidence, Some(92));
 }

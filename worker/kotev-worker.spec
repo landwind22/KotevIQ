@@ -36,6 +36,7 @@ a = Analysis(
         "kotev_worker.parse",
         "kotev_worker.pii",
         "kotev_worker.rpc",
+        "kotev_worker.scan_triage",
         "kotev_worker.verify_models",
         *reader_modules,
     ],

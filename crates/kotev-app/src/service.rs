@@ -30,7 +30,7 @@ use thiserror::Error;
 use crate::bus::{Bus, Notice};
 use crate::ports::{
     Clock, Commit, Digest, EventNames, IdGenerator, LocalPolicy, OwnHistory, PortError, PortErrorKind,
-    ReadinessCalculator, TenderPages, WorkPackStore,
+    ReadinessCalculator, StoredTenderPage, TenderOcrRun, TenderPages, WorkPackStore,
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -735,7 +735,8 @@ impl WorkPackService {
         actor: &Actor,
         document: DocumentAdded,
         read: RequirementsExtracted,
-        pages: &[(u32, String)],
+        pages: &[StoredTenderPage],
+        ocr_run: Option<&TenderOcrRun>,
     ) -> Result<(), AppError> {
         let _writing = self.one_writer();
         if self.deps.store.shredded(workpack_id)?.is_some() {
@@ -748,7 +749,7 @@ impl WorkPackService {
             let draft = fold.draft(workpack_id, actor, self.deps.clock.now(), self.deps.ids.salt()?, body)?;
             Ok(self.deps.names.name(draft))
         };
-        let pages = TenderPages { doc_id: document.doc_id, pages };
+        let pages = TenderPages { doc_id: document.doc_id, pages, ocr_run };
         let mut new_events = vec![named(&before, EventBody::DocumentAdded(document))?];
         if !read.requirements.is_empty() || !read.superseded.is_empty() {
             let with_document = Fold::of(events.iter().chain(&new_events));
@@ -778,6 +779,31 @@ impl WorkPackService {
                 event_type: NonEmptyText::new(event.payload.body.type_name())?,
                 object_id: Some(event.meta.event_id.to_string()),
                 payload_hash: self.deps.digest.sha256(&payload),
+            });
+        }
+        if let Some(tender_pages) = pages
+            && let Some(run) = tender_pages.ocr_run
+            && let Some(first) = new_events.first()
+        {
+            let summary = serde_json::json!({
+                "run_id": run.run_id.to_string(),
+                "tender_id": workpack_id.to_string(),
+                "doc_id": tender_pages.doc_id.to_string(),
+                "doc_sha256": run.doc_sha256.as_str(),
+                "engine": run.engine,
+                "model_manifest_sha256": run.model_manifest_sha256.as_ref().map(kotev_domain::tender::Sha256Hex::as_str),
+                "languages": run.languages,
+                "pages_total": run.pages_total,
+                "pages_ocr": run.pages_ocr,
+                "mean_confidence": run.mean_confidence,
+                "min_confidence": run.min_confidence,
+            });
+            audit.push(AuditEntry {
+                ts: run.created_at,
+                actor_key_id: first.payload.author_key_id,
+                event_type: NonEmptyText::new("OcrRunCompleted")?,
+                object_id: Some(tender_pages.doc_id.to_string()),
+                payload_hash: self.deps.digest.sha256(summary.to_string().as_bytes()),
             });
         }
         let held = events.len();

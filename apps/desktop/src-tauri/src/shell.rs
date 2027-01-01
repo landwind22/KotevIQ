@@ -2192,8 +2192,12 @@ mod tests {
                     .to_owned(),
                 heading_path: vec!["6 Health, Safety and Environment".to_owned()],
                 ocr_used: false,
+                ocr_confidence: None,
+                page_kind: kotev_app::ports::PageKind::Native,
+                blocks: Vec::new(),
             }],
             margins: String::new(),
+            ocr_provenance: None,
         };
         let doc_id = id(11);
         app.execute(

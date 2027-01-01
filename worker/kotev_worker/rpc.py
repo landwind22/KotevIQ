@@ -11,6 +11,7 @@ import base64
 import hashlib
 import json
 import logging
+import math
 import os
 import socket
 import sys
@@ -30,6 +31,7 @@ MAX_PATH_CHARS: Final = 4096
 MAX_REDACT_CHARS: Final = 512_000
 MAX_REDACT_UTF8_BYTES: Final = 1 << 20
 MAX_DOCX_PARAGRAPHS: Final = 5_000
+BBOX_LEN: Final = 4
 MAX_ID: Final = (1 << 53) - 1
 _DISCARD_CHUNK: Final = 1 << 16
 _BLOCKED_FAMILIES: Final = frozenset(
@@ -100,7 +102,51 @@ def methods(backends: Sequence[parse.Backend]) -> dict[str, Handler]:
         "parse": lambda params: parse.parse_file(_require_path(params), backends),
         "build_docx": _build_docx_handler,
         "redact_pii": _redact_pii_handler,
+        "render_crop": _render_crop_handler,
     }
+
+
+def _parse_bbox_param(raw: object) -> parse.NormalizedBbox:
+    if not isinstance(raw, list) or len(raw) != BBOX_LEN:
+        raise _InvalidParams
+    coords: list[float] = []
+    for item in raw:
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            raise _InvalidParams
+        try:
+            value = float(item)
+        except OverflowError:
+            raise _InvalidParams from None
+        if not math.isfinite(value):
+            raise _InvalidParams
+        coords.append(value)
+    x0, y0, x1, y1 = coords
+    if not (0.0 <= x0 < x1 <= 1.0 and 0.0 <= y0 < y1 <= 1.0):
+        raise _InvalidParams
+    return (x0, y0, x1, y1)
+
+
+def _render_crop_handler(params: Mapping[str, object]) -> Mapping[str, object]:
+    if not {"path", "page", "bbox"}.issubset(params) or not set(params).issubset(
+        {"path", "page", "bbox", "max_width"}
+    ):
+        raise _InvalidParams
+    path = params["path"]
+    if (
+        not isinstance(path, str)
+        or not 0 < len(path) <= MAX_PATH_CHARS
+        or "\0" in path
+        or not os.path.isabs(path)
+    ):
+        raise _InvalidParams
+    page = params["page"]
+    if type(page) is not int or not 1 <= page <= parse.MAX_PAGES:
+        raise _InvalidParams
+    bbox = _parse_bbox_param(params["bbox"])
+    max_width = params.get("max_width", parse.DEFAULT_CROP_WIDTH)
+    if type(max_width) is not int or not parse.MIN_CROP_WIDTH <= max_width <= parse.MAX_CROP_WIDTH:
+        raise _InvalidParams
+    return docling_backend.render_crop(path, page, bbox, max_width=max_width)
 
 
 def _require_path(params: Mapping[str, object]) -> str:

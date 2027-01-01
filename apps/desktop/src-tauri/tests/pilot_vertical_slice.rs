@@ -617,3 +617,77 @@ fn app_worker_client_reuses_single_shared_worker_and_stops_on_lock() {
     assert!(view.local_ai);
     assert!(first.is_worker_running(), "read-only local_ai probe must not evict the parsing worker");
 }
+
+#[test]
+fn c_14_scanned_tender_ingest_records_ocr_provenance_ledger_and_audit_entry() {
+    use kotev_app::ports::{BlockKind, NormalizedBbox, OcrProvenance, PageBlock, PageKind, ParsedDocument, ParsedPage};
+    use kotev_domain::tender::{DocKind, NonEmptyText, PageNo, ReadabilityReport};
+
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let app = team.authority.app();
+    let text = "4.1 The Contractor shall hold a valid ISO 9001 certificate.".to_owned();
+    let manifest_sha = kotev_testkit::fixtures::sha(99);
+    let parsed = ParsedDocument {
+        sha256: kotev_testkit::fixtures::sha(77),
+        pages: vec![ParsedPage {
+            number: PageNo::new(1).unwrap(),
+            text: text.clone(),
+            heading_path: vec!["4 Quality".to_owned()],
+            ocr_used: true,
+            ocr_confidence: Some(86),
+            page_kind: PageKind::Scan,
+            blocks: vec![PageBlock {
+                kind: BlockKind::Paragraph,
+                char_start: 0,
+                char_end: u32::try_from(text.chars().count()).unwrap(),
+                bbox: NormalizedBbox::new(1_000, 2_000, 9_000, 3_000),
+                confidence: Some(86),
+            }],
+        }],
+        margins: String::new(),
+        ocr_provenance: Some(OcrProvenance {
+            engine: "rapidocr-onnxruntime".to_owned(),
+            model_manifest_sha256: Some(manifest_sha.clone()),
+            languages: vec!["iso:fr".to_owned()],
+            pages_ocr: 1,
+            mean_confidence: Some(86),
+            min_confidence: Some(86),
+        }),
+    };
+    let readability = ReadabilityReport {
+        pages_scanned: 1,
+        pages_unreadable: 0,
+        password_protected: false,
+        ocr_confidence: Some(86),
+    };
+    let (doc_id, _, _) = app
+        .ingest_tender_document(
+            wp,
+            NonEmptyText::new("scanned_itt.pdf").unwrap(),
+            DocKind::Main,
+            &parsed,
+            readability,
+            None,
+        )
+        .unwrap();
+
+    let prov = app.tender_page_provenance(doc_id, PageNo::new(1).unwrap()).unwrap().unwrap();
+    assert!(prov.ocr_used);
+    assert_eq!(prov.ocr_confidence, Some(86));
+    assert_eq!(prov.page_kind, PageKind::Scan);
+    assert!(prov.blocks_json.as_deref().is_some_and(|raw| raw.contains("\"paragraph\"")));
+
+    let runs = app.ocr_runs_for_tender(wp).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].engine, "rapidocr-onnxruntime");
+    assert_eq!(runs[0].model_manifest_sha256, Some(manifest_sha));
+    assert_eq!(runs[0].min_confidence, Some(86));
+
+    app.verify_audit_log().unwrap();
+    let exported = String::from_utf8(app.export_audit_log().unwrap()).unwrap();
+    assert!(exported.contains("OcrRunCompleted"));
+    assert!(exported.contains(&doc_id.to_string()));
+    assert!(!exported.contains("scanned_itt.pdf"));
+    assert!(!exported.contains("ISO 9001"));
+}

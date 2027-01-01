@@ -245,9 +245,12 @@ fn one_page(text: &str) -> ParsedDocument {
         text: text.to_owned(),
         heading_path: Vec::new(),
         ocr_used: false,
+        ocr_confidence: None,
+        page_kind: kotev_app::ports::PageKind::Native,
+        blocks: Vec::new(),
     };
     let sha256 = Sha256Hex::parse(&hex::encode(Sha256::digest(text))).unwrap();
-    ParsedDocument { sha256, pages: vec![page], margins: String::new() }
+    ParsedDocument { sha256, pages: vec![page], margins: String::new(), ocr_provenance: None }
 }
 
 #[test]

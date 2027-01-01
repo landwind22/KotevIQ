@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use kotev_app::ports::{ParsedDocument, ParsedPage};
+use kotev_app::ports::{PageKind, ParsedDocument, ParsedPage};
 use kotev_domain::tender::{Confidence, NonEmptyText, PageNo, Requirement, RequirementKind, RequirementStatus, Weight};
 use kotev_heritage::chunking::MAX_CHUNK_CHARS;
 use kotev_heritage::{FileId, RatedMatch, Rating, chunk_document, missing_brief, useful_and_forgotten};
@@ -15,6 +15,9 @@ fn page(n: u32, text: &str, headings: &[&str]) -> ParsedPage {
         text: text.to_owned(),
         heading_path: headings.iter().map(|h| (*h).to_owned()).collect(),
         ocr_used: false,
+        ocr_confidence: None,
+        page_kind: PageKind::Native,
+        blocks: Vec::new(),
     }
 }
 
@@ -28,6 +31,7 @@ fn a_chunk_keeps_its_page_and_heading_path_and_never_crosses_a_page() {
             page(3, "Third page text.", &["Annex A"]),
         ],
         margins: String::new(),
+        ocr_provenance: None,
     };
     let chunks = chunk_document(&doc);
     let summary: Vec<(u32, Vec<String>, &str)> =
@@ -46,12 +50,78 @@ fn long_text_is_split_into_chunks_no_longer_than_the_limit_and_loses_no_word() {
     let paragraph = (0..600).map(|i| format!("w{i}")).collect::<Vec<_>>().join(" ");
     let one_word = "x".repeat(MAX_CHUNK_CHARS * 2 + 5);
     let text = format!("{paragraph}\n\n{one_word}");
-    let doc = ParsedDocument { sha256: sha(1), pages: vec![page(1, &text, &[])], margins: String::new() };
+    let doc = ParsedDocument {
+        sha256: sha(1),
+        pages: vec![page(1, &text, &[])],
+        margins: String::new(),
+        ocr_provenance: None,
+    };
     let chunks = chunk_document(&doc);
     assert!(chunks.len() >= 4);
     assert!(chunks.iter().all(|c| c.text.chars().count() <= MAX_CHUNK_CHARS));
     let rejoined: String = chunks.iter().map(|c| c.text.replace([' ', '\n'], "")).collect();
     assert_eq!(rejoined, format!("{paragraph}{one_word}").replace(' ', ""));
+}
+
+#[test]
+fn markdown_tables_keep_rows_repeat_headers_and_propagate_ocr_metadata() {
+    let small_table = "| Item | Qty |\n| --- | --- |\n| Valve | 18 |\n| Gauge | 25 |";
+    let mut scan_page = page(2, small_table, &["Schedule"]);
+    scan_page.ocr_used = true;
+    scan_page.ocr_confidence = Some(86);
+    scan_page.page_kind = PageKind::Scan;
+    let doc = ParsedDocument { sha256: sha(2), pages: vec![scan_page], margins: String::new(), ocr_provenance: None };
+    let chunks = chunk_document(&doc);
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(chunks[0].text, small_table);
+    assert!(chunks[0].ocr_used);
+    assert_eq!(chunks[0].ocr_confidence, Some(86));
+
+    let header = "| Code | Description | Unit | Quantity |";
+    let sep = "| --- | --- | --- | --- |";
+    let rows: Vec<String> = (1..=30)
+        .map(|i| format!("| P-{i:04} | Seamless carbon steel line pipe schedule 80 DN300 | m | {i}0 |"))
+        .collect();
+    let big_table = format!("{header}\n{sep}\n{}", rows.join("\n"));
+    let big_doc = ParsedDocument {
+        sha256: sha(3),
+        pages: vec![page(1, &big_table, &[])],
+        margins: String::new(),
+        ocr_provenance: None,
+    };
+    let split = chunk_document(&big_doc);
+    assert!(split.len() >= 2);
+    assert!(split.iter().all(|c| c.text.chars().count() <= MAX_CHUNK_CHARS));
+    assert!(split.iter().all(|c| c.text.starts_with(&format!("{header}\n{sep}\n"))));
+    assert!(split[..split.len() - 1].iter().all(|c| c.goes_on));
+    assert!(!split.last().unwrap().goes_on);
+
+    let wide_header = format!("| {} |", "Col".repeat(MAX_CHUNK_CHARS / 2));
+    let wide_sep = format!("| {} |", "-".repeat(MAX_CHUNK_CHARS / 2));
+    let header_only = format!("{wide_header}\n{wide_sep}");
+    let header_doc = ParsedDocument {
+        sha256: sha(4),
+        pages: vec![page(1, &header_only, &[])],
+        margins: String::new(),
+        ocr_provenance: None,
+    };
+    let header_chunks = chunk_document(&header_doc);
+    assert!(header_chunks.len() >= 2);
+    assert!(header_chunks.iter().all(|c| c.text.chars().count() <= MAX_CHUNK_CHARS));
+    assert_eq!(header_chunks.iter().map(|c| c.text.as_str()).collect::<String>(), header_only);
+
+    let huge_row = format!("| {} |", "A  B".repeat(MAX_CHUNK_CHARS / 2));
+    let huge_table = format!("{header}\n{sep}\n{huge_row}");
+    let huge_doc = ParsedDocument {
+        sha256: sha(5),
+        pages: vec![page(1, &huge_table, &[])],
+        margins: String::new(),
+        ocr_provenance: None,
+    };
+    let huge_chunks = chunk_document(&huge_doc);
+    assert!(huge_chunks.len() >= 2);
+    assert!(huge_chunks.iter().all(|c| c.text.chars().count() <= MAX_CHUNK_CHARS));
+    assert_eq!(huge_chunks.iter().map(|c| c.text.as_str()).collect::<String>(), huge_table);
 }
 
 fn requirement(clause: Option<&str>, quote: &str) -> Requirement {

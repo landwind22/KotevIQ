@@ -13,12 +13,20 @@ fn page(number: u32, text: &str) -> ParsedPage {
         text: text.to_owned(),
         heading_path: Vec::new(),
         ocr_used: false,
+        ocr_confidence: None,
+        page_kind: kotev_app::ports::PageKind::Native,
+        blocks: Vec::new(),
     }
 }
 
 #[expect(clippy::unwrap_used, reason = "test helper")]
 fn doc(pages: Vec<ParsedPage>) -> ParsedDocument {
-    ParsedDocument { sha256: Sha256Hex::parse(&"0".repeat(64)).unwrap(), pages, margins: String::new() }
+    ParsedDocument {
+        sha256: Sha256Hex::parse(&"0".repeat(64)).unwrap(),
+        pages,
+        margins: String::new(),
+        ocr_provenance: None,
+    }
 }
 
 #[test]

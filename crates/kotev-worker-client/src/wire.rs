@@ -9,19 +9,22 @@ use std::sync::LazyLock;
 
 use base64::Engine as _;
 use jsonschema::Validator;
-use kotev_app::ports::{ParsedDocument, ParsedPage, PortError, PortErrorKind};
-use kotev_domain::tender::{ReadabilityReport, Sha256Hex};
+use kotev_app::ports::{
+    BlockKind, NormalizedBbox, OcrProvenance, PageBlock, PageKind, ParsedDocument, ParsedPage, PortError, PortErrorKind,
+};
+use kotev_domain::tender::{PageNo, ReadabilityReport, Sha256Hex};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-use crate::client::{BuiltDocx, DocxParagraph, RedactedExcerpt, RedactionEngine};
+use crate::client::{BuiltDocx, DocxParagraph, RedactedExcerpt, RedactionEngine, RenderedCrop};
 
 const REPLY_SCHEMA: &str = include_str!("../../../worker/schema/reply.json");
 const PREFLIGHT_SCHEMA: &str = include_str!("../../../worker/schema/preflight.result.json");
 const PARSE_SCHEMA: &str = include_str!("../../../worker/schema/parse.result.json");
 const BUILD_DOCX_SCHEMA: &str = include_str!("../../../worker/schema/build_docx.result.json");
 const REDACT_PII_SCHEMA: &str = include_str!("../../../worker/schema/redact_pii.result.json");
+const RENDER_CROP_SCHEMA: &str = include_str!("../../../worker/schema/render_crop.result.json");
 
 /// The longest request line sent to the worker, newline included (`request.json`).
 pub(crate) const MAX_REQUEST_BYTES: usize = 4 << 20;
@@ -39,6 +42,16 @@ const MAX_PAGE_CHARS: usize = 2_000_000;
 const MAX_HEADING_DEPTH: usize = 32;
 const MAX_HEADING_CHARS: usize = 1_000;
 const MAX_MARGIN_CHARS: usize = 20_000;
+const MAX_PAGE_BLOCKS: usize = 2_000;
+const MAX_PROV_ENGINE_CHARS: usize = 64;
+const MAX_PROV_LANGUAGES: usize = 16;
+const MAX_PROV_LANG_CHARS: usize = 32;
+const MIN_CROP_WIDTH: u32 = 64;
+const MAX_CROP_WIDTH: u32 = 1_600;
+const MAX_CROP_HEIGHT: u32 = 2_400;
+const MAX_CROP_PNG_BYTES: usize = 2 << 20;
+const MAX_CROP_BASE64_CHARS: usize = 2_800_000;
+const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// The most paragraphs that the worker puts in one document.
 pub const MAX_DOCX_PARAGRAPHS: usize = 5_000;
 
@@ -47,6 +60,7 @@ static PREFLIGHT: LazyLock<Option<Validator>> = LazyLock::new(|| compile(PREFLIG
 static PARSE: LazyLock<Option<Validator>> = LazyLock::new(|| compile(PARSE_SCHEMA));
 static BUILD_DOCX: LazyLock<Option<Validator>> = LazyLock::new(|| compile(BUILD_DOCX_SCHEMA));
 static REDACT_PII: LazyLock<Option<Validator>> = LazyLock::new(|| compile(REDACT_PII_SCHEMA));
+static RENDER_CROP: LazyLock<Option<Validator>> = LazyLock::new(|| compile(RENDER_CROP_SCHEMA));
 
 fn compile(schema: &str) -> Option<Validator> {
     serde_json::from_str(schema).ok().and_then(|schema: Value| jsonschema::validator_for(&schema).ok())
@@ -58,6 +72,7 @@ pub(crate) enum Method {
     Parse,
     BuildDocx,
     RedactPii,
+    RenderCrop,
 }
 
 impl Method {
@@ -67,6 +82,7 @@ impl Method {
             Self::Parse => "parse",
             Self::BuildDocx => "build_docx",
             Self::RedactPii => "redact_pii",
+            Self::RenderCrop => "render_crop",
         }
     }
 
@@ -76,6 +92,7 @@ impl Method {
             Self::Parse => &PARSE,
             Self::BuildDocx => &BUILD_DOCX,
             Self::RedactPii => &REDACT_PII,
+            Self::RenderCrop => &RENDER_CROP,
         }
     }
 }
@@ -113,6 +130,29 @@ pub(crate) fn redact_pii_params(text: &str) -> Result<Value, PortError> {
         return Err(PortError::new(PortErrorKind::Invalid, "excerpt is too long to redact"));
     }
     Ok(serde_json::json!({ "text": text }))
+}
+
+pub(crate) fn render_crop_params(
+    path: &str,
+    page: PageNo,
+    bbox: NormalizedBbox,
+    max_width: Option<u32>,
+) -> Result<Value, PortError> {
+    if !usize::try_from(page.get()).is_ok_and(|n| n <= MAX_PAGES) {
+        return Err(PortError::new(PortErrorKind::Invalid, "crop parameters are invalid"));
+    }
+    let mut params = serde_json::json!({
+        "path": path,
+        "page": page.get(),
+        "bbox": bbox.to_unit_f64(),
+    });
+    if let Some(width) = max_width {
+        if !(MIN_CROP_WIDTH..=MAX_CROP_WIDTH).contains(&width) {
+            return Err(PortError::new(PortErrorKind::Invalid, "crop width is out of bounds"));
+        }
+        params["max_width"] = width.into();
+    }
+    Ok(params)
 }
 
 #[derive(Serialize)]
@@ -213,6 +253,31 @@ pub(crate) struct WireParse {
     sha256: String,
     pages: Vec<WirePage>,
     margins: String,
+    #[serde(default)]
+    ocr_provenance: Option<WireOcrProvenance>,
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
+#[serde(deny_unknown_fields)]
+struct WireOcrProvenance {
+    engine: String,
+    model_manifest_sha256: Option<String>,
+    languages: Vec<String>,
+    pages_ocr: u32,
+    mean_confidence: Option<u8>,
+    min_confidence: Option<u8>,
+}
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(serde::Serialize))]
+#[serde(deny_unknown_fields)]
+struct WireBlock {
+    kind: String,
+    char_start: u32,
+    char_end: u32,
+    bbox: Option<[f64; 4]>,
+    confidence: Option<u8>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -223,6 +288,13 @@ struct WirePage {
     text: String,
     heading_path: Vec<String>,
     ocr_used: bool,
+    #[serde(default)]
+    ocr_confidence: Option<u8>,
+    #[serde(default)]
+    #[cfg_attr(test, serde(skip_serializing_if = "Option::is_none"))]
+    page_kind: Option<String>,
+    #[serde(default)]
+    blocks: Vec<WireBlock>,
 }
 
 pub(crate) fn readability(result: Value) -> Result<ReadabilityReport, PortError> {
@@ -242,9 +314,82 @@ pub(crate) fn readability(result: Value) -> Result<ReadabilityReport, PortError>
     })
 }
 
+fn parse_provenance(raw: Option<WireOcrProvenance>) -> Result<Option<OcrProvenance>, PortError> {
+    let Some(prov) = raw else { return Ok(None) };
+    let engine_len = prov.engine.chars().count();
+    let valid = (1..=MAX_PROV_ENGINE_CHARS).contains(&engine_len)
+        && prov.languages.len() <= MAX_PROV_LANGUAGES
+        && prov.languages.iter().all(|lang| (1..=MAX_PROV_LANG_CHARS).contains(&lang.chars().count()))
+        && usize::try_from(prov.pages_ocr).is_ok_and(|n| n <= MAX_PAGES)
+        && prov.mean_confidence.is_none_or(|c| c <= 100)
+        && prov.min_confidence.is_none_or(|c| c <= 100);
+    if !valid {
+        return Err(corrupt("worker OCR provenance is out of bounds"));
+    }
+    let model_manifest_sha256 = prov
+        .model_manifest_sha256
+        .map(|raw_hash| Sha256Hex::parse(&raw_hash).map_err(|_| corrupt("worker manifest hash is malformed")))
+        .transpose()?;
+    Ok(Some(OcrProvenance {
+        engine: prov.engine,
+        model_manifest_sha256,
+        languages: prov.languages,
+        pages_ocr: prov.pages_ocr,
+        mean_confidence: prov.mean_confidence,
+        min_confidence: prov.min_confidence,
+    }))
+}
+
+fn unit_to_bp(value: f64) -> Option<u16> {
+    if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+        return None;
+    }
+    let scaled = (value * f64::from(NormalizedBbox::MAX)).round();
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "range-checked finite value in 0..=10_000"
+    )]
+    Some(scaled as u16)
+}
+
+fn parse_blocks(raw_blocks: Vec<WireBlock>, page_chars: usize) -> Result<Vec<PageBlock>, PortError> {
+    if raw_blocks.len() > MAX_PAGE_BLOCKS {
+        return Err(corrupt("worker page blocks are out of bounds"));
+    }
+    let mut blocks = Vec::with_capacity(raw_blocks.len());
+    for block in raw_blocks {
+        let kind = BlockKind::parse(&block.kind).ok_or_else(|| corrupt("worker block kind is unknown"))?;
+        let end = usize::try_from(block.char_end).map_err(|_| corrupt("worker block span is out of bounds"))?;
+        if block.char_start > block.char_end || end > page_chars || block.confidence.is_some_and(|c| c > 100) {
+            return Err(corrupt("worker block span is out of bounds"));
+        }
+        let bbox = block
+            .bbox
+            .map(|[x0, y0, x1, y1]| {
+                let (Some(x0), Some(y0), Some(x1), Some(y1)) =
+                    (unit_to_bp(x0), unit_to_bp(y0), unit_to_bp(x1), unit_to_bp(y1))
+                else {
+                    return Err(corrupt("worker block bbox is out of bounds"));
+                };
+                NormalizedBbox::new(x0, y0, x1, y1).ok_or_else(|| corrupt("worker block bbox is out of bounds"))
+            })
+            .transpose()?;
+        blocks.push(PageBlock {
+            kind,
+            char_start: block.char_start,
+            char_end: block.char_end,
+            bbox,
+            confidence: block.confidence,
+        });
+    }
+    Ok(blocks)
+}
+
 pub(crate) fn document(result: Value) -> Result<ParsedDocument, PortError> {
     let wire: WireParse = typed(result)?;
     let sha256 = Sha256Hex::parse(&wire.sha256).map_err(|_| corrupt("worker hash is malformed"))?;
+    let ocr_provenance = parse_provenance(wire.ocr_provenance)?;
     if wire.pages.len() > MAX_PAGES {
         return Err(corrupt("worker returned too many pages"));
     }
@@ -255,10 +400,12 @@ pub(crate) fn document(result: Value) -> Result<ParsedDocument, PortError> {
     let mut pages = Vec::with_capacity(wire.pages.len());
     for page in wire.pages {
         let number = page.number.get();
+        let page_chars = page.text.chars().count();
         let bounded = usize::try_from(number).is_ok_and(|n| n <= MAX_PAGES)
-            && page.text.chars().count() <= MAX_PAGE_CHARS
+            && page_chars <= MAX_PAGE_CHARS
             && page.heading_path.len() <= MAX_HEADING_DEPTH
-            && page.heading_path.iter().all(|heading| heading.chars().count() <= MAX_HEADING_CHARS);
+            && page.heading_path.iter().all(|heading| heading.chars().count() <= MAX_HEADING_CHARS)
+            && page.ocr_confidence.is_none_or(|percent| percent <= 100);
         if !bounded {
             return Err(corrupt("worker page is out of bounds"));
         }
@@ -266,14 +413,22 @@ pub(crate) fn document(result: Value) -> Result<ParsedDocument, PortError> {
             return Err(corrupt("worker page numbers do not rise"));
         }
         previous = number;
+        let page_kind = match page.page_kind.as_deref() {
+            None => PageKind::Native,
+            Some(raw) => PageKind::parse(raw).ok_or_else(|| corrupt("worker page kind is unknown"))?,
+        };
+        let blocks = parse_blocks(page.blocks, page_chars)?;
         pages.push(ParsedPage {
             number: page.number,
             text: page.text,
             heading_path: page.heading_path,
             ocr_used: page.ocr_used,
+            ocr_confidence: page.ocr_confidence,
+            page_kind,
+            blocks,
         });
     }
-    Ok(ParsedDocument { sha256, pages, margins: wire.margins })
+    Ok(ParsedDocument { sha256, pages, margins: wire.margins, ocr_provenance })
 }
 
 #[derive(Debug, Deserialize)]
@@ -314,6 +469,46 @@ pub(crate) fn redacted_excerpt(result: Value) -> Result<RedactedExcerpt, PortErr
     Ok(RedactedExcerpt { text: wire.text, redactions: wire.redactions, engine })
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireRenderCrop {
+    png_base64: String,
+    width: u32,
+    height: u32,
+    sha256: String,
+}
+
+pub(crate) fn rendered_crop(result: Value) -> Result<RenderedCrop, PortError> {
+    let wire: WireRenderCrop = typed(result)?;
+    if wire.png_base64.is_empty()
+        || wire.png_base64.len() > MAX_CROP_BASE64_CHARS
+        || !(1..=MAX_CROP_WIDTH).contains(&wire.width)
+        || !(1..=MAX_CROP_HEIGHT).contains(&wire.height)
+    {
+        return Err(corrupt("worker crop is out of bounds"));
+    }
+    let expected = Sha256Hex::parse(&wire.sha256).map_err(|_| corrupt("worker crop hash is malformed"))?;
+    let png_bytes = base64::engine::general_purpose::STANDARD
+        .decode(&wire.png_base64)
+        .map_err(|_| corrupt("worker crop base64 is malformed"))?;
+    if png_bytes.len() > MAX_CROP_PNG_BYTES || !png_bytes.starts_with(PNG_MAGIC) {
+        return Err(corrupt("worker crop is not a valid bounded PNG"));
+    }
+    if png_bytes.len() < 24 || &png_bytes[12..16] != b"IHDR" {
+        return Err(corrupt("worker crop PNG header is missing"));
+    }
+    let ihdr_w = u32::from_be_bytes([png_bytes[16], png_bytes[17], png_bytes[18], png_bytes[19]]);
+    let ihdr_h = u32::from_be_bytes([png_bytes[20], png_bytes[21], png_bytes[22], png_bytes[23]]);
+    if ihdr_w != wire.width || ihdr_h != wire.height {
+        return Err(corrupt("worker crop PNG dimensions mismatch"));
+    }
+    let actual = hex::encode(Sha256::digest(&png_bytes));
+    if actual != expected.as_str() {
+        return Err(corrupt("worker crop sha256 mismatch"));
+    }
+    Ok(RenderedCrop { png_bytes, width: wire.width, height: wire.height, sha256: expected })
+}
+
 fn typed<T: serde::de::DeserializeOwned>(result: Value) -> Result<T, PortError> {
     serde_json::from_value(result).map_err(|_| corrupt("worker result has the wrong shape"))
 }
@@ -344,13 +539,28 @@ mod tests {
     }
 
     fn page(number: u32, text: &str, heading_path: Vec<String>) -> WirePage {
-        WirePage { number: NonZeroU32::new(number).unwrap(), text: text.into(), heading_path, ocr_used: false }
+        WirePage {
+            number: NonZeroU32::new(number).unwrap(),
+            text: text.into(),
+            heading_path,
+            ocr_used: false,
+            ocr_confidence: None,
+            page_kind: None,
+            blocks: Vec::new(),
+        }
     }
 
     #[test]
     fn contract_every_schema_compiles() {
-        for text in [REQUEST_SCHEMA, REPLY_SCHEMA, PREFLIGHT_SCHEMA, PARSE_SCHEMA, BUILD_DOCX_SCHEMA, REDACT_PII_SCHEMA]
-        {
+        for text in [
+            REQUEST_SCHEMA,
+            REPLY_SCHEMA,
+            PREFLIGHT_SCHEMA,
+            PARSE_SCHEMA,
+            BUILD_DOCX_SCHEMA,
+            REDACT_PII_SCHEMA,
+            RENDER_CROP_SCHEMA,
+        ] {
             assert!(compile(text).is_some());
         }
     }
@@ -388,8 +598,13 @@ mod tests {
         assert_eq!(as_usize(&page["text"]["maxLength"]), MAX_PAGE_CHARS);
         assert_eq!(as_usize(&page["heading_path"]["maxItems"]), MAX_HEADING_DEPTH);
         assert_eq!(as_usize(&page["heading_path"]["items"]["maxLength"]), MAX_HEADING_CHARS);
+        assert_eq!(as_usize(&page["blocks"]["maxItems"]), MAX_PAGE_BLOCKS);
         assert_eq!(as_usize(&preflight["properties"]["pages_scanned"]["maximum"]), MAX_PAGES);
         assert_eq!(as_usize(&preflight["properties"]["pages_unreadable"]["maximum"]), MAX_PAGES);
+        let crop = schema(RENDER_CROP_SCHEMA);
+        assert_eq!(as_usize(&crop["properties"]["png_base64"]["maxLength"]), MAX_CROP_BASE64_CHARS);
+        assert_eq!(u32::try_from(crop["properties"]["width"]["maximum"].as_u64().unwrap()).unwrap(), MAX_CROP_WIDTH);
+        assert_eq!(u32::try_from(crop["properties"]["height"]["maximum"].as_u64().unwrap()).unwrap(), MAX_CROP_HEIGHT);
     }
 
     #[test]
@@ -404,6 +619,7 @@ mod tests {
                 Method::Parse.name(),
                 Method::BuildDocx.name(),
                 Method::RedactPii.name(),
+                Method::RenderCrop.name(),
             ])
         );
         for method in [Method::Preflight, Method::Parse] {
@@ -428,10 +644,42 @@ mod tests {
             sha256: "a".repeat(64),
             pages: vec![page(1, "x", vec!["4 Scope".into()]), page(2, "", vec![])],
             margins: "Kestrel Marine Ltd\nPage 1".into(),
+            ocr_provenance: Some(WireOcrProvenance {
+                engine: "rapidocr-onnxruntime".into(),
+                model_manifest_sha256: Some("b".repeat(64)),
+                languages: vec!["iso:fr".into()],
+                pages_ocr: 1,
+                mean_confidence: Some(91),
+                min_confidence: Some(88),
+            }),
         };
         let full = serde_json::to_value(full).unwrap();
         assert!(conforms(PARSE_SCHEMA, &full));
-        assert!(document(full).is_ok());
+        let parsed = document(full).unwrap();
+        assert_eq!(parsed.ocr_provenance.unwrap().min_confidence, Some(88));
+        let crop_req = params_request_line(
+            4,
+            Method::RenderCrop,
+            &render_crop_params(
+                "/tmp/a.pdf",
+                PageNo::new(1).unwrap(),
+                NormalizedBbox::new(0, 0, 5_000, 5_000).unwrap(),
+                Some(480),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(conforms(REQUEST_SCHEMA, &serde_json::from_slice(&crop_req).unwrap()));
+        let mut png = [PNG_MAGIC, &[0, 0, 0, 13], b"IHDR", &100_u32.to_be_bytes(), &50_u32.to_be_bytes()].concat();
+        png.extend_from_slice(b"crop");
+        let crop_val = json!({
+            "png_base64": base64::engine::general_purpose::STANDARD.encode(&png),
+            "width": 100,
+            "height": 50,
+            "sha256": hex::encode(Sha256::digest(&png)),
+        });
+        assert!(conforms(RENDER_CROP_SCHEMA, &crop_val));
+        assert_eq!(rendered_crop(crop_val).unwrap().png_bytes, png);
         for ocr_confidence in [Some(100), None] {
             let wire =
                 WirePreflight { pages_scanned: 20_000, pages_unreadable: 0, password_protected: true, ocr_confidence };
@@ -448,6 +696,7 @@ mod tests {
                 sha256: "0".repeat(64),
                 pages: vec![page(number, &"t".repeat(text_chars), vec!["h".repeat(heading_chars); headings])],
                 margins: "m".repeat(MAX_MARGIN_CHARS),
+                ocr_provenance: None,
             })
             .unwrap()
         };
@@ -486,6 +735,7 @@ mod tests {
                 sha256: "0".repeat(64),
                 pages: numbers.map(|n| page(n, "", vec![])).into(),
                 margins: String::new(),
+                ocr_provenance: None,
             };
             assert_eq!(document(serde_json::to_value(wire).unwrap()), Err(corrupt("worker page numbers do not rise")));
         }
@@ -524,5 +774,99 @@ mod tests {
             read_reply(reply.to_string().as_bytes(), 1, Method::Parse),
             Err(ReplyError::Declined(PASSWORD_PROTECTED))
         );
+    }
+
+    #[test]
+    fn crop_and_block_boundaries_reject_malformed_inputs() {
+        assert!(NormalizedBbox::new(100, 100, 100, 200).is_none());
+        assert!(NormalizedBbox::new(100, 200, 300, 200).is_none());
+        assert!(NormalizedBbox::new(300, 100, 100, 200).is_none());
+        assert!(NormalizedBbox::new(0, 0, 10_001, 500).is_none());
+
+        let valid_bbox = NormalizedBbox::new(0, 0, 5_000, 5_000).unwrap();
+        assert!(render_crop_params("/tmp/a.pdf", PageNo::new(1).unwrap(), valid_bbox, Some(63)).is_err());
+        assert!(render_crop_params("/tmp/a.pdf", PageNo::new(1).unwrap(), valid_bbox, Some(1_601)).is_err());
+        assert!(render_crop_params("/tmp/a.pdf", PageNo::new(20_001).unwrap(), valid_bbox, None).is_err());
+
+        let make_png = |w: u32, h: u32| {
+            let mut png = [PNG_MAGIC, &[0, 0, 0, 13], b"IHDR", &w.to_be_bytes(), &h.to_be_bytes()].concat();
+            png.extend_from_slice(b"crop");
+            png
+        };
+        let encode_crop = |bytes: &[u8], w: u32, h: u32, sha: String| {
+            json!({
+                "png_base64": base64::engine::general_purpose::STANDARD.encode(bytes),
+                "width": w,
+                "height": h,
+                "sha256": sha,
+            })
+        };
+        let ok_png = make_png(100, 50);
+        let ok_sha = hex::encode(Sha256::digest(&ok_png));
+        assert_eq!(
+            rendered_crop(encode_crop(&ok_png, 101, 50, ok_sha.clone())),
+            Err(corrupt("worker crop PNG dimensions mismatch"))
+        );
+        assert_eq!(
+            rendered_crop(encode_crop(&ok_png, 100, 50, "0".repeat(64))),
+            Err(corrupt("worker crop sha256 mismatch"))
+        );
+        let bad_magic = vec![0_u8; 32];
+        assert_eq!(
+            rendered_crop(encode_crop(&bad_magic, 100, 50, hex::encode(Sha256::digest(&bad_magic)))),
+            Err(corrupt("worker crop is not a valid bounded PNG"))
+        );
+        let no_ihdr = [PNG_MAGIC, &[0, 0, 0, 13], b"IDAT", &[0; 12]].concat();
+        assert_eq!(
+            rendered_crop(encode_crop(&no_ihdr, 100, 50, hex::encode(Sha256::digest(&no_ihdr)))),
+            Err(corrupt("worker crop PNG header is missing"))
+        );
+        let mut oversized = make_png(100, 50);
+        oversized.resize(MAX_CROP_PNG_BYTES + 1, 0);
+        assert_eq!(
+            rendered_crop(encode_crop(&oversized, 100, 50, hex::encode(Sha256::digest(&oversized)))),
+            Err(corrupt("worker crop is not a valid bounded PNG"))
+        );
+
+        let block_doc = |blocks: Value| {
+            json!({
+                "sha256": "0".repeat(64),
+                "margins": "",
+                "pages": [{
+                    "number": 1,
+                    "text": "abc",
+                    "heading_path": [],
+                    "ocr_used": false,
+                    "blocks": blocks,
+                }],
+            })
+        };
+        assert_eq!(
+            document(block_doc(json!([{"kind": "paragraph", "char_start": 0, "char_end": 4}]))),
+            Err(corrupt("worker block span is out of bounds"))
+        );
+        assert_eq!(
+            document(block_doc(json!([{"kind": "paragraph", "char_start": 2, "char_end": 1}]))),
+            Err(corrupt("worker block span is out of bounds"))
+        );
+        assert_eq!(
+            document(block_doc(json!([{"kind": "paragraph", "char_start": 0, "char_end": 3, "confidence": 101}]))),
+            Err(corrupt("worker block span is out of bounds"))
+        );
+        assert_eq!(
+            document(block_doc(
+                json!([{"kind": "paragraph", "char_start": 0, "char_end": 3, "bbox": [0.5, 0.1, 0.5, 0.4]}])
+            )),
+            Err(corrupt("worker block bbox is out of bounds"))
+        );
+        assert_eq!(
+            document(block_doc(
+                json!([{"kind": "paragraph", "char_start": 0, "char_end": 3, "bbox": [0.7, 0.1, 0.2, 0.4]}])
+            )),
+            Err(corrupt("worker block bbox is out of bounds"))
+        );
+        let too_many =
+            Value::Array(vec![json!({"kind": "paragraph", "char_start": 0, "char_end": 1}); MAX_PAGE_BLOCKS + 1]);
+        assert_eq!(document(block_doc(too_many)), Err(corrupt("worker page blocks are out of bounds")));
     }
 }

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Result of render_crop: bounded PNG crop of one source page region",
+  "description": "Rendered locally for human source verification. Never logged or transmitted off the PC.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["png_base64", "width", "height", "sha256"],
+  "properties": {
+    "png_base64": { "type": "string", "minLength": 1, "maxLength": 2800000 },
+    "width": { "type": "integer", "minimum": 1, "maximum": 1600 },
+    "height": { "type": "integer", "minimum": 1, "maximum": 2400 },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}
