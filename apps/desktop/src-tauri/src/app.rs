@@ -50,8 +50,9 @@ use kotev_licensing::{
 };
 use kotev_readiness::Rail;
 use kotev_sectionalizer::{
-    AddendumScope, Answer, Extraction, Question, answer_with_embedder as answer_question_with_embedder, diff_addendum,
-    draft_tender_record, extract, scan, scan_addendum,
+    AddendumScope, Answer, ClauseVectorCache, Extraction, Question,
+    answer_with_embedder_cached as answer_question_with_embedder_cached, diff_addendum, draft_tender_record, extract,
+    scan, scan_addendum,
 };
 use kotev_store::{InAppAlert, NewChunk, SourceFile, Store, SuccessLogEntry, TenderOutcome};
 use kotev_sync::hosted::{CLOCK_OFF, HostedTransport};
@@ -424,6 +425,60 @@ const _: fn() = || {
     shared::<App>();
 };
 
+const MAX_CACHED_WORKPACKS: usize = 16;
+
+#[derive(Default)]
+struct InterrogationCache {
+    epoch: u64,
+    clock_seq: u64,
+    workpacks: BTreeMap<WorkpackId, (u64, ClauseVectorCache)>,
+}
+
+impl InterrogationCache {
+    fn clear_all(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.workpacks.clear();
+    }
+
+    fn remove(&mut self, workpack_id: WorkpackId) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.workpacks.remove(&workpack_id);
+    }
+
+    fn snapshot_subset(
+        &mut self,
+        workpack_id: WorkpackId,
+        keep: &BTreeSet<kotev_domain::ids::ReqId>,
+    ) -> (u64, ClauseVectorCache) {
+        if let Some((last_used, cache)) = self.workpacks.get_mut(&workpack_id) {
+            self.clock_seq = self.clock_seq.wrapping_add(1);
+            *last_used = self.clock_seq;
+            (self.epoch, cache.subset(keep))
+        } else {
+            (self.epoch, ClauseVectorCache::new())
+        }
+    }
+
+    fn merge_if_current(&mut self, expected_epoch: u64, workpack_id: WorkpackId, incoming: &ClauseVectorCache) {
+        if self.epoch != expected_epoch || incoming.is_empty() {
+            return;
+        }
+        self.clock_seq = self.clock_seq.wrapping_add(1);
+        let seq = self.clock_seq;
+        if let Some((last_used, cache)) = self.workpacks.get_mut(&workpack_id) {
+            *last_used = seq;
+            cache.merge_from(incoming);
+            return;
+        }
+        if self.workpacks.len() >= MAX_CACHED_WORKPACKS
+            && let Some((&oldest, _)) = self.workpacks.iter().min_by_key(|(_, (used, _))| *used)
+        {
+            self.workpacks.remove(&oldest);
+        }
+        self.workpacks.insert(workpack_id, (seq, incoming.clone()));
+    }
+}
+
 /// One PC's KotevIQ.
 #[expect(missing_debug_implementations, reason = "most fields are trait objects with nothing useful to print")]
 pub struct App {
@@ -435,6 +490,7 @@ pub struct App {
     generator_url: Mutex<(Option<String>, Option<u32>)>,
     generator_model: Mutex<Option<String>>,
     mode_a_key: Mutex<Option<zeroize::Zeroizing<String>>>,
+    interrogation_cache: Mutex<InterrogationCache>,
     /// The generation server answers one request at a time. A request that waited there would use up its own
     /// time limit, so it waits here.
     pub(crate) model_turn: Mutex<()>,
@@ -590,6 +646,7 @@ impl App {
             generator_url: Mutex::new((generator_url, None)),
             generator_model: Mutex::new(None),
             mode_a_key: Mutex::new(None),
+            interrogation_cache: Mutex::default(),
             model_turn: Mutex::new(()),
             bid_text: Mutex::new(()),
             what_is_held: Mutex::new(()),
@@ -1694,11 +1751,16 @@ impl App {
         self.clock.now().get().saturating_sub(lock.last_activity().get()) < ACTIVE_MS
     }
 
+    pub(crate) fn clear_interrogation_cache(&self) {
+        self.interrogation_cache.lock().unwrap_or_else(PoisonError::into_inner).clear_all();
+    }
+
     /// Current passcode lock status with idle timeout check (FR-74).
     pub fn app_lock_status(&self) -> PortResult<AppLockStatus> {
         let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
         let status = lock.status(self.clock.now());
         if status.locked {
+            self.clear_interrogation_cache();
             self.store.seal_connection()?;
         }
         Ok(status)
@@ -1709,6 +1771,7 @@ impl App {
     pub fn check_unlocked(&self) -> Result<(), crate::error::CommandError> {
         let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
         if lock.status(self.clock.now()).locked {
+            self.clear_interrogation_cache();
             self.store.seal_connection()?;
             return Err(crate::error::CommandError::new(crate::error::ErrorCode::Denied));
         }
@@ -1721,6 +1784,7 @@ impl App {
         let now = self.clock.now();
         let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
         if lock.status(now).locked {
+            self.clear_interrogation_cache();
             self.store.seal_connection()?;
             return Err(crate::error::CommandError::new(crate::error::ErrorCode::Denied));
         }
@@ -1732,6 +1796,7 @@ impl App {
         let now = self.clock.now();
         let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
         if lock.status(now).locked {
+            self.clear_interrogation_cache();
             self.store.seal_connection()?;
             return Err(PortError::new(PortErrorKind::Denied, "unlock before changing passcode"));
         }
@@ -1761,6 +1826,7 @@ impl App {
         lock.lock_now();
         let status = lock.status(self.clock.now());
         if status.locked {
+            self.clear_interrogation_cache();
             self.store.seal_connection()?;
         }
         Ok(status)
@@ -1775,6 +1841,7 @@ impl App {
     /// Deletes the files a shredded tender left on this PC, and the sealed copies of its keys. The tender stays on
     /// this PC's list for as long as one of them is left, so each sync goes on with it.
     fn clear_shredded(&self, workpack_id: WorkpackId) -> PortResult<Cleared> {
+        self.interrogation_cache.lock().unwrap_or_else(PoisonError::into_inner).remove(workpack_id);
         let files = purge_release_files(&self.data_dir, workpack_id);
         let unlisted = self.place.destroy_unlisted_keys(workpack_id);
         let listed = self.sync.destroy_grants(workpack_id, self.place.is_hosted());
@@ -1815,6 +1882,10 @@ impl App {
     /// Department Leads see only their own section and clauses explicitly shared with them (C-11).
     pub fn interrogate_tender(&self, workpack_id: WorkpackId, question: &str) -> Result<Answer, AppError> {
         let actor = self.actor()?;
+        if self.store.shredded(workpack_id)?.is_some() {
+            self.leave_shredded(workpack_id)?;
+            return Err(PortError::new(PortErrorKind::NotFound, "work pack was shredded").into());
+        }
         let mut state = self.service.view(workpack_id)?.state;
         if !actor.runs_the_bid() {
             let visible: BTreeSet<_> = visible_requirements(&state, actor.key_id)
@@ -1828,12 +1899,29 @@ impl App {
         let today = state.today(self.clock.now());
         let embedder = self.embedder_client();
         let measured = embedder.as_ref().map(|(e, pid)| crate::analytics::TelemetryEmbedder::new(e, self, *pid));
-        let answer = answer_question_with_embedder(
+        let visible_ids: BTreeSet<_> = state.requirements.keys().copied().collect();
+        let (cache_epoch, mut local_cache) = if measured.is_some() {
+            self.interrogation_cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .snapshot_subset(workpack_id, &visible_ids)
+        } else {
+            (0, ClauseVectorCache::new())
+        };
+        let answer = answer_question_with_embedder_cached(
             &state,
             Question::Text(question),
             today,
             measured.as_ref().map(|m| m as &dyn kotev_app::ports::Embedder),
+            measured.is_some().then_some(&mut local_cache),
         );
+        if measured.is_some() && !local_cache.is_empty() && self.store.shredded(workpack_id)?.is_none() {
+            self.interrogation_cache.lock().unwrap_or_else(PoisonError::into_inner).merge_if_current(
+                cache_epoch,
+                workpack_id,
+                &local_cache,
+            );
+        }
         self.store.append(kotev_domain::audit::AuditEntry {
             ts: self.clock.now(),
             actor_key_id: actor.key_id,
@@ -2049,6 +2137,7 @@ impl App {
         *self.generator_model.lock().unwrap_or_else(PoisonError::into_inner) = generator_model.map(str::to_owned);
         *self.embedder_url.lock().unwrap_or_else(PoisonError::into_inner) = (embedder_url, embedder_pid);
         *self.mode_a_key.lock().unwrap_or_else(PoisonError::into_inner) = Some(zeroize::Zeroizing::new(session_key));
+        self.interrogation_cache.lock().unwrap_or_else(PoisonError::into_inner).clear_all();
     }
 
     pub(crate) fn generator_model_name(&self) -> String {
@@ -2587,5 +2676,80 @@ mod tests {
         assert!(!at(Some(-60 * 60_000)).raises_n_19());
         assert!(at(Some(-60 * 60_000 - 1)).raises_n_19());
         assert!(at(Some(10 * 60_000 + 1)).raises_n_19());
+    }
+
+    #[test]
+    fn c_08_interrogation_cache_evicts_lru_drops_stale_epoch_and_removes_shredded_workpack() {
+        struct UnitEmbedder;
+        impl kotev_app::ports::Embedder for UnitEmbedder {
+            fn embed(&self, texts: &[&str]) -> PortResult<Vec<Vec<f32>>> {
+                Ok(vec![vec![1.0, 0.0]; texts.len()])
+            }
+        }
+        let wp = |n: u8| WorkpackId::from_bytes([n; 32]);
+        let req_id = kotev_domain::ids::ReqId::from(Uuid7::from_parts(1, &[1; 10]));
+        let req = kotev_domain::tender::Requirement {
+            req_id,
+            doc_id: DocId::from(Uuid7::from_parts(2, &[2; 10])),
+            section_id: SectionId::from(Uuid7::from_parts(3, &[3; 10])),
+            shared_with: BTreeSet::new(),
+            clause_ref: Some("4.1".to_owned()),
+            page: kotev_domain::tender::PageNo::new(1).unwrap(),
+            quote: NonEmptyText::new("Works shall be fabricated within 50 km of the plant.").unwrap(),
+            kind: kotev_domain::tender::RequirementKind::Requirement,
+            mandatory: true,
+            pass_fail: false,
+            listed_as: None,
+            read_before: Vec::new(),
+            gate_ruling: None,
+            counting_ruling: None,
+            condition: None,
+            weight: kotev_domain::tender::Weight::ONE,
+            confidence: Some(kotev_domain::tender::Confidence::High),
+            status: kotev_domain::tender::RequirementStatus::Extracted,
+            override_reason: None,
+            evidence: Vec::new(),
+            superseded: None,
+            extracted_at: UtcMillis::new(0).unwrap(),
+        };
+        let state = TenderState { requirements: BTreeMap::from([(req_id, req)]), ..TenderState::default() };
+        let mut populated = ClauseVectorCache::new();
+        let today = kotev_domain::time::PlainDate::new(2027, 2, 1).unwrap();
+        let _ = answer_question_with_embedder_cached(
+            &state,
+            Question::Text("Must work be done locally?"),
+            today,
+            Some(&UnitEmbedder),
+            Some(&mut populated),
+        );
+        assert_eq!(populated.len(), 1);
+
+        let mut cache = InterrogationCache::default();
+        let keep = BTreeSet::from([req_id]);
+        let (stale_epoch, _) = cache.snapshot_subset(wp(1), &keep);
+        cache.remove(wp(1));
+        cache.merge_if_current(stale_epoch, wp(1), &populated);
+        assert!(cache.workpacks.is_empty(), "in-flight merge after remove must be dropped");
+
+        let (epoch, _) = cache.snapshot_subset(wp(1), &keep);
+        cache.merge_if_current(epoch, wp(1), &populated);
+        assert_eq!(cache.workpacks.len(), 1);
+        cache.remove(wp(1));
+        assert!(cache.workpacks.is_empty());
+
+        for idx in 1..=16_u8 {
+            let (ep, _) = cache.snapshot_subset(wp(idx), &keep);
+            cache.merge_if_current(ep, wp(idx), &populated);
+        }
+        assert_eq!(cache.workpacks.len(), MAX_CACHED_WORKPACKS);
+        let _ = cache.snapshot_subset(wp(1), &keep);
+        let (ep17, _) = cache.snapshot_subset(wp(17), &keep);
+        cache.merge_if_current(ep17, wp(17), &populated);
+        assert_eq!(cache.workpacks.len(), MAX_CACHED_WORKPACKS);
+        assert!(cache.workpacks.contains_key(&wp(1)), "recently used wp(1) must stay cached");
+        assert!(!cache.workpacks.contains_key(&wp(2)), "oldest wp(2) must be evicted");
+
+        cache.clear_all();
+        assert!(cache.workpacks.is_empty());
     }
 }

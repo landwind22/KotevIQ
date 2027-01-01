@@ -20,7 +20,7 @@ const IRREGULAR: &[(&str, &str)] = &[
     ("paid", "pay"), ("payment", "pay"), ("built", "build"), ("written", "write"), ("held", "hold"),
     ("kept", "keep"), ("sent", "send"), ("taken", "take"), ("given", "give"), ("strength", "strong"),
     ("length", "long"), ("width", "wide"), ("depth", "deep"), ("height", "high"), ("weight", "weigh"),
-    ("maintenance", "maintain"), ("licence", "license"), ("compliance", "comply"), ("registration", "register"),
+    ("maintenance", "maintain"), ("licence", "licens"), ("compliance", "comply"), ("registration", "register"),
 ];
 
 /// Words left whole, because cutting their ending would merge them with another word: an officer is
@@ -126,6 +126,7 @@ mod tests {
             &["large", "larger"],
             &["paid", "payment", "payments"],
             &["supervision", "supervise"],
+            &["licence", "licences", "license", "licenses", "licensed", "licensing"],
         ] {
             let roots: BTreeSet<String> = family.iter().map(|word| root(word)).collect();
             assert_eq!(roots.len(), 1, "{family:?} gives {roots:?}");

@@ -5,7 +5,7 @@ trains no model. It runs third-party open models on the user's PC and, only if a
 turns it on, a cloud model (Mode B). This card covers how KotevIQ uses each model, the limits it
 puts on them, and how they are evaluated.
 
-**Status on 2026-12-31.** Two models are pinned by size and SHA-256 in
+**Status on 2027-01-01.** Two models are pinned by size and SHA-256 in
 `crates/kotev-ai/src/manifest.rs` and benchmarked on one 16 GB CPU-only laptop (Intel Core
 i7-1355U) via `llama-server b13501`: the 16 GB generation candidate (`Qwen3-8B-Q4_K_M.gguf`,
 Apache-2.0, `5,027,783,488` bytes) and the multilingual embedding model (`bge-m3-q8_0.gguf`, MIT,
@@ -144,8 +144,10 @@ On 1 January 2027, after `literal_roots` separation and general EPC vocabulary r
 ([ADR-0100](adr/ADR-0100-gated-hybrid-question-matching-and-degraded-scan-ocr-verification.md)),
 zero-model rules answered **77 of 81 (95.1%)** across the three synthetic tenders (`t01`: 27/27,
 `t02`: 28/28, `t03`: 22/26 = 84.6%, 0 wrong-clause answers, exit 1; all three were read during
-development). With the stateless, gate-protected `bge-m3-q8_0.gguf` fallback enabled (`--embed-url`,
-hard refusal gates applied before embedding, `Confidence::Low` cap), all 5 live repeats answered
+development). With the gate-protected `bge-m3-q8_0.gguf` fallback enabled (`--embed-url`,
+hard refusal gates applied before embedding, `Confidence::Low` cap, bounded per-tender
+`ClauseVectorCache` enabled by default since [ADR-0101](adr/ADR-0101-bounded-clause-vector-cache-and-unified-doc-kind-gating.md)),
+all 5 live repeats answered
 **79 of 81 (97.5%)** (`t01`: 27/27, `t02`: 28/28, `t03`: 24/26 = 92.3%, `answers_95ci=[91.4%, 99.3%]`,
 108/108 recall, 23/23 decoys, 0 CWM, **PASS, exit 0**), with 0 new leaks on the 60-decoy check
 (`57/60`, exact 3 existing Low-confidence rule neighbours). On two external open-access World Bank
@@ -301,17 +303,20 @@ derives `-t 6 -tb 10` on 12 CPUs via `cpu_thread_plan` and keeps `-c 2048` for e
   (`0.5594` cosine, `+0.1356` margin over rank 2). End-to-end Rust execution through
   `verify_model`, `llama_server_args`, `LlamaClient::embed`, `kotev_store::Store` (`float[1024]
   distance_metric=cosine`), and `kotev_heritage::hybrid_search` passed in
-  `crates/kotev-heritage/tests/store_hybrid.rs`. On 2027-01-01, stateless gated fallback
-  (`answer_with_embedder`) ran 5 repeats of `kotev-eval --set full --embed-url` against
-  `bge-m3-q8_0.gguf` (CPU-only, `i7-1355U`, host load ~13–18 / 44% scaling): `calls=60 texts=460
-  ok=60 errors=0`, embedder `total_ms` median **`103,628 ms`** (range `70,908–189,201 ms`),
-  `run_ms` median **`103,932 ms`** (range `71,204–189,629 ms`, 2.67× spread under heavy shared host
-  load — indicative/inconclusive pending idle `G-19` laptop runs); limiter appears to be uncached
-  CPU encoder prefill per fallback call (not separately profiler-traced). `54/81` rule hits
-  short-circuit with 0 embedder calls; the 23 decoys and 4 `t03` misses enter `semantic_match`, and
-  only those eliminated by hard gates make 0 calls (per-tender caching deferred pending `G-19`).
-  The 60-decoy check completed `calls=187 texts=1453 ok=187 errors=0 total_ms=222958
-  run_ms=223370` (`57/60`, `0` new leaks).
+  `crates/kotev-heritage/tests/store_hybrid.rs`. On 2027-01-01, bounded per-tender
+  `ClauseVectorCache` ([ADR-0101](adr/ADR-0101-bounded-clause-vector-cache-and-unified-doc-kind-gating.md))
+  was benchmarked across 5 alternating pairs (`A1..B5`, `--no-embed-cache` vs cached) on
+  `kotev-eval --set full --embed-url` against `bge-m3-q8_0.gguf` (CPU-only, `i7-1355U`, shipped
+  `-t 6 -tb 10 -c 2048`, shared host load `9.40–22.56` with unrelated background processes paging
+  `VmRSS` `773.3 → 374.7–413.7 MiB` in pairs 3–5): every run passed identically (`79/81`, `t03
+  24/26`, `0` CWM, `0` errors); uncached `calls=60 texts=460` median `total_ms` **`145,185 ms`**
+  (`126,633–482,157 ms`) dropped to cached `calls=25 texts=147` (**`-58.3%` calls**, **`-68.0%`
+  texts**) median **`40,971 ms`** (`33,129–171,995 ms`), **`3.54×` faster** at median
+  (`2.78×–3.82×` across all 5 pairs; exceeding `3.13×` text ratio is inferred — tokens are not
+  logged — to reflect eliminating repeated longer clause quotes and 35 HTTP round-trips; absolute
+  idle-laptop latency stays inconclusive pending `G-19`). The single cached 60-decoy check
+  completed `calls=41 texts=125 ok=41 errors=0 total_ms=142142 run_ms=143158` (`57/60`, `0` new
+  leaks, `VmRSS=769.5 MiB`, vs ADR-0100 uncached `calls=187 texts=1453 total_ms=222958`).
 
 ## Ethical considerations
 

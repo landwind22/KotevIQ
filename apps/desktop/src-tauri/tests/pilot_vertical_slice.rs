@@ -121,6 +121,153 @@ fn c_11_hybrid_embedder_never_receives_other_departments_clauses() {
     assert!(!lowered.contains("bid security"), "Finance clause leaked to embedder: {lowered}");
 }
 
+struct RecordingEmbedder {
+    addr: std::net::SocketAddr,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    inputs: std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>,
+    server: std::thread::JoinHandle<()>,
+}
+
+fn spawn_recording_embedder() -> RecordingEmbedder {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let inputs = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+    let stop_srv = Arc::clone(&stop);
+    let inputs_srv = Arc::clone(&inputs);
+    let server = std::thread::spawn(move || {
+        while !stop_srv.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    let mut raw = Vec::new();
+                    let mut buf = [0_u8; 4096];
+                    let header_end = loop {
+                        let n = stream.read(&mut buf).unwrap();
+                        assert!(n > 0, "unexpected EOF reading embedding request");
+                        raw.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let headers = String::from_utf8_lossy(&raw[..header_end]).to_ascii_lowercase();
+                    let content_len: usize = headers
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .unwrap()
+                        .trim()
+                        .parse()
+                        .unwrap();
+                    while raw.len() < header_end + content_len {
+                        let n = stream.read(&mut buf).unwrap();
+                        assert!(n > 0, "unexpected EOF reading embedding body");
+                        raw.extend_from_slice(&buf[..n]);
+                    }
+                    let body = String::from_utf8(raw[header_end..header_end + content_len].to_vec()).unwrap();
+                    let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+                    let batch: Vec<String> =
+                        parsed["input"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect();
+                    let count = batch.len();
+                    inputs_srv.lock().unwrap().push(batch);
+                    let data: Vec<_> =
+                        (0..count).map(|index| serde_json::json!({"index": index, "embedding": [1.0, 0.0]})).collect();
+                    let reply = serde_json::json!({ "data": data }).to_string();
+                    let http = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        reply.len(),
+                        reply
+                    );
+                    stream.write_all(http.as_bytes()).unwrap();
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    RecordingEmbedder { addr, stop, inputs, server }
+}
+
+#[test]
+fn c_11_and_c_08_interrogation_cache_reuses_vectors_isolates_departments_and_purges_on_shred_and_lock() {
+    use std::sync::atomic::Ordering;
+
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let RecordingEmbedder { addr, stop, inputs, server } = spawn_recording_embedder();
+
+    let hse = team.hse_lead.app();
+    hse.attach_mode_a(None, None, Some(format!("http://{addr}")), "cache-test-key".to_owned());
+    let _ = hse.interrogate_tender_view(wp, "Who supervises workplace precautions?").unwrap();
+    let _ = hse.interrogate_tender_view(wp, "Who monitors jobsite precautions?").unwrap();
+
+    hse.configure_app_lock("correct-horse-battery-staple", 5).unwrap();
+    assert!(hse.lock_app_now().unwrap().locked);
+    assert!(hse.unlock_app("correct-horse-battery-staple").unwrap());
+    let _ = hse.interrogate_tender_view(wp, "Who monitors jobsite precautions?").unwrap();
+
+    hse.attach_mode_a(None, None, Some(format!("http://{addr}")), "cache-test-key-2".to_owned());
+    let _ = hse.interrogate_tender_view(wp, "Who monitors jobsite precautions?").unwrap();
+
+    team.set_clocks("2027-02-01T10:20:00Z");
+    assert!(hse.configure_app_lock("another-long-passphrase", 10).is_err());
+    assert!(hse.store_is_sealed());
+    assert!(hse.unlock_app("correct-horse-battery-staple").unwrap());
+    let _ = hse.interrogate_tender_view(wp, "Who monitors jobsite precautions?").unwrap();
+
+    let recorded_len = inputs.lock().unwrap().len();
+    assert_eq!(recorded_len, 5);
+    {
+        let recorded = inputs.lock().unwrap();
+        assert!(recorded[0].len() > 1, "cold query must embed eligible clauses: {:?}", recorded[0]);
+        assert_eq!(
+            recorded[1],
+            vec!["Who monitors jobsite precautions?".to_owned()],
+            "warm query must send question only"
+        );
+        assert!(recorded[2].len() > 1, "lock_app_now must purge cached clause vectors: {:?}", recorded[2]);
+        assert!(recorded[3].len() > 1, "attach_mode_a must purge cached clause vectors: {:?}", recorded[3]);
+        assert!(
+            recorded[4].len() > 1,
+            "idle-expired configure_app_lock must purge cached clause vectors: {:?}",
+            recorded[4]
+        );
+        for batch in recorded.iter() {
+            let joined = batch.join(" ").to_ascii_lowercase();
+            assert!(!joined.contains("naira") && !joined.contains("bid security"), "Finance clause leaked: {joined}");
+        }
+    }
+
+    let authority = team.authority.app();
+    authority.attach_mode_a(None, None, Some(format!("http://{addr}")), "cache-auth-key".to_owned());
+    let _ = authority.interrogate_tender_view(wp, "Who supervises workplace precautions?").unwrap();
+    let _ = authority.interrogate_tender_view(wp, "Who monitors jobsite precautions?").unwrap();
+    let before_shred_calls = inputs.lock().unwrap().len();
+    assert_eq!(before_shred_calls, 7);
+    assert_eq!(
+        inputs.lock().unwrap()[6],
+        vec!["Who monitors jobsite precautions?".to_owned()],
+        "authority warm query must send question only"
+    );
+
+    make_ready(&team, wp);
+    authority.release_bid(wp).unwrap();
+    authority.record_outcome_and_archive(wp, TenderOutcome::NoBid, "Closed for shred".into(), 100, 10).unwrap();
+    authority.request_early_shred(wp, &team.kit[0], &team.kit[1]).unwrap();
+    assert!(authority.interrogate_tender_view(wp, "ISO 45001").is_err());
+    assert!(authority.interrogate_tender_view(wp, "Who monitors jobsite precautions?").is_err());
+    stop.store(true, Ordering::Relaxed);
+    server.join().unwrap();
+    assert_eq!(inputs.lock().unwrap().len(), before_shred_calls, "shredded tender must never call embedder");
+}
+
 #[test]
 fn e_03_addendum_intake_diffs_clauses_and_raises_n_08() {
     let team = Team::enrolled();

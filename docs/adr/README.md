@@ -110,7 +110,8 @@ it.
 | [ADR-0097](ADR-0097-each-key-holder-chooses-the-folders-of-past-bids-where-they-work.md) | Each key holder chooses the folders of past bids where they work | accepted | AI agent; owner review pending |
 | [ADR-0098](ADR-0098-the-hosted-work-pack-names-a-wrong-clock-and-no-pc-corrects-it-by-itself.md) | The hosted Work Pack names a wrong clock, and no PC corrects it by itself | accepted | AI agent; owner review pending |
 | [ADR-0099](ADR-0099-rotated-binary-codes-continuous-cpu-pacing-telemetry-and-linear-pii.md) | Rotate short codes, pace FolderIndexer work, capture live model RSS, and harden PII detection | accepted | AI agent; owner review pending |
-| [ADR-0100](ADR-0100-gated-hybrid-question-matching-and-degraded-scan-ocr-verification.md) | Gate a stateless local-embedding fallback behind hard refusal rules and test degraded French scans | accepted | AI agent; owner review pending |
+| [ADR-0100](ADR-0100-gated-hybrid-question-matching-and-degraded-scan-ocr-verification.md) | Gate a stateless local-embedding fallback behind hard refusal rules and test degraded French scans | accepted; clause-vector cache added by ADR-0101 | AI agent; owner review pending |
+| [ADR-0101](ADR-0101-bounded-clause-vector-cache-and-unified-doc-kind-gating.md) | Cache clause embeddings safely per tender and unify French post-nominal document-kind gating | accepted | AI agent; owner review pending |
 
 ## Write a new record
 
