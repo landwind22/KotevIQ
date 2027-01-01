@@ -618,3 +618,60 @@ fn fr_16_the_buyer_of_a_tender_is_not_another_client_in_that_tender() {
     pass(&team.hse_lead);
     assert_eq!(warned(&hit(&team.hse_lead, wp, "hot work permits", "permits.txt")), told(&[], false));
 }
+
+#[test]
+fn fr_13_heritage_search_marks_older_policy_version_as_superseded() {
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let root = team.root.path().join("past-bids");
+    for sub in ["2023", "2025", "other"] {
+        std::fs::create_dir_all(root.join(sub)).unwrap();
+    }
+    index_files(
+        &team.hse_lead,
+        &root,
+        &[
+            (
+                "2023/HSE Policy.txt",
+                "Kestrel Marine HSE Policy dated 10 January 2023. Legacy fire drill rules and hot work permits.",
+            ),
+            ("2025/HSE Policy.txt", "Kestrel Marine HSE Policy dated 15 March 2025. Updated hot work permits."),
+            ("HSE Policy 2022.txt", "Kestrel Marine hot work permits procedure."),
+            ("other/HSE Policy 2026.txt", "Partner Co hot work permits policy dated 1 April 2026."),
+            ("Drug and Alcohol Policy 2020.txt", "Kestrel Marine hot work permits fitness rule."),
+        ],
+    );
+    enter(&team, &["Kestrel Marine"], &[]);
+    pass(&team.hse_lead);
+
+    let search = team.hse_lead.app().heritage_search(wp, "hot work permits").unwrap();
+    let encoded = serde_json::to_string(&search).unwrap();
+    assert!(!encoded.contains(&root.to_string_lossy().into_owned()), "C-19: paths must never leak in search view");
+
+    let age_of = |file: &str| -> Vec<&'static str> {
+        search.hits.iter().find(|hit| hit.title.as_str() == file).unwrap().age.clone()
+    };
+    let ages: Vec<_> = search.hits.iter().map(|hit| (hit.title.as_str(), hit.age.as_slice())).collect();
+    assert!(
+        search.hits.iter().any(|hit| {
+            hit.title.as_str() == "HSE Policy.txt"
+                && hit.excerpt.as_str().contains("Legacy fire drill")
+                && hit.age.contains(&"superseded_policy")
+        }),
+        "2023 HSE Policy.txt should be flagged superseded: {ages:?}"
+    );
+    assert!(
+        search.hits.iter().any(|hit| {
+            hit.title.as_str() == "HSE Policy.txt"
+                && hit.excerpt.as_str().contains("Updated hot work permits")
+                && !hit.age.contains(&"superseded_policy")
+        }),
+        "2025 HSE Policy.txt must not be flagged superseded by Partner Co 2026: {ages:?}"
+    );
+    assert!(age_of("HSE Policy 2022.txt").contains(&"superseded_policy"), "{ages:?}");
+    assert!(!age_of("Drug and Alcohol Policy 2020.txt").contains(&"superseded_policy"), "{ages:?}");
+
+    let only_old = team.hse_lead.app().heritage_search(wp, "legacy fire drill").unwrap();
+    assert_eq!(only_old.hits.len(), 1);
+    assert!(only_old.hits[0].age.contains(&"superseded_policy"));
+}

@@ -75,7 +75,7 @@ fn message(signer: DeviceId, serial: u32, sealed: &BTreeMap<DeviceId, String>) -
 }
 
 /// Whose documents some files of the index are.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct FileOwnership {
     /// Whether anyone entered a name. Without one nobody can tell.
     named: bool,

@@ -16,7 +16,6 @@ use kotev_store::{StepKind, StoredSuggestion, SuggestionStep};
 use serde::Serialize;
 
 use crate::app::App;
-use crate::bid_pack::DraftContent;
 use crate::error::{CommandError, ErrorCode};
 use crate::lead_passage::DraftParts;
 use crate::views::person;
@@ -135,7 +134,7 @@ pub enum LeadPassage {
     },
     /// No paragraph of the draft comes close to the clause.
     NoneClose,
-    /// The draft is a file that the core does not read.
+    /// The draft is a file that could not be read as text on this PC.
     File,
     NotOnThisPc,
 }
@@ -167,9 +166,11 @@ impl Leads<'_> {
 
     fn passage(&mut self, version_id: VersionId, req: &Requirement) -> Result<LeadPassage, CommandError> {
         if !self.drafts.contains_key(&version_id) {
-            let read = match self.app.section_draft(self.tender_id, version_id)?.as_deref().map(DraftContent::of) {
-                Some(DraftContent::Text(text)) => Read::Text(DraftParts::of(&text)),
-                Some(DraftContent::File(_)) => Read::File,
+            let read = match self.app.section_draft(self.tender_id, version_id)? {
+                Some(bytes) => match self.app.extract_draft_text(self.tender_id, version_id, &bytes) {
+                    Some(text) => Read::Text(DraftParts::of(&text)),
+                    None => Read::File,
+                },
                 None => Read::NotHere,
             };
             self.drafts.insert(version_id, read);

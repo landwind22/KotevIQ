@@ -116,6 +116,7 @@ it.
 | [ADR-0103](ADR-0103-ocr-scan-triage-wire-provenance-table-chunking-and-local-ledger.md) | Add scan/garble triage, wire provenance v2, table-aware chunking, and a local OCR ledger | accepted | AI agent; owner review pending |
 | [ADR-0104](ADR-0104-critical-field-lookalike-detection-review-persistence-and-source-crop-ui.md) | Add critical-field look-alike detection, local review persistence, source crop inspection, and scan provenance badges | accepted | AI agent; owner review pending |
 | [ADR-0105](ADR-0105-worker-backed-ocr-evaluation-harness-and-stage3-hardening.md) | Add worker-backed OCR evaluation harness (`kotev-eval --worker`) and Stage 3 hardening | accepted | AI agent; owner review pending |
+| [ADR-0106](ADR-0106-superseded-policy-detection-worker-draft-quoting-and-ocr-ci-metrics.md) | Superseded policy detection (`G-39`), worker-backed draft quoting (`G-35`), and OCR CI metric output | accepted | AI agent; owner review pending |
 
 ## Write a new record
 

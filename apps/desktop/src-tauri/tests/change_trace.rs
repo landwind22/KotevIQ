@@ -549,3 +549,185 @@ fn c_10_a_status_a_gate_and_a_waiver_set_by_hand_stand_in_the_trace_beside_what_
     }
     assert_eq!(trace(&team.authority, wp).changes[0].lead.drafts[0].passage, LeadPassage::NoneClose);
 }
+
+fn find_python3() -> Option<std::path::PathBuf> {
+    let venv = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(if cfg!(windows) {
+        "../../../worker/.venv/Scripts/python.exe"
+    } else {
+        "../../../worker/.venv/bin/python"
+    });
+    if venv.is_file() {
+        return Some(venv);
+    }
+    for bin in ["python3", "python"] {
+        if std::process::Command::new(bin)
+            .args(["-c", "import sys; assert sys.version_info[0] == 3"])
+            .output()
+            .is_ok_and(|out| out.status.success())
+        {
+            return Some(std::path::PathBuf::from(bin));
+        }
+    }
+    None
+}
+
+fn configure_worker(pc: &mut Pc, python: &std::path::Path, script: &std::path::Path) {
+    let settings = serde_json::json!({
+        "workpack_dir": pc.config().workpack_dir,
+        "worker_program": python,
+        "worker_args": [script],
+    });
+    std::fs::write(pc.data_dir.join("settings.json"), settings.to_string()).unwrap();
+    pc.restart();
+}
+
+fn assert_staging_empty(data_dir: &std::path::Path) {
+    let staging = data_dir.join("draft-staging");
+    if staging.exists() {
+        let entries: Vec<_> = std::fs::read_dir(&staging).unwrap().collect::<Result<_, _>>().unwrap();
+        assert!(entries.is_empty(), "draft-staging must be empty after extraction, found {entries:?}");
+    }
+}
+
+fn install_pdf_stub(team: &mut Pc, root: &std::path::Path, python: &std::path::Path) -> std::path::PathBuf {
+    let stub = root.join("parse_pdf_stub.py");
+    let marker = root.join("pdf_parsed.marker");
+    std::fs::write(
+        &stub,
+        format!(
+            r#"import hashlib, json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    rid = req["id"]
+    if req["method"] == "parse":
+        path = req["params"]["path"]
+        data = open(path, "rb").read()
+        if data.startswith(b"%PDF"):
+            assert path.endswith(".pdf"), path
+            if b"CORRUPT" in data:
+                sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": rid, "error": {{"code": -32001, "message": "unreadable"}}}}) + "\n")
+            else:
+                open({:?}, "w").write("ok")
+                res = {{
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "margins": "",
+                    "pages": [{{
+                        "number": 1,
+                        "text": "6.1 Certificates\nISO 45001 certificate renewed in June.",
+                        "heading_path": [],
+                        "ocr_used": False,
+                        "ocr_confidence": None,
+                        "page_kind": "native",
+                        "blocks": []
+                    }}],
+                    "ocr_provenance": None
+                }}
+                sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": res}}) + "\n")
+        else:
+            sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": rid, "error": {{"code": -32001, "message": "unsupported_format"}}}}) + "\n")
+    else:
+        sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": rid, "result": {{}}}}) + "\n")
+    sys.stdout.flush()
+"#,
+            marker.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    configure_worker(team, python, &stub);
+    marker
+}
+
+fn docx_with_lines(authority: &App, lines: &[&str]) -> Vec<u8> {
+    use kotev_worker_client::{DocxParagraph, DocxRun};
+    let paragraphs: Vec<_> = lines
+        .iter()
+        .map(|line| DocxParagraph { runs: vec![DocxRun { text: (*line).to_owned(), inserted: None }] })
+        .collect();
+    authority.worker_client().unwrap().build_docx(&paragraphs).unwrap().bytes
+}
+
+fn verify_pdf_draft_quoting(team: &mut Team, wp: WorkpackId, req_id: ReqId, python: &std::path::Path) {
+    let marker = install_pdf_stub(&mut team.authority, team.root.path(), python);
+    team.set_clocks("2027-02-03T09:00:00Z");
+    team.hse_lead.app().publish_version(wp, hse_section(), b"%PDF-1.7\nstage4 valid pdf bytes").unwrap();
+    team.sync_all();
+    let pdf_polish = team.authority.app().final_polish(wp).unwrap();
+    assert!(marker.exists(), "stub must have received a staged .pdf file");
+    assert_eq!(pdf_polish.unread_drafts, [], "PDF draft should be read via worker");
+    assert!(matches!(
+        &pdf_polish.suggestions[0].lead.drafts[0].passage,
+        LeadPassage::Closest { text } if text.as_str().contains("renewed in June")
+    ));
+    team.set_clocks("2027-02-03T10:00:00Z");
+    team.authority.app().override_requirement_view(wp, req_id, RequirementStatus::Met, text(WHY)).unwrap();
+    team.sync_all();
+    assert!(passage(&trace(&team.authority, wp).changes[0], 0).contains("renewed in June"));
+    assert_staging_empty(&team.authority.data_dir);
+    assert_eq!(trace(&team.bid_manager, wp).changes[0].lead.drafts[0].passage, LeadPassage::File);
+
+    team.set_clocks("2027-02-04T09:00:00Z");
+    team.hse_lead.app().publish_version(wp, hse_section(), b"%PDF-1.7\nCORRUPT").unwrap();
+    team.sync_all();
+    assert_eq!(team.authority.app().final_polish(wp).unwrap().unread_drafts, [Department::Hse]);
+    team.set_clocks("2027-02-04T10:00:00Z");
+    team.authority.app().override_requirement_view(wp, req_id, RequirementStatus::PartlyMet, text(WHY)).unwrap();
+    assert_eq!(trace(&team.authority, wp).changes[0].lead.drafts[0].passage, LeadPassage::File);
+    assert_staging_empty(&team.authority.data_dir);
+}
+
+#[test]
+fn uc_08_a_word_or_pdf_draft_is_quoted_via_the_worker_and_staged_files_are_removed() {
+    let python = find_python3().unwrap();
+    let worker_main = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../worker/main.py");
+    let mut team = Team::enrolled();
+    let wp = open_tender(&team);
+    let req_id = gate(&team.hse_lead, hse_section());
+    configure_worker(&mut team.authority, &python, &worker_main);
+
+    let docx_bytes = docx_with_lines(
+        team.authority.app(),
+        &["6.1 Certificates", "Our registrar renewed our ISO 45001 certificate in May."],
+    );
+    team.set_clocks("2027-02-02T09:00:00Z");
+    team.hse_lead.app().set_section_publishable(hse_section(), true).unwrap();
+    team.hse_lead.app().publish_version(wp, hse_section(), &docx_bytes).unwrap();
+    team.sync_all();
+
+    propose(&team.authority, wp, req_id, id(940));
+    let polish = team.authority.app().final_polish(wp).unwrap();
+    assert_eq!(polish.unread_drafts, [], "DOCX draft should be read via worker");
+    assert!(matches!(
+        &polish.suggestions[0].lead.drafts[0].passage,
+        LeadPassage::Closest { text } if text.as_str().contains("ISO 45001 certificate in May")
+    ));
+    assert_staging_empty(&team.authority.data_dir);
+
+    team.set_clocks("2027-02-02T10:00:00Z");
+    team.authority.app().decide_suggestion(wp, id(940), true, WHY).unwrap();
+    assert!(passage(&trace(&team.authority, wp).changes[0], 0).contains("ISO 45001 certificate in May"));
+    assert_staging_empty(&team.authority.data_dir);
+
+    let unrelated_docx = docx_with_lines(team.authority.app(), &["Unrelated cafeteria schedule for Tuesday."]);
+    team.set_clocks("2027-02-02T11:00:00Z");
+    team.hse_lead.app().publish_version(wp, hse_section(), &unrelated_docx).unwrap();
+    team.sync_all();
+    assert_eq!(team.authority.app().final_polish(wp).unwrap().unread_drafts, []);
+    propose(&team.authority, wp, req_id, id(941));
+    team.set_clocks("2027-02-02T12:00:00Z");
+    team.authority.app().decide_suggestion(wp, id(941), false, WHY).unwrap();
+    assert_eq!(trace(&team.authority, wp).changes[0].lead.drafts[0].passage, LeadPassage::NoneClose);
+    assert_staging_empty(&team.authority.data_dir);
+
+    verify_pdf_draft_quoting(&mut team, wp, req_id, &python);
+
+    team.authority.app().configure_app_lock("correct horse battery", 15).unwrap();
+    team.authority.app().lock_app_now().unwrap();
+    assert_staging_empty(&team.authority.data_dir);
+    assert!(team.authority.app().unlock_app("correct horse battery").unwrap());
+    team.authority
+        .app()
+        .record_outcome_and_archive(wp, kotev_store::TenderOutcome::NoBid, "No bid".into(), 100, 10)
+        .unwrap();
+    team.authority.app().request_early_shred(wp, &team.kit[0], &team.kit[1]).unwrap();
+    assert_staging_empty(&team.authority.data_dir);
+}

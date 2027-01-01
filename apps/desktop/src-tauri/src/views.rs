@@ -601,7 +601,7 @@ pub struct HeritageHitView {
     pub ownership: &'static str,
     pub doc_date: Option<PlainDate>,
     pub expires_on: Option<PlainDate>,
-    /// Why what it states may hold no more: `expired`, `partly_expired`, `old_certificate` or `old_price`.
+    /// Why what it states may hold no more: `expired`, `partly_expired`, `old_certificate`, `old_price` or `superseded_policy`.
     pub age: Vec<&'static str>,
     /// What its file holds that not everybody may read (FR-16).
     pub flags: BTreeSet<PrivacyFlag>,
@@ -1263,7 +1263,7 @@ impl App {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
         }
-        let _turn = self.bid_text.lock().unwrap_or_else(PoisonError::into_inner);
+        let turn = self.bid_text.lock().unwrap_or_else(PoisonError::into_inner);
         let (_, state) = self.tender(tender_id)?;
         require_before_release(&state)?;
         let stored = self.store.suggestions_for_tender(tender_id)?;
@@ -1286,6 +1286,7 @@ impl App {
         }
         let kind = if accepted { StepKind::Accepted } else { StepKind::Rejected };
         self.record_step(&state, item, kind, reason)?;
+        drop(turn);
         self.final_polish(tender_id)
     }
 
@@ -1319,7 +1320,7 @@ impl App {
         let actor = self.actor_after_first_pull(tender_id)?;
         // The Bid Manager can have held a file back a minute ago. Without the folder, what this PC took in last counts.
         let _ = self.collect_offers(Some(tender_id), None);
-        let _turn = self.bid_text.lock().unwrap_or_else(PoisonError::into_inner);
+        let bid_turn = self.bid_text.lock().unwrap_or_else(PoisonError::into_inner);
         let (_, state) = self.tender(tender_id)?;
         if !self.readiness(&state).ready {
             return Err(REFUSED);
@@ -1367,6 +1368,7 @@ impl App {
         }
         released?;
         self.tell_of_the_release(tender_id, &state, tender.title.as_str(), round, change_count, now);
+        drop(bid_turn);
         self.final_polish(tender_id)
     }
 
@@ -1656,7 +1658,9 @@ impl App {
             (self.find_passages(None, trimmed, &tenders)?, false)
         };
         let max_score = (if used_vector { 2.0 } else { 1.0 }) / f64::from(RRF_K + 1);
-        let judged = judge(&mut passages, &self.store.org_policy()?, state.today(self.clock.now()));
+        let today = state.today(self.clock.now());
+        let superseded = self.superseded_policy_files(&passages, today)?;
+        let judged = judge(&mut passages, &superseded, &self.store.org_policy()?, today);
         let mut hits = Vec::with_capacity(judged.len());
         for Judged { place, passage: chunk, expires_on, age } in judged {
             let scaled = ((place.fused_score / max_score) * 10_000.0).round().clamp(0.0, 10_000.0);

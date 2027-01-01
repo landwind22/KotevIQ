@@ -7,8 +7,8 @@ use std::sync::Mutex;
 use kotev_app::ports::{ChunkIndex, Embedder, IndexHit, PortError, PortErrorKind, PortResult};
 use kotev_domain::policy::{DatedFact, FreshnessLimits, OrgPolicy, OwnershipRule};
 use kotev_heritage::{
-    ChunkView, DocType, FileId, Fused, Hold, Match, Ownership, PolicyVersion, PrivacyFlag, RRF_K, Reuse, SourceFile,
-    ValidityFlag, fuse, hybrid_search, rank, superseded_policies, validity_flags,
+    ChunkView, DocType, FileId, Fused, Hold, Match, Ownership, PolicyFile, PolicyVersion, PrivacyFlag, RRF_K, Reuse,
+    SourceFile, ValidityFlag, fuse, hybrid_search, rank, superseded_policies, superseded_policy_files, validity_flags,
 };
 use kotev_testkit::fixtures::{date, id};
 
@@ -262,6 +262,134 @@ fn fr_13_an_older_policy_with_the_same_title_is_superseded() {
     let mut old = file(1, Ownership::Ours, false);
     old.superseded = true;
     assert_eq!(flags(&old, "policy", &OrgPolicy::default()), [ValidityFlag::SupersededPolicy]);
+}
+
+#[test]
+fn fr_13_superseded_policy_files_marks_older_dated_versioned_and_french_policies() {
+    let pf = |n: u64,
+              file_name: &'static str,
+              scope_key: &'static str,
+              hash: &'static str,
+              ownership: Ownership,
+              stated_date: Option<&str>| PolicyFile {
+        file_id: fid(n),
+        file_name,
+        scope_key,
+        content_hash: hash,
+        ownership,
+        stated_date: stated_date.map(date),
+    };
+    let assert_superseded = |label: &str, files: &[PolicyFile<'_>], expected: &[u64]| {
+        let want: BTreeSet<FileId> = expected.iter().copied().map(fid).collect();
+        assert_eq!(superseded_policy_files(files), want, "{label}");
+    };
+
+    assert_superseded(
+        "dated English across folders",
+        &[
+            pf(1, "HSE Policy 2023.pdf", "h1", "a1", Ownership::Ours, None),
+            pf(2, "HSE Policy 2025.pdf", "h2", "a2", Ownership::Ours, None),
+        ],
+        &[1],
+    );
+    assert_superseded(
+        "dated French and Charte with dotted/accented rev",
+        &[
+            pf(3, "Politique HSE 2023.pdf", "f1", "b1", Ownership::Ours, None),
+            pf(4, "Politique HSE 2025.pdf", "f2", "b2", Ownership::Ours, None),
+            pf(40, "Politique Qualité en 2023.pdf", "f3", "b3", Ownership::Ours, None),
+            pf(41, "Politique Qualité en 2025.pdf", "f4", "b4", Ownership::Ours, None),
+            pf(5, "Charte Qualité rév. 1.pdf", "c1", "c1", Ownership::Ours, None),
+            pf(6, "Charte Qualité rév 2.pdf", "c2", "c2", Ownership::Ours, None),
+        ],
+        &[3, 40, 5],
+    );
+    assert_superseded(
+        "versioned policies and date precedence over annual version reset",
+        &[
+            pf(7, "Safety_Policy_v1.docx", "s1", "d1", Ownership::Ours, None),
+            pf(8, "Safety_Policy_v2.1.docx", "s2", "d2", Ownership::Ours, None),
+            pf(9, "Environmental Policy 2024 v2.pdf", "e1", "e1", Ownership::Ours, None),
+            pf(10, "Environmental Policy 2025 v1.pdf", "e2", "e2", Ownership::Ours, None),
+            pf(11, "HSE Policy 2024.pdf", "r1", "r1", Ownership::Ours, None),
+            pf(12, "HSE Policy rev 2025.pdf", "r2", "r2", Ownership::Ours, None),
+            pf(42, "Fire Policy rev 2024.06.pdf", "r3", "r3", Ownership::Ours, None),
+            pf(43, "Fire Policy rev 2025.03.pdf", "r4", "r4", Ownership::Ours, None),
+        ],
+        &[7, 9, 11, 42],
+    );
+    assert_superseded(
+        "indeterminate same-year dates and identical content hashes",
+        &[
+            pf(13, "Security Policy 2025.pdf", "q1", "f1", Ownership::Ours, None),
+            pf(14, "Security Policy 2025-03-10.pdf", "q2", "f2", Ownership::Ours, None),
+            pf(15, "Code Policy 2022.pdf", "k1", "same", Ownership::Ours, None),
+            pf(16, "Code Policy 2024.pdf", "k2", "same", Ownership::Ours, None),
+        ],
+        &[],
+    );
+    assert_superseded(
+        "ownership isolation and folder scoping for NotOurs and Unknown",
+        &[
+            pf(17, "Quality Policy 2024.pdf", "o1", "g1", Ownership::Ours, None),
+            pf(18, "Quality Policy 2026.pdf", "o2", "g2", Ownership::NotOurs, None),
+            pf(19, "HSE Policy 2024.pdf", "partner-a", "pa1", Ownership::NotOurs, None),
+            pf(20, "HSE Policy 2026.pdf", "partner-b", "pb1", Ownership::NotOurs, None),
+            pf(21, "HSE Policy 2025.pdf", "partner-a", "pa2", Ownership::NotOurs, None),
+            pf(22, "Travel Policy 2024.pdf", "u1", "u1", Ownership::Unknown, None),
+            pf(23, "Travel Policy 2026.pdf", "u2", "u2", Ownership::Unknown, None),
+        ],
+        &[19],
+    );
+    assert_superseded(
+        "bare titles scoped by folder, non-policy and ZIP excluded, stated date overrides filename",
+        &[
+            pf(24, "Policy 2023.pdf", "dept-hse", "j1", Ownership::Ours, None),
+            pf(25, "Policy 2025.pdf", "dept-hse", "j2", Ownership::Ours, None),
+            pf(26, "Policy 2026.pdf", "dept-hr", "j3", Ownership::Ours, None),
+            pf(27, "ISO 9001 Certificate 2023.pdf", "x1", "m1", Ownership::Ours, None),
+            pf(28, "ISO 9001 Certificate 2025.pdf", "x2", "m2", Ownership::Ours, None),
+            pf(29, "HSE Policy 2026.zip", "z1", "z1", Ownership::Ours, None),
+            pf(30, "Ethics Policy 2026.pdf", "w1", "w1", Ownership::Ours, Some("2022-01-01")),
+            pf(31, "Ethics Policy 2023.pdf", "w2", "w2", Ownership::Ours, Some("2025-06-01")),
+        ],
+        &[24, 30],
+    );
+}
+
+#[test]
+fn fr_13_standards_edition_years_stay_in_policy_topic_key() {
+    let pf = |n: u64, file_name: &'static str, scope_key: &'static str, hash: &'static str| PolicyFile {
+        file_id: fid(n),
+        file_name,
+        scope_key,
+        content_hash: hash,
+        ownership: Ownership::Ours,
+        stated_date: None,
+    };
+    let files = [
+        pf(32, "ISO 2022 Compliance Policy.pdf", "n1", "p1"),
+        pf(33, "ISO 2022 Compliance Policy 2024.pdf", "n2", "p2"),
+        pf(34, "ISO 9001-2015 Quality Policy.pdf", "n3", "p3"),
+        pf(35, "ISO 9001-2015 Quality Policy 2024.pdf", "n4", "p4"),
+        pf(36, "ASME B16.5-2020 Piping Policy.pdf", "n5", "p5"),
+        pf(37, "ASME B16.5-2020 Piping Policy 2024.pdf", "n6", "p6"),
+        pf(38, "ISO/IEC 27001-2022 Security Policy.pdf", "n7", "p7"),
+        pf(39, "ISO/IEC 27001-2022 Security Policy 2024.pdf", "n8", "p8"),
+    ];
+    assert_eq!(superseded_policy_files(&files), BTreeSet::new());
+    assert_eq!(
+        kotev_heritage::policy_topic_key("ISO 9001-2015 Quality Policy.pdf", "n3").as_deref(),
+        Some("iso 9001 2015 quality policy")
+    );
+    assert_eq!(
+        kotev_heritage::policy_topic_key("ASME B16.5-2020 Piping Policy.pdf", "n5").as_deref(),
+        Some("asme b16 5 2020 piping policy")
+    );
+    assert_eq!(
+        kotev_heritage::policy_topic_key("ISO/IEC 27001-2022 Security Policy.pdf", "n7").as_deref(),
+        Some("iso iec 27001 2022 security policy")
+    );
 }
 
 #[test]

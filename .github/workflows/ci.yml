@@ -158,7 +158,7 @@ jobs:
       - name: Read PDFs
         env:
           KOTEV_REQUIRE_MODELS: "1"
-        run: uv run --frozen --no-sync pytest -q tests/test_docling.py
+        run: uv run --frozen --no-sync pytest -q -rP tests/test_docling.py
       - name: Package the worker and read PDFs with it
         run: |
           uv run --frozen --no-sync pyinstaller --clean --noconfirm kotev-worker.spec

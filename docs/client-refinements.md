@@ -87,9 +87,10 @@ what the lead of the section had written in the latest draft. It also holds ever
 a gate, a moved clause. The lead reads what went into the own section. The bid pack that leaves the organisation holds
 nothing of it.
 
-The names of the source files stay on the PC of the Authority. The app quotes a draft only when it is a text and not a Word
-or PDF file ([gap G-35](production-gaps.md)). What the Authority rejected or took back stays on that PC and
-does not move to a new one ([gap G-38](production-gaps.md)).
+The names of the source files stay on the PC of the Authority. Word, PDF, Office, and image drafts are quoted via the
+local parsing worker with ephemeral private staging ([ADR-0106](adr/ADR-0106-superseded-policy-detection-worker-draft-quoting-and-ocr-ci-metrics.md),
+G-35 closed). What the Authority rejected or took back stays on that PC and does not move to a new one
+([gap G-38](production-gaps.md)).
 
 Record: [ADR-0075](adr/ADR-0075-every-change-after-the-leads-keeps-its-source-its-reason-and-what-the-lead-wrote.md).
 

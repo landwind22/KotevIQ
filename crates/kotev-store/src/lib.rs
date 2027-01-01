@@ -50,7 +50,7 @@ pub use analytics::{
 pub use archive::{NewOcrRun, ProvenSetHandover, ProvenSetItem, StoredOcrRun, TenderPageProvenance};
 pub use audit::AuditVerification;
 pub use blind_test::{BlindPack, BlindScore};
-pub use index::{EMBEDDING_DIM, IndexedChunk, NewChunk, NotedFile, SourceFile};
+pub use index::{EMBEDDING_DIM, IndexedChunk, IndexedPolicyFile, NewChunk, NotedFile, SourceFile};
 pub use jobs::{Job, JobId};
 pub use keys::{PIN_CORRUPT, SHRED_INCOMPLETE, SHREDDED};
 pub use library::{InstalledLibrary, LibraryHit, LibrarySource, NewLibrarySource, OLDER_LIBRARY};
