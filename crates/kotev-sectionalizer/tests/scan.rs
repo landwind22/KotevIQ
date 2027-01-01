@@ -7,11 +7,19 @@ use kotev_sectionalizer::{Scan, Strength, StripReason, scan, scan_addendum};
 use kotev_testkit::fixtures::sha;
 
 fn page(n: u32, text: &str) -> ParsedPage {
-    ParsedPage { number: PageNo::new(n).unwrap(), text: text.to_owned(), heading_path: Vec::new(), ocr_used: false }
+    ParsedPage {
+        number: PageNo::new(n).unwrap(),
+        text: text.to_owned(),
+        heading_path: Vec::new(),
+        ocr_used: false,
+        ocr_confidence: None,
+        page_kind: kotev_app::ports::PageKind::Native,
+        blocks: Vec::new(),
+    }
 }
 
 fn scanned(pages: Vec<ParsedPage>) -> Scan {
-    scan(&ParsedDocument { sha256: sha(1), pages, margins: String::new() })
+    scan(&ParsedDocument { sha256: sha(1), pages, margins: String::new(), ocr_provenance: None })
 }
 
 type Row<'a> = (u32, Option<&'a str>, &'a str, Strength, RequirementKind);
@@ -698,6 +706,7 @@ fn fr_06_an_addendum_withdraws_only_what_an_instruction_names_by_clause() {
              2.3 Clause 6.2 is withdrawn.",
         )],
         margins: String::new(),
+        ocr_provenance: None,
     });
     let deleted: Vec<&str> = found.deletions.iter().map(|d| d.clause_ref.as_str()).collect();
     assert_eq!(deleted, ["6.2"]);
@@ -724,8 +733,12 @@ Clause 4.2.1 is amended to read: The Contractor shall hold ISO 14001:2015.
 Clause 4.2.3 is deleted in its entirety.
 
 Clauses 7.1 and 7.2 are withdrawn.";
-    let found =
-        scan_addendum(&ParsedDocument { sha256: sha(1), pages: vec![page(1, addendum)], margins: String::new() });
+    let found = scan_addendum(&ParsedDocument {
+        sha256: sha(1),
+        pages: vec![page(1, addendum)],
+        margins: String::new(),
+        ocr_provenance: None,
+    });
     assert_eq!(
         rows(&found),
         [(

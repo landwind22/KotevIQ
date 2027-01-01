@@ -56,6 +56,8 @@ pub struct IndexedChunk {
     pub page: Option<PageNo>,
     pub text: String,
     pub doc_date: Option<PlainDate>,
+    pub ocr_used: bool,
+    pub ocr_confidence: Option<u8>,
 }
 
 /// One searchable piece of a file.
@@ -67,6 +69,8 @@ pub struct NewChunk<'a> {
     pub text: &'a str,
     /// The text is a part of a paragraph, and the next chunk has the next part.
     pub goes_on: bool,
+    pub ocr_used: bool,
+    pub ocr_confidence: Option<u8>,
     /// `EMBEDDING_DIM` finite values, or `None` to index the chunk for keywords only.
     pub embedding: Option<&'a [f32]>,
 }
@@ -81,10 +85,22 @@ impl Store {
 
     /// Indexes multiple files inside a single `BEGIN IMMEDIATE` transaction to amortize SQLCipher fsyncs.
     pub fn index_files_batch(&self, files: &[(SourceFile<'_>, &[NewChunk<'_>])]) -> PortResult<Vec<Vec<i64>>> {
+        let pairs: Vec<(SourceFile<'_>, &[NewChunk<'_>], Option<&crate::NewOcrRun>)> =
+            files.iter().map(|(file, chunks)| (*file, *chunks, None)).collect();
+        self.index_files_batch_with_ocr(&pairs)
+    }
+
+    /// Indexes files and optional OCR provenance rows in one transaction. On re-index, each
+    /// `NewOcrRun.source_file_id` is replaced with the resolved `source_file.file_id`. Refuses any
+    /// `tender_id` carrying a shred tombstone (`SHREDDED`).
+    pub fn index_files_batch_with_ocr(
+        &self,
+        files: &[(SourceFile<'_>, &[NewChunk<'_>], Option<&crate::NewOcrRun>)],
+    ) -> PortResult<Vec<Vec<i64>>> {
         if files.is_empty() {
             return Ok(Vec::new());
         }
-        for (file, chunks) in files {
+        for (file, chunks, _) in files {
             if file.path.to_str().is_none() {
                 return Err(PortError::new(PortErrorKind::Invalid, "a path is not valid UTF-8"));
             }
@@ -97,8 +113,19 @@ impl Store {
         self.with_conn(|conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db("begin indexing"))?;
             let mut all_rowids = Vec::with_capacity(files.len());
-            for (file, chunks) in files {
-                all_rowids.push(insert_one_file(&tx, file, chunks)?);
+            for (file, chunks, ocr_run) in files {
+                let (file_id, rowids) = insert_one_file(&tx, file, chunks)?;
+                if let Some(run) = ocr_run {
+                    if let Some(tender_id) = run.tender_id
+                        && crate::shred::tombstone(&tx, tender_id)?.is_some()
+                    {
+                        return Err(crate::keys::SHREDDED);
+                    }
+                    let mut linked = (*run).clone();
+                    linked.source_file_id = Some(file_id);
+                    crate::archive::insert_ocr_run(&tx, &linked)?;
+                }
+                all_rowids.push(rowids);
             }
             tx.commit().map_err(db("commit indexing"))?;
             Ok(all_rowids)
@@ -206,7 +233,7 @@ impl Store {
             for slice in rowids.chunks(BATCH) {
                 let placeholders = vec!["?"; slice.len()].join(", ");
                 let sql = format!(
-                    "SELECT c.chunk_rowid, c.file_id, f.path, f.sha256, c.page, c.text, f.doc_date
+                    "SELECT c.chunk_rowid, c.file_id, f.path, f.sha256, c.page, c.text, f.doc_date, c.ocr_used, c.ocr_confidence
                      FROM chunk c
                      JOIN source_file f ON f.file_id = c.file_id
                      WHERE c.chunk_rowid IN ({placeholders})"
@@ -222,11 +249,13 @@ impl Store {
                             r.get::<_, Option<u32>>(4)?,
                             r.get::<_, String>(5)?,
                             r.get::<_, Option<String>>(6)?,
+                            r.get::<_, bool>(7)?,
+                            r.get::<_, Option<u8>>(8)?,
                         ))
                     })
                     .map_err(db("load indexed chunks"))?;
                 for row in rows {
-                    let (chunk_rowid, file_id, raw_path, sha256, page, text, doc_date) =
+                    let (chunk_rowid, file_id, raw_path, sha256, page, text, doc_date, ocr_used, ocr_confidence) =
                         row.map_err(db("read an indexed chunk"))?;
                     let file_id =
                         file_id.parse().map_err(|_| PortError::new(PortErrorKind::Corrupt, "chunk file_id"))?;
@@ -241,7 +270,17 @@ impl Store {
                     let file_name = file_name(&raw_path);
                     out.insert(
                         chunk_rowid,
-                        IndexedChunk { chunk_rowid, file_id, file_name, sha256, page, text, doc_date },
+                        IndexedChunk {
+                            chunk_rowid,
+                            file_id,
+                            file_name,
+                            sha256,
+                            page,
+                            text,
+                            doc_date,
+                            ocr_used,
+                            ocr_confidence,
+                        },
                     );
                 }
             }
@@ -467,7 +506,11 @@ fn last_words(text: &str) -> &str {
     if start == 0 { text } else { end.split_once(char::is_whitespace).map_or("", |(_, words)| words) }
 }
 
-fn insert_one_file(tx: &Transaction<'_>, file: &SourceFile<'_>, chunks: &[NewChunk<'_>]) -> PortResult<Vec<i64>> {
+fn insert_one_file(
+    tx: &Transaction<'_>,
+    file: &SourceFile<'_>,
+    chunks: &[NewChunk<'_>],
+) -> PortResult<(Uuid7, Vec<i64>)> {
     let path = file.path.to_str().ok_or(PortError::new(PortErrorKind::Invalid, "a path is not valid UTF-8"))?;
     let known: Option<String> = tx
         .query_row(
@@ -478,6 +521,8 @@ fn insert_one_file(tx: &Transaction<'_>, file: &SourceFile<'_>, chunks: &[NewChu
         .optional()
         .map_err(db("look for an indexed file"))?;
     let file_id = known.unwrap_or_else(|| file.file_id.to_string());
+    let parsed_file_id: Uuid7 =
+        file_id.parse().map_err(|_| PortError::new(PortErrorKind::Corrupt, "source file_id"))?;
     tx.execute("DELETE FROM source_file WHERE file_id = ?1 OR path = ?2", [&file_id, path])
         .map_err(db("replace an indexed file"))?;
     tx.execute(
@@ -498,8 +543,17 @@ fn insert_one_file(tx: &Transaction<'_>, file: &SourceFile<'_>, chunks: &[NewChu
     for chunk in chunks {
         let headings = serde_json::to_string(chunk.heading_path).map_err(|_| encoding_error())?;
         tx.execute(
-            "INSERT INTO chunk (file_id, page, heading_path, text, goes_on) VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![file_id, chunk.page.map(PageNo::get), headings, chunk.text, chunk.goes_on],
+            "INSERT INTO chunk (file_id, page, heading_path, text, goes_on, ocr_used, ocr_confidence)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            rusqlite::params![
+                file_id,
+                chunk.page.map(PageNo::get),
+                headings,
+                chunk.text,
+                chunk.goes_on,
+                chunk.ocr_used,
+                chunk.ocr_confidence,
+            ],
         )
         .map_err(db("index a chunk"))?;
         let rowid = tx.last_insert_rowid();
@@ -508,7 +562,7 @@ fn insert_one_file(tx: &Transaction<'_>, file: &SourceFile<'_>, chunks: &[NewChu
         }
         rowids.push(rowid);
     }
-    Ok(rowids)
+    Ok((parsed_file_id, rowids))
 }
 
 impl ChunkIndex for Store {

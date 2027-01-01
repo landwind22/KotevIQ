@@ -25,6 +25,7 @@ from kotev_worker.parse import (
     MAX_PAGES,
     Backend,
     Document,
+    OcrProvenance,
     Page,
     PageBuilder,
     Refusal,
@@ -210,6 +211,7 @@ def _collect_pack_pages(
     until: float,
 ) -> Document:
     pages: list[Page] = []
+    member_provenance: list[OcrProvenance] = []
     budget = _ByteBudget(limit=MAX_ZIP_PACK_BYTES)
     for clean, suffix, entry in selected:
         if entry.file_size > budget.remaining:
@@ -232,10 +234,51 @@ def _collect_pack_pages(
                     heading_path=(clean, *page.heading_path),
                     scanned=page.scanned,
                     ocr_used=page.ocr_used,
+                    ocr_confidence=page.ocr_confidence,
+                    page_kind=page.page_kind,
+                    blocks=page.blocks,
                 )
             )
+        if doc.ocr_provenance is not None:
+            member_provenance.append(doc.ocr_provenance)
     # Without margins, because nothing would tell which document of the pack each line belongs to.
-    return Document(tuple(pages)) if pages else Document.unreadable()
+    if not pages:
+        return Document.unreadable()
+    provenance = _merge_ocr_provenance(member_provenance)
+    return Document(
+        tuple(pages),
+        ocr_confidence=provenance.mean_confidence if provenance is not None else None,
+        ocr_provenance=provenance,
+    )
+
+
+def _merge_ocr_provenance(items: Sequence[OcrProvenance]) -> OcrProvenance | None:
+    if not items:
+        return None
+    ocr_items = [item for item in items if item.pages_ocr > 0]
+    pages_ocr = sum(item.pages_ocr for item in ocr_items)
+    engine = ocr_items[0].engine if ocr_items else items[0].engine
+    manifest_hashes = {item.model_manifest_sha256 for item in items if item.model_manifest_sha256 is not None}
+    manifest_sha = next(iter(manifest_hashes)) if len(manifest_hashes) == 1 else None
+    languages = tuple(dict.fromkeys(lang for item in ocr_items for lang in item.languages))
+    weighted = [
+        (item.mean_confidence, item.pages_ocr) for item in ocr_items if item.mean_confidence is not None
+    ]
+    mean_conf = (
+        round(sum(score * weight for score, weight in weighted) / sum(weight for _, weight in weighted))
+        if weighted
+        else None
+    )
+    mins = [item.min_confidence for item in ocr_items if item.min_confidence is not None]
+    min_conf = min(mins) if mins else None
+    return OcrProvenance(
+        engine=engine,
+        model_manifest_sha256=manifest_sha,
+        languages=languages,
+        pages_ocr=pages_ocr,
+        mean_confidence=mean_conf,
+        min_confidence=min_conf,
+    )
 
 
 def _read_pack_member(

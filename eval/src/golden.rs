@@ -508,6 +508,9 @@ impl Parser<'_> {
                     text,
                     heading_path: Vec::new(),
                     ocr_used: ocr.contains(&n),
+                    ocr_confidence: None,
+                    page_kind: kotev_app::ports::PageKind::Native,
+                    blocks: Vec::new(),
                 })
             })
             .collect();

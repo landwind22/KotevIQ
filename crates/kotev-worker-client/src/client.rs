@@ -10,8 +10,8 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kotev_app::ports::{DocumentParser, ParsedDocument, PortError, PortErrorKind, PortResult};
-use kotev_domain::tender::{ReadabilityReport, Sha256Hex};
+use kotev_app::ports::{DocumentParser, NormalizedBbox, ParsedDocument, PortError, PortErrorKind, PortResult};
+use kotev_domain::tender::{PageNo, ReadabilityReport, Sha256Hex};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -58,6 +58,15 @@ pub struct RedactedExcerpt {
     pub text: String,
     pub redactions: u32,
     pub engine: RedactionEngine,
+}
+
+/// A bounded PNG crop rendered locally by `render_crop` for human source inspection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderedCrop {
+    pub png_bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub sha256: Sha256Hex,
 }
 
 /// How to start the worker: a program and fixed arguments, run directly with no shell.
@@ -238,6 +247,21 @@ impl WorkerClient {
     pub fn redact_pii(&self, text: &str) -> PortResult<RedactedExcerpt> {
         let params = wire::redact_pii_params(text)?;
         self.call_params(Method::RedactPii, &params, wire::redacted_excerpt)
+    }
+
+    /// Renders a local PNG crop (`max_width` in `64..=1600`, PNG `<= 2 MiB`) and verifies magic
+    /// bytes, `IHDR` dimensions, and SHA-256. Uses `document_timeout` to cover cold model check
+    /// and loading large PDFs.
+    pub fn render_crop(
+        &self,
+        file: &Path,
+        page: PageNo,
+        bbox: NormalizedBbox,
+        max_width: Option<u32>,
+    ) -> PortResult<RenderedCrop> {
+        let path = request_path(file)?;
+        let params = wire::render_crop_params(&path, page, bbox, max_width)?;
+        self.call_within(self.document_timeout, Method::RenderCrop, &params, wire::rendered_crop)
     }
 
     fn exchange(&self, session: &mut Session, request: &[u8], timeout: Duration) -> PortResult<Vec<u8>> {

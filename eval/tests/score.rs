@@ -67,7 +67,15 @@ fn tender(requirements: Vec<Reference>, questions: Vec<GoldenQuestion>) -> Golde
         documents: vec![GoldenDocument {
             id: String::from("itt"),
             kind: GoldenDocKind::Main,
-            pages: vec![ParsedPage { number: page(1), text: String::new(), heading_path: Vec::new(), ocr_used: false }],
+            pages: vec![ParsedPage {
+                number: page(1),
+                text: String::new(),
+                heading_path: Vec::new(),
+                ocr_used: false,
+                ocr_confidence: None,
+                page_kind: kotev_app::ports::PageKind::Native,
+                blocks: Vec::new(),
+            }],
         }],
         requirements,
         evidence: Vec::new(),

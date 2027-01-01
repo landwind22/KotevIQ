@@ -438,10 +438,18 @@ impl App {
             .enumerate()
             .filter_map(|(i, p)| {
                 let num = NonZeroU32::new(u32::try_from(i + 1).ok()?)?;
-                Some(ParsedPage { number: num, text: p.to_owned(), heading_path: Vec::new(), ocr_used: false })
+                Some(ParsedPage {
+                    number: num,
+                    text: p.to_owned(),
+                    heading_path: Vec::new(),
+                    ocr_used: false,
+                    ocr_confidence: None,
+                    page_kind: kotev_app::ports::PageKind::Native,
+                    blocks: Vec::new(),
+                })
             })
             .collect();
-        let parsed = ParsedDocument { sha256, pages, margins: String::new() };
+        let parsed = ParsedDocument { sha256, pages, margins: String::new(), ocr_provenance: None };
         self.finish_ingest(tender_id, &name, amends, &parsed, ReadabilityReport::default())
     }
 
@@ -526,10 +534,21 @@ impl App {
             .enumerate()
             .filter_map(|(i, page)| {
                 let num = NonZeroU32::new(u32::try_from(i + 1).ok()?)?;
-                Some(ParsedPage { number: num, text: page.to_owned(), heading_path: Vec::new(), ocr_used: false })
+                Some(ParsedPage {
+                    number: num,
+                    text: page.to_owned(),
+                    heading_path: Vec::new(),
+                    ocr_used: false,
+                    ocr_confidence: None,
+                    page_kind: kotev_app::ports::PageKind::Native,
+                    blocks: Vec::new(),
+                })
             })
             .collect();
-        Ok((ParsedDocument { sha256, pages, margins: String::new() }, ReadabilityReport::default()))
+        Ok((
+            ParsedDocument { sha256, pages, margins: String::new(), ocr_provenance: None },
+            ReadabilityReport::default(),
+        ))
     }
 
     fn finish_ingest(

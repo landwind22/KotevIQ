@@ -323,6 +323,9 @@ pub fn itt_pages() -> ParsedDocument {
         text: text.to_owned(),
         heading_path: vec![heading.to_owned()],
         ocr_used: false,
+        ocr_confidence: None,
+        page_kind: kotev_app::ports::PageKind::Native,
+        blocks: Vec::new(),
     };
     ParsedDocument {
         sha256: sha(11),
@@ -343,6 +346,7 @@ pub fn itt_pages() -> ParsedDocument {
             ),
         ],
         margins: String::new(),
+        ocr_provenance: None,
     }
 }
 
@@ -555,8 +559,15 @@ pub fn indexed_certificate(pc: &Pc) -> NonEmptyText {
         modified_at: ts("2027-02-01T08:00:00Z"),
         margins: "",
     };
-    let passage =
-        NewChunk { page: Some(PageNo::MIN), heading_path: &[], text: "ISO 45001", goes_on: false, embedding: None };
+    let passage = NewChunk {
+        page: Some(PageNo::MIN),
+        heading_path: &[],
+        text: "ISO 45001",
+        goes_on: false,
+        ocr_used: false,
+        ocr_confidence: None,
+        embedding: None,
+    };
     pc.app().index_local_file(&file, &[passage]).unwrap();
     NonEmptyText::new(&id::<Uuid7>(990).to_string()).unwrap()
 }

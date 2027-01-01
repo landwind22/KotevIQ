@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use common::{KEY, READ_MODELS, count, decrypted_pages, dump, raw, scripted_tender, service, temp_store, wal_len};
 use kotev_app::ports::{
-    Commit, Envelopes as _, PortErrorKind, PortResult, ReadinessCalculator, SectionFiles as _, TenderPages, Tombstone,
-    WorkPackStore as _,
+    Commit, Envelopes as _, PageKind, PortErrorKind, PortResult, ReadinessCalculator, SectionFiles as _,
+    StoredTenderPage, TenderPages, Tombstone, WorkPackStore as _,
 };
 use kotev_app::{AppError, ReceiveReport};
 use kotev_crypto::content_key::ContentKeyId;
@@ -75,7 +75,18 @@ fn keep_a_page(store: &Store, world: &World, fold: &Fold) -> PortResult<()> {
         held_at: now(),
         pages: Some(TenderPages {
             doc_id: document.unwrap(),
-            pages: &[(1, String::from_utf8(PAGE.to_vec()).unwrap())],
+            pages: &[StoredTenderPage {
+                number: 1,
+                text: String::from_utf8(PAGE.to_vec()).unwrap(),
+                ocr_used: true,
+                ocr_confidence: Some(88),
+                page_kind: PageKind::Scan,
+                blocks_json: Some(
+                    r#"[{"kind":"paragraph","char_start":0,"char_end":4,"bbox":null,"confidence":88,"marker":"ocr-block-secret-xyz"}]"#
+                        .to_owned(),
+                ),
+            }],
+            ocr_run: None,
         }),
     })
 }
@@ -140,9 +151,28 @@ fn a_pc_that_holds_the_tender(store: &Arc<Store>, world: &World) -> VersionId {
             dept_scores_json: None,
         })
         .unwrap();
+    store.record_ocr_run(&sample_ocr_run(805, world.workpack_id, 42)).unwrap();
     store.keep(workpack(51), fixtures::version(900), b"sealed", OTHER_DRAFT).unwrap();
     store.store(&key(workpack(51), 0xb8)).unwrap();
     version
+}
+
+fn sample_ocr_run(run_id: u64, tender_id: WorkpackId, sha_byte: u8) -> kotev_store::NewOcrRun {
+    kotev_store::NewOcrRun {
+        run_id: id(run_id),
+        tender_id: Some(tender_id),
+        doc_id: None,
+        source_file_id: None,
+        doc_sha256: fixtures::sha(sha_byte),
+        engine: "rapidocr-onnxruntime".into(),
+        model_manifest_sha256: None,
+        languages: vec!["ocr-run-secret-xyz".into()],
+        pages_total: 1,
+        pages_ocr: 1,
+        mean_confidence: Some(88),
+        min_confidence: Some(88),
+        created_at: now(),
+    }
 }
 
 fn rows(path: &std::path::Path, table: &str) -> i64 {
@@ -156,8 +186,18 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
     let version = a_pc_that_holds_the_tender(&temp.store, &world);
     let pc = service(temp.store.clone(), now());
     let tender_key = key(world.workpack_id, 0xa7);
-    let secrets: [&[u8]; 8] =
-        [TITLE, QUOTE, PAGE, DRAFT, SEALED, ENVELOPE, ALERT_SECRET, &tender_key.to_keystore_bytes()[..]];
+    let secrets: [&[u8]; 10] = [
+        TITLE,
+        QUOTE,
+        PAGE,
+        DRAFT,
+        SEALED,
+        ENVELOPE,
+        ALERT_SECRET,
+        b"ocr-block-secret-xyz",
+        b"ocr-run-secret-xyz",
+        &tender_key.to_keystore_bytes()[..],
+    ];
     let before = decrypted_pages(&temp.path);
     assert!(secrets.iter().all(|secret| holds(&before, secret)), "the page reader finds what is stored");
 
@@ -180,6 +220,7 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
         "suggestion",
         "in_app_alert",
         "match_rating",
+        "ocr_run",
     ];
     for table in READ_MODELS.iter().chain(&tables) {
         assert_eq!(rows(&temp.path, table), 0, "{table}");
@@ -195,6 +236,8 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
     assert_eq!(temp.store.store(&tender_key), Err(SHREDDED));
     assert_eq!(keep_a_page(&temp.store, &world, &pc.view(world.workpack_id).unwrap()), Err(SHREDDED));
     assert_eq!(rows(&temp.path, "tender_page"), 0);
+    assert!(!temp.store.record_ocr_run(&sample_ocr_run(806, world.workpack_id, 43)).unwrap());
+    assert_eq!(rows(&temp.path, "ocr_run"), 0);
     temp.store.keep(world.workpack_id, version, SEALED, DRAFT).unwrap();
     assert_eq!(temp.store.holds(world.workpack_id, version), Ok(false));
     temp.store.keep_envelope(world.workpack_id, world.events[0].meta.event_id, ENVELOPE).unwrap();

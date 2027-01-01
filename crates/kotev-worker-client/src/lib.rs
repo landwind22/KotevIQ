@@ -12,7 +12,8 @@ mod client;
 mod wire;
 
 pub use client::{
-    BuiltDocx, DocxInsertion, DocxParagraph, DocxRun, RedactedExcerpt, RedactionEngine, WorkerClient, WorkerCommand,
+    BuiltDocx, DocxInsertion, DocxParagraph, DocxRun, RedactedExcerpt, RedactionEngine, RenderedCrop, WorkerClient,
+    WorkerCommand,
 };
 pub use wire::{MAX_DOCX_PARAGRAPHS, PASSWORD_PROTECTED, UNSUPPORTED_FORMAT};
 

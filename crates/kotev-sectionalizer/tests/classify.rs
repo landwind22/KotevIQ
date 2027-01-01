@@ -37,8 +37,17 @@ fn replying(json: &'static str) -> ScriptedModel<impl Fn(&GenerationRequest) -> 
 }
 
 fn candidate_from(text: &str, ocr_used: bool) -> Candidate {
-    let page = ParsedPage { number: PageNo::MIN, text: text.to_owned(), heading_path: Vec::new(), ocr_used };
-    let found = scan(&ParsedDocument { sha256: sha(1), pages: vec![page], margins: String::new() });
+    let page = ParsedPage {
+        number: PageNo::MIN,
+        text: text.to_owned(),
+        heading_path: Vec::new(),
+        ocr_used,
+        ocr_confidence: None,
+        page_kind: kotev_app::ports::PageKind::Native,
+        blocks: Vec::new(),
+    };
+    let found =
+        scan(&ParsedDocument { sha256: sha(1), pages: vec![page], margins: String::new(), ocr_provenance: None });
     assert_eq!(found.candidates.len(), 1, "{text}");
     found.candidates.into_iter().next().unwrap()
 }

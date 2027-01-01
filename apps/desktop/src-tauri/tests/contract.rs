@@ -92,6 +92,18 @@ fn after_one_window_pass(pc: &mut Pc) -> SyncStatusView {
     status
 }
 
+fn plain_chunk<'a>(heading_path: &'a [String], text: &'a str) -> NewChunk<'a> {
+    NewChunk {
+        page: Some(PageNo::MIN),
+        heading_path,
+        text,
+        goes_on: false,
+        ocr_used: false,
+        ocr_confidence: None,
+        embedding: None,
+    }
+}
+
 /// The tender once the HSE lead has answered all but the pass/fail requirement, and the Bid
 /// Manager has opened a missing item for Finance's.
 fn scripted_views() -> Vec<(&'static str, String)> {
@@ -141,15 +153,13 @@ fn scripted_views() -> Vec<(&'static str, String)> {
         modified_at: ts("2027-02-01T08:00:00Z"),
         margins: "",
     };
+    let safety_heading = ["Safety Certification".to_owned()];
     lead.index_local_file(
         &local_file,
-        &[NewChunk {
-            page: Some(PageNo::MIN),
-            heading_path: &["Safety Certification".to_owned()],
-            text: "Valid ISO 45001 occupational health and safety certificate for pipeline construction.",
-            goes_on: false,
-            embedding: None,
-        }],
+        &[plain_chunk(
+            &safety_heading,
+            "Valid ISO 45001 occupational health and safety certificate for pipeline construction.",
+        )],
     )
     .unwrap();
     authority
@@ -555,6 +565,8 @@ fn c_19_heritage_search_strips_paths_and_returns_fts_hits() {
             heading_path: &[],
             text: "Renewed ISO 45001 certificate valid for onshore gas pipeline works.",
             goes_on: false,
+            ocr_used: false,
+            ocr_confidence: None,
             embedding: None,
         }],
     )

@@ -271,7 +271,15 @@ fn fr_16_a_contract_in_a_zip_file_is_material_of_a_client() {
             margins: "",
         };
         let [plan, inside] = ["Plan.docx", inside].map(|name| [name.to_owned()]);
-        let passage = |heading_path, text| NewChunk { page: None, heading_path, text, goes_on: false, embedding: None };
+        let passage = |heading_path, text| NewChunk {
+            page: None,
+            heading_path,
+            text,
+            goes_on: false,
+            ocr_used: false,
+            ocr_confidence: None,
+            embedding: None,
+        };
         let passages = [passage(&plan, "Hot work permits."), passage(&inside, "The rates of the yard.")];
         team.hse_lead.app().index_local_file(&file, &passages).unwrap();
         warned(&hit(&team.hse_lead, wp, "hot work permits", "2024.zip"))

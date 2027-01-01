@@ -122,11 +122,38 @@ pub struct Commit<'a> {
     pub pages: Option<TenderPages<'a>>,
 }
 
-/// The texts of a tender document by page number. They stay on this PC and never sync.
+/// One tender page stored locally with its OCR provenance. Stays on this PC and never syncs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredTenderPage {
+    pub number: u32,
+    pub text: String,
+    pub ocr_used: bool,
+    pub ocr_confidence: Option<u8>,
+    pub page_kind: PageKind,
+    pub blocks_json: Option<String>,
+}
+
+/// Document-level OCR/parsing provenance committed atomically with a tender document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TenderOcrRun {
+    pub run_id: Uuid7,
+    pub doc_sha256: Sha256Hex,
+    pub engine: String,
+    pub model_manifest_sha256: Option<Sha256Hex>,
+    pub languages: Vec<String>,
+    pub pages_total: u32,
+    pub pages_ocr: u32,
+    pub mean_confidence: Option<u8>,
+    pub min_confidence: Option<u8>,
+    pub created_at: UtcMillis,
+}
+
+/// The texts and local provenance of a tender document by page number. Never syncs.
 #[derive(Debug, Clone, Copy)]
 pub struct TenderPages<'a> {
     pub doc_id: DocId,
-    pub pages: &'a [(u32, String)],
+    pub pages: &'a [StoredTenderPage],
+    pub ocr_run: Option<&'a TenderOcrRun>,
 }
 
 /// What stays of a Work Pack once its tender was shredded on this PC: its ID, which is the
@@ -445,6 +472,129 @@ pub trait Transport: Send + Sync {
     fn destroy(&self, workpack_id: WorkpackId, name: &ObjectName, seen: &[u8]) -> PortResult<()>;
 }
 
+/// How a page was routed before text extraction or OCR.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PageKind {
+    #[default]
+    Native,
+    Scan,
+    GarbledText,
+    Image,
+}
+
+impl PageKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Scan => "scan",
+            Self::GarbledText => "garbled_text",
+            Self::Image => "image",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "native" => Some(Self::Native),
+            "scan" => Some(Self::Scan),
+            "garbled_text" => Some(Self::GarbledText),
+            "image" => Some(Self::Image),
+            _ => None,
+        }
+    }
+}
+
+/// Layout element kind for a character range within a parsed page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockKind {
+    Title,
+    Heading,
+    Paragraph,
+    ListItem,
+    Table,
+}
+
+impl BlockKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Heading => "heading",
+            Self::Paragraph => "paragraph",
+            Self::ListItem => "list_item",
+            Self::Table => "table",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "title" => Some(Self::Title),
+            "heading" => Some(Self::Heading),
+            "paragraph" => Some(Self::Paragraph),
+            "list_item" => Some(Self::ListItem),
+            "table" => Some(Self::Table),
+            _ => None,
+        }
+    }
+}
+
+/// Normalized top-left page rectangle stored in basis points (`0..=10_000` for `[0.0, 1.0]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NormalizedBbox {
+    x0: u16,
+    y0: u16,
+    x1: u16,
+    y1: u16,
+}
+
+impl NormalizedBbox {
+    pub const MAX: u16 = 10_000;
+
+    pub const fn new(x0: u16, y0: u16, x1: u16, y1: u16) -> Option<Self> {
+        if x0 < x1 && x1 <= Self::MAX && y0 < y1 && y1 <= Self::MAX { Some(Self { x0, y0, x1, y1 }) } else { None }
+    }
+
+    pub const fn x0(self) -> u16 {
+        self.x0
+    }
+
+    pub const fn y0(self) -> u16 {
+        self.y0
+    }
+
+    pub const fn x1(self) -> u16 {
+        self.x1
+    }
+
+    pub const fn y1(self) -> u16 {
+        self.y1
+    }
+
+    pub fn to_unit_f64(self) -> [f64; 4] {
+        let max = f64::from(Self::MAX);
+        [f64::from(self.x0) / max, f64::from(self.y0) / max, f64::from(self.x1) / max, f64::from(self.y1) / max]
+    }
+}
+
+/// Provenance span linking a Unicode character range on a page to its source box and OCR score.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageBlock {
+    pub kind: BlockKind,
+    pub char_start: u32,
+    pub char_end: u32,
+    pub bbox: Option<NormalizedBbox>,
+    pub confidence: Option<u8>,
+}
+
+/// Document-level parser/OCR provenance reported by the worker (zero paths or document text).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OcrProvenance {
+    pub engine: String,
+    pub model_manifest_sha256: Option<Sha256Hex>,
+    pub languages: Vec<String>,
+    pub pages_ocr: u32,
+    pub mean_confidence: Option<u8>,
+    pub min_confidence: Option<u8>,
+}
+
 /// One page of a parsed document. The text comes from the file or from OCR, never from a model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedPage {
@@ -453,6 +603,9 @@ pub struct ParsedPage {
     /// The headings above this page's content, outermost first.
     pub heading_path: Vec<String>,
     pub ocr_used: bool,
+    pub ocr_confidence: Option<u8>,
+    pub page_kind: PageKind,
+    pub blocks: Vec<PageBlock>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -462,6 +615,7 @@ pub struct ParsedDocument {
     /// The words of the page headers and footers, each line once. They say whose document it is (FR-106), and
     /// no page holds them.
     pub margins: String,
+    pub ocr_provenance: Option<OcrProvenance>,
 }
 
 /// The Python parsing worker, reached over stdio. Files are untrusted input.

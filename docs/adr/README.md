@@ -113,6 +113,7 @@ it.
 | [ADR-0100](ADR-0100-gated-hybrid-question-matching-and-degraded-scan-ocr-verification.md) | Gate a stateless local-embedding fallback behind hard refusal rules and test degraded French scans | accepted; clause-vector cache added by ADR-0101 | AI agent; owner review pending |
 | [ADR-0101](ADR-0101-bounded-clause-vector-cache-and-unified-doc-kind-gating.md) | Cache clause embeddings safely per tender and unify French post-nominal document-kind gating | accepted | AI agent; owner review pending |
 | [ADR-0102](ADR-0102-worker-model-verification-network-denial-and-compute-arbiter.md) | Verify worker model weights at runtime, block worker IP sockets, and arbitrate local RAM | accepted | AI agent; owner review pending |
+| [ADR-0103](ADR-0103-ocr-scan-triage-wire-provenance-table-chunking-and-local-ledger.md) | Add scan/garble triage, wire provenance v2, table-aware chunking, and a local OCR ledger | accepted | AI agent; owner review pending |
 
 ## Write a new record
 

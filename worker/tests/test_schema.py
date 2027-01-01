@@ -51,7 +51,19 @@ def test_result_bounds_match_the_schemas() -> None:
     assert page["text"]["maxLength"] == parse.MAX_PAGE_CHARS
     assert page["heading_path"]["maxItems"] == parse.MAX_HEADING_DEPTH
     assert page["heading_path"]["items"]["maxLength"] == parse.MAX_HEADING_CHARS
+    assert page["blocks"]["maxItems"] == parse.MAX_PAGE_BLOCKS
+    block = parse_schema["$defs"]["block"]["properties"]
+    assert block["char_start"]["maximum"] == parse.MAX_PAGE_CHARS
+    assert block["char_end"]["maximum"] == parse.MAX_PAGE_CHARS
     preflight = load_schema("preflight.result.json")["properties"]
     assert (
         preflight["pages_scanned"]["maximum"] == preflight["pages_unreadable"]["maximum"] == parse.MAX_PAGES
     )
+    req_props = load_schema("request.json")["properties"]["params"]["properties"]
+    assert req_props["page"]["maximum"] == parse.MAX_PAGES
+    assert req_props["max_width"]["minimum"] == parse.MIN_CROP_WIDTH
+    assert req_props["max_width"]["maximum"] == parse.MAX_CROP_WIDTH
+    crop = load_schema("render_crop.result.json")["properties"]
+    assert crop["png_base64"]["maxLength"] == parse.MAX_CROP_BASE64_CHARS
+    assert crop["width"]["maximum"] == parse.MAX_CROP_WIDTH
+    assert crop["height"]["maximum"] == parse.MAX_CROP_HEIGHT

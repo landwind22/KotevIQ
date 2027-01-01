@@ -25,8 +25,44 @@ MAX_PAGE_CHARS: Final = 2_000_000
 MAX_HEADING_DEPTH: Final = 32
 MAX_HEADING_CHARS: Final = 1_000
 MAX_MARGIN_CHARS: Final = 20_000
+MAX_PAGE_BLOCKS: Final = 2_000
+MIN_CROP_WIDTH: Final = 64
+MAX_CROP_WIDTH: Final = 1_600
+DEFAULT_CROP_WIDTH: Final = 960
+MAX_CROP_HEIGHT: Final = 2_400
+MAX_CROP_PNG_BYTES: Final = 2 << 20
+MAX_CROP_BASE64_CHARS: Final = 2_800_000
 
 Reason = Literal["unsupported_format", "unreadable", "password_protected", "too_large", "file_not_found"]
+PageKind = Literal["native", "scan", "garbled_text", "image"]
+BlockKind = Literal["title", "heading", "paragraph", "list_item", "table"]
+NormalizedBbox = tuple[float, float, float, float]
+
+
+@dataclass(frozen=True)
+class BlockMeta:
+    kind: BlockKind = "paragraph"
+    bbox: NormalizedBbox | None = None
+    confidence: int | None = None
+
+
+@dataclass(frozen=True)
+class PageBlock:
+    kind: BlockKind
+    char_start: int
+    char_end: int
+    bbox: NormalizedBbox | None = None
+    confidence: int | None = None
+
+
+@dataclass(frozen=True)
+class OcrProvenance:
+    engine: str
+    model_manifest_sha256: str | None
+    languages: tuple[str, ...]
+    pages_ocr: int
+    mean_confidence: int | None
+    min_confidence: int | None
 
 
 class Refusal(Exception):
@@ -44,6 +80,9 @@ class Page:
     heading_path: tuple[str, ...] = ()
     scanned: bool = False
     ocr_used: bool = False
+    ocr_confidence: int | None = None
+    page_kind: PageKind = "native"
+    blocks: tuple[PageBlock, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -53,6 +92,7 @@ class Document:
     ocr_confidence: int | None = None
     # The words of the page headers and footers. They say whose document it is, and no page holds them.
     margins: str = ""
+    ocr_provenance: OcrProvenance | None = None
 
     @classmethod
     def unreadable(cls) -> Document:
@@ -117,35 +157,84 @@ class Remembering:
 
 
 class PageBuilder:
-    """Collects pages, and the heading path in effect where each page's body text starts."""
+    """Collects pages, character-indexed blocks, and the heading path where body text starts."""
 
     def __init__(self) -> None:
         self._pages: list[Page] = []
         self._parts: list[str] = []
+        self._cursor = 0
+        self._blocks: list[PageBlock] = []
         self._headings: list[tuple[int, str]] = []
         self._path: tuple[str, ...] | None = None
 
-    def heading(self, level: int, title: str, raw: str) -> None:
+    def heading(
+        self,
+        level: int,
+        title: str,
+        raw: str,
+        *,
+        meta: BlockMeta | None = None,
+    ) -> None:
         while self._headings and self._headings[-1][0] >= level:
             self._headings.pop()
         self._headings.append((level, title))
-        self._parts.append(raw)
+        resolved = meta if meta is not None else BlockMeta(kind="heading")
+        self._append_part(raw, meta=resolved)
 
-    def body(self, text: str) -> None:
+    def body(
+        self,
+        text: str,
+        *,
+        meta: BlockMeta | None = None,
+    ) -> None:
         if self._path is None and text.strip():
             self._path = self._current_path()
+        resolved = meta if meta is not None else BlockMeta(kind="paragraph")
+        self._append_part(text, meta=resolved)
+
+    def _append_part(self, text: str, *, meta: BlockMeta) -> None:
+        char_start = self._cursor + (1 if self._parts else 0)
+        char_end = char_start + len(text)
         self._parts.append(text)
+        self._cursor = char_end
+        if len(self._blocks) < MAX_PAGE_BLOCKS and char_end <= MAX_PAGE_CHARS:
+            self._blocks.append(
+                PageBlock(meta.kind, char_start, char_end, bbox=meta.bbox, confidence=meta.confidence)
+            )
 
     def has_content(self) -> bool:
         return bool(self._pages or self._parts)
 
-    def end_page(self, *, readable: bool = True, scanned: bool = False, ocr_used: bool = False) -> None:
+    def end_page(
+        self,
+        *,
+        readable: bool = True,
+        scanned: bool = False,
+        ocr_used: bool = False,
+        ocr_confidence: int | None = None,
+        page_kind: PageKind = "native",
+    ) -> None:
         if len(self._pages) >= MAX_PAGES:
             raise Refusal("too_large")  # refused while building, before a hostile file fills memory
         path = self._path if self._path is not None else self._current_path()
         text = "\n".join(self._parts) if readable else None
-        self._pages.append(Page(len(self._pages) + 1, text, path, scanned, ocr_used))
+        blocks = tuple(self._blocks) if readable else ()
+        conf = ocr_confidence if (readable and ocr_used) else None
+        self._pages.append(
+            Page(
+                len(self._pages) + 1,
+                text,
+                path,
+                scanned,
+                ocr_used,
+                ocr_confidence=conf,
+                page_kind=page_kind,
+                blocks=blocks,
+            )
+        )
         self._parts = []
+        self._cursor = 0
+        self._blocks = []
         self._path = None
 
     def pages(self) -> tuple[Page, ...]:
@@ -162,17 +251,38 @@ class PreflightResult(TypedDict):
     ocr_confidence: int | None
 
 
+class BlockResult(TypedDict):
+    kind: BlockKind
+    char_start: int
+    char_end: int
+    bbox: list[float] | None
+    confidence: int | None
+
+
+class OcrProvenanceResult(TypedDict):
+    engine: str
+    model_manifest_sha256: str | None
+    languages: list[str]
+    pages_ocr: int
+    mean_confidence: int | None
+    min_confidence: int | None
+
+
 class PageResult(TypedDict):
     number: int
     text: str
     heading_path: list[str]
     ocr_used: bool
+    ocr_confidence: int | None
+    page_kind: PageKind
+    blocks: list[BlockResult]
 
 
 class ParseResult(TypedDict):
     sha256: str
     pages: list[PageResult]
     margins: str
+    ocr_provenance: OcrProvenanceResult | None
 
 
 def preflight_file(path: str, backends: Sequence[Backend]) -> PreflightResult:
@@ -199,6 +309,7 @@ def parse_file(path: str, backends: Sequence[Backend]) -> ParseResult:
             "sha256": hashlib.sha256(data).hexdigest(),
             "pages": [_page_result(page, text) for page, text in readable],
             "margins": document.margins,
+            "ocr_provenance": _provenance_result(document.ocr_provenance),
         }
     finally:
         if isinstance(backend, Remembering):
@@ -214,7 +325,7 @@ def _select_backend(path: str, backends: Sequence[Backend]) -> tuple[str, Backen
 
 
 def _read_with_backend(path: str, suffix: str, backend: Backend) -> tuple[bytes, Document]:
-    data = _read_bounded(path)
+    data = read_bounded(path)
     document = backend.read(data, suffix, time.monotonic() + READ_SECONDS)
     if len(document.pages) > MAX_PAGES:
         if isinstance(backend, Remembering):
@@ -223,7 +334,7 @@ def _read_with_backend(path: str, suffix: str, backend: Backend) -> tuple[bytes,
     return data, document
 
 
-def _read_bounded(path: str) -> bytes:
+def read_bounded(path: str) -> bytes:
     try:
         is_file = stat.S_ISREG(os.stat(path).st_mode)
         # A FIFO or a device would block or never end; only a regular file is read.
@@ -247,6 +358,29 @@ def _read_regular(path: str) -> bytes:
         return file.read(MAX_FILE_BYTES + 1)
 
 
+def _provenance_result(provenance: OcrProvenance | None) -> OcrProvenanceResult | None:
+    if provenance is None:
+        return None
+    return {
+        "engine": provenance.engine,
+        "model_manifest_sha256": provenance.model_manifest_sha256,
+        "languages": list(provenance.languages),
+        "pages_ocr": provenance.pages_ocr,
+        "mean_confidence": provenance.mean_confidence,
+        "min_confidence": provenance.min_confidence,
+    }
+
+
+def _block_result(block: PageBlock) -> BlockResult:
+    return {
+        "kind": block.kind,
+        "char_start": block.char_start,
+        "char_end": block.char_end,
+        "bbox": list(block.bbox) if block.bbox is not None else None,
+        "confidence": block.confidence,
+    }
+
+
 def _page_result(page: Page, text: str) -> PageResult:
     if len(text) > MAX_PAGE_CHARS:
         raise Refusal("too_large")
@@ -256,4 +390,7 @@ def _page_result(page: Page, text: str) -> PageResult:
         # Keep the outermost headings; a longer label is cut, never invented.
         "heading_path": [title[:MAX_HEADING_CHARS] for title in page.heading_path[:MAX_HEADING_DEPTH]],
         "ocr_used": page.ocr_used,
+        "ocr_confidence": page.ocr_confidence,
+        "page_kind": page.page_kind,
+        "blocks": [_block_result(block) for block in page.blocks[:MAX_PAGE_BLOCKS]],
     }

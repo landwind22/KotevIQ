@@ -135,8 +135,16 @@ fn fr_16_a_passport_line_or_a_phrase_is_found_wherever_the_text_was_joined_or_cu
 #[test]
 fn fr_16_a_notice_whose_owner_stands_in_the_next_passage_is_read_to_its_end() {
     let found_under = |heading: &str, text: &str| {
-        let page = ParsedPage { number: PageNo::MIN, text: text.to_owned(), heading_path: Vec::new(), ocr_used: false };
-        let doc = ParsedDocument { sha256: sha(1), pages: vec![page], margins: String::new() };
+        let page = ParsedPage {
+            number: PageNo::MIN,
+            text: text.to_owned(),
+            heading_path: Vec::new(),
+            ocr_used: false,
+            ocr_confidence: None,
+            page_kind: kotev_app::ports::PageKind::Native,
+            blocks: Vec::new(),
+        };
+        let doc = ParsedDocument { sha256: sha(1), pages: vec![page], margins: String::new(), ocr_provenance: None };
         let passages = chunk_document(&doc);
         let mut notes = FileNotes::default();
         for (at, passage) in passages.iter().enumerate() {
