@@ -9,7 +9,7 @@ use std::sync::Arc;
 use common::{KEY, READ_MODELS, count, decrypted_pages, dump, raw, scripted_tender, service, temp_store, wal_len};
 use kotev_app::ports::{
     Commit, Envelopes as _, PageKind, PortErrorKind, PortResult, ReadinessCalculator, SectionFiles as _,
-    StoredTenderPage, TenderPages, Tombstone, WorkPackStore as _,
+    StoredRequirementReview, StoredTenderPage, TenderPages, Tombstone, WorkPackStore as _,
 };
 use kotev_app::{AppError, ReceiveReport};
 use kotev_crypto::content_key::ContentKeyId;
@@ -87,6 +87,12 @@ fn keep_a_page(store: &Store, world: &World, fold: &Fold) -> PortResult<()> {
                 ),
             }],
             ocr_run: None,
+            reviews: &[StoredRequirementReview {
+                req_id: id(811),
+                reasons: vec!["review-secret-xyz".to_owned()],
+                critical_fields_json: "[]".to_owned(),
+            }],
+            source_path: Some(("/secret/shred-tender-path-xyz.pdf", &fixtures::sha(44))),
         }),
     })
 }
@@ -186,7 +192,7 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
     let version = a_pc_that_holds_the_tender(&temp.store, &world);
     let pc = service(temp.store.clone(), now());
     let tender_key = key(world.workpack_id, 0xa7);
-    let secrets: [&[u8]; 10] = [
+    let secrets: [&[u8]; 12] = [
         TITLE,
         QUOTE,
         PAGE,
@@ -196,6 +202,8 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
         ALERT_SECRET,
         b"ocr-block-secret-xyz",
         b"ocr-run-secret-xyz",
+        b"review-secret-xyz",
+        b"/secret/shred-tender-path-xyz.pdf",
         &tender_key.to_keystore_bytes()[..],
     ];
     let before = decrypted_pages(&temp.path);
@@ -221,6 +229,8 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
         "in_app_alert",
         "match_rating",
         "ocr_run",
+        "requirement_review",
+        "tender_source_path",
     ];
     for table in READ_MODELS.iter().chain(&tables) {
         assert_eq!(rows(&temp.path, table), 0, "{table}");

@@ -5,7 +5,12 @@ import { useHeritageFolders } from "./heritage-folders";
 import { asLanguage, formatCount, formatPlainDate } from "./i18n/format";
 import { OwnershipChip } from "./ownership-chip";
 import { ReuseHold } from "./reuse-hold";
-import { AlertIcon } from "./ui/icons";
+import { Chip, type ChipLook } from "./ui/chip";
+import { AlertIcon, PageIcon } from "./ui/icons";
+
+const LOW_OCR_THRESHOLD = 85;
+const OCR_LOW_LOOK: ChipLook = { icon: AlertIcon, className: "border-mid bg-mid-wash text-mid" };
+const OCR_LOOK: ChipLook = { icon: PageIcon, className: "border-rule-strong bg-sheet text-ink-2" };
 
 /** One passage from the documents that this PC has indexed, with whose it is and where it stands. */
 export function HeritageHitRow({
@@ -28,6 +33,20 @@ export function HeritageHitRow({
             {t("material.ownRecord")}
           </span>
           <OwnershipChip ownership={hit.ownership} />
+          {hit.ocr_used && (
+            <Chip
+              look={hit.ocr_confidence !== null && hit.ocr_confidence < LOW_OCR_THRESHOLD ? OCR_LOW_LOOK : OCR_LOOK}
+            >
+              {hit.ocr_confidence === null
+                ? t("workspace.reuse.ocrScanned")
+                : t(
+                    hit.ocr_confidence < LOW_OCR_THRESHOLD
+                      ? "workspace.reuse.ocrLowConfidence"
+                      : "workspace.reuse.ocrConfidence",
+                    { pct: formatCount(hit.ocr_confidence, lng) },
+                  )}
+            </Chip>
+          )}
           {hit.age.map((why) => (
             <span key={why} className="inline-flex items-center gap-1 font-semibold text-mid text-xs">
               <AlertIcon />
@@ -59,6 +78,9 @@ export function HeritageHitRow({
           .filter(Boolean)
           .join(" · ")}
       </p>
+      {hit.ocr_used && hit.ocr_confidence !== null && hit.ocr_confidence < LOW_OCR_THRESHOLD && (
+        <p className="max-w-[var(--prose-measure)] text-mid text-xs">{t("workspace.reuse.ocrVerifyHint")}</p>
+      )}
       {hit.flags.length + hit.other_clients.length > 0 && <ReuseHold hit={hit} />}
       {children}
     </li>

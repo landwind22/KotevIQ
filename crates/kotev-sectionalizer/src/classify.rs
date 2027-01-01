@@ -14,6 +14,7 @@ use kotev_domain::tender::Confidence;
 use serde::{Deserialize, Serialize};
 
 use crate::candidates::{Candidate, Strength};
+use crate::critical_fields::{LOW_OCR_CONFIDENCE_THRESHOLD, detect_critical_fields};
 use crate::routing::{Top, route};
 use crate::text::appears_verbatim;
 
@@ -67,6 +68,10 @@ pub enum ReviewReason {
     OcrText,
     /// The tender has no section for the chosen department.
     NoSectionForDepartment,
+    /// The page came from OCR with confidence below [`LOW_OCR_CONFIDENCE_THRESHOLD`].
+    LowOcrConfidence,
+    /// A detected critical field contains an OCR look-alike character or corrupted prefix.
+    CriticalFieldLookalike,
 }
 
 impl ReviewReason {
@@ -75,6 +80,47 @@ impl ReviewReason {
         match self {
             Self::OcrText => Confidence::Medium,
             _ => Confidence::Low,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ModelUnsure => "model_unsure",
+            Self::ModelError => "model_error",
+            Self::OffSchema => "off_schema",
+            Self::MandatoryDisagrees => "mandatory_disagrees",
+            Self::DisqualifierMissed => "disqualifier_missed",
+            Self::PassFailNotMandatory => "pass_fail_not_mandatory",
+            Self::ConditionNotInQuote => "condition_not_in_quote",
+            Self::DepartmentDisagrees => "department_disagrees",
+            Self::NoKeywordMatch => "no_keyword_match",
+            Self::AmbiguousKeywords => "ambiguous_keywords",
+            Self::SuspectedInjection => "suspected_injection",
+            Self::OcrText => "ocr_text",
+            Self::NoSectionForDepartment => "no_section_for_department",
+            Self::LowOcrConfidence => "low_ocr_confidence",
+            Self::CriticalFieldLookalike => "critical_field_lookalike",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "model_unsure" => Some(Self::ModelUnsure),
+            "model_error" => Some(Self::ModelError),
+            "off_schema" => Some(Self::OffSchema),
+            "mandatory_disagrees" => Some(Self::MandatoryDisagrees),
+            "disqualifier_missed" => Some(Self::DisqualifierMissed),
+            "pass_fail_not_mandatory" => Some(Self::PassFailNotMandatory),
+            "condition_not_in_quote" => Some(Self::ConditionNotInQuote),
+            "department_disagrees" => Some(Self::DepartmentDisagrees),
+            "no_keyword_match" => Some(Self::NoKeywordMatch),
+            "ambiguous_keywords" => Some(Self::AmbiguousKeywords),
+            "suspected_injection" => Some(Self::SuspectedInjection),
+            "ocr_text" => Some(Self::OcrText),
+            "no_section_for_department" => Some(Self::NoSectionForDepartment),
+            "low_ocr_confidence" => Some(Self::LowOcrConfidence),
+            "critical_field_lookalike" => Some(Self::CriticalFieldLookalike),
+            _ => None,
         }
     }
 }
@@ -162,6 +208,12 @@ pub fn classify(candidate: &Candidate, model: Option<&dyn TextGenerator>) -> Cla
     }
     if candidate.ocr {
         outcome.flag(ReviewReason::OcrText);
+        if candidate.ocr_confidence.is_some_and(|c| c < LOW_OCR_CONFIDENCE_THRESHOLD) {
+            outcome.flag(ReviewReason::LowOcrConfidence);
+        }
+    }
+    if detect_critical_fields(&candidate.quote).iter().any(|field| field.lookalike) {
+        outcome.flag(ReviewReason::CriticalFieldLookalike);
     }
     outcome
 }

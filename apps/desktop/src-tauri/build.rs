@@ -11,6 +11,7 @@ const COMMANDS: &[&str] = &[
     "authority_desk",
     "my_section",
     "open_source",
+    "render_source_crop",
     "this_pc",
     "pin_authority",
     "first_recovery_kit",

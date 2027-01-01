@@ -29,8 +29,8 @@ use thiserror::Error;
 
 use crate::bus::{Bus, Notice};
 use crate::ports::{
-    Clock, Commit, Digest, EventNames, IdGenerator, LocalPolicy, OwnHistory, PortError, PortErrorKind,
-    ReadinessCalculator, StoredTenderPage, TenderOcrRun, TenderPages, WorkPackStore,
+    Clock, Commit, Digest, EventNames, IdGenerator, LocalDocumentArtifacts, LocalPolicy, OwnHistory, PortError,
+    PortErrorKind, ReadinessCalculator, TenderPages, WorkPackStore,
 };
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -735,8 +735,7 @@ impl WorkPackService {
         actor: &Actor,
         document: DocumentAdded,
         read: RequirementsExtracted,
-        pages: &[StoredTenderPage],
-        ocr_run: Option<&TenderOcrRun>,
+        artifacts: &LocalDocumentArtifacts<'_>,
     ) -> Result<(), AppError> {
         let _writing = self.one_writer();
         if self.deps.store.shredded(workpack_id)?.is_some() {
@@ -749,7 +748,14 @@ impl WorkPackService {
             let draft = fold.draft(workpack_id, actor, self.deps.clock.now(), self.deps.ids.salt()?, body)?;
             Ok(self.deps.names.name(draft))
         };
-        let pages = TenderPages { doc_id: document.doc_id, pages, ocr_run };
+        let doc_sha256 = document.sha256.clone();
+        let pages = TenderPages {
+            doc_id: document.doc_id,
+            pages: artifacts.pages,
+            ocr_run: artifacts.ocr_run,
+            reviews: artifacts.reviews,
+            source_path: artifacts.source_path.map(|path| (path, &doc_sha256)),
+        };
         let mut new_events = vec![named(&before, EventBody::DocumentAdded(document))?];
         if !read.requirements.is_empty() || !read.superseded.is_empty() {
             let with_document = Fold::of(events.iter().chain(&new_events));

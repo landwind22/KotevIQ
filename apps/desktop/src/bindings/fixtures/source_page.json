@@ -18,7 +18,16 @@
       "quote": "The bidder shall hold a valid ISO 45001 certificate, or the bid will be disqualified.",
       "counts": true,
       "is_gate": true,
-      "status": "partly_met"
+      "status": "partly_met",
+      "review_reasons": [],
+      "critical_fields": [
+        {
+          "kind": "part_or_standard_code",
+          "value": "ISO 45001",
+          "lookalike": false
+        }
+      ],
+      "crop_bbox": null
     },
     {
       "req_id": "01a0c46e-f082-7482-8000-0000001e8482",
@@ -26,7 +35,10 @@
       "quote": "The bidder shall submit a project HSE plan covering emergency response.",
       "counts": true,
       "is_gate": false,
-      "status": "met"
+      "status": "met",
+      "review_reasons": [],
+      "critical_fields": [],
+      "crop_bbox": null
     },
     {
       "req_id": "01a0c46e-f083-7483-8000-0000001e8483",
@@ -34,8 +46,15 @@
       "quote": "The bidder shall state lost time injury statistics for the last five years.",
       "counts": true,
       "is_gate": false,
-      "status": "met"
+      "status": "met",
+      "review_reasons": [],
+      "critical_fields": [],
+      "crop_bbox": null
     }
   ],
-  "page_text": null
+  "page_text": null,
+  "page_kind": null,
+  "page_ocr_used": false,
+  "page_ocr_confidence": null,
+  "can_render_crop": false
 }

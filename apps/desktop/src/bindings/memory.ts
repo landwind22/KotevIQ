@@ -889,6 +889,7 @@ const NEEDS_ENROLMENT = new Set([
   "authority_desk",
   "my_section",
   "open_source",
+  "render_source_crop",
   "readiness_detail",
   "final_polish",
   "decide_suggestion",
@@ -1253,6 +1254,43 @@ function handleOpenSource(world: MemoryWorld, args: Record<string, unknown> | un
   const printed = sampleWorld().desk.requirements.filter((r) => r.doc_id === docId && r.page === page);
   const text = printed.map((r) => `${r.clause_ref ?? ""} ${r.quote}`.trim()).join("\n\n");
   return buildSourcePage(doc, page, world.desk.requirements, text || null);
+}
+
+const SAMPLE_CROP_PNG_BASE64 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+async function handleRenderSourceCrop(world: MemoryWorld, args: Record<string, unknown> | undefined) {
+  if (world.session.role === "department_lead") throw refusal("not_allowed");
+  const docId = String(args?.docId ?? "");
+  const page = Number(args?.page ?? 1);
+  const rawBbox = args?.bbox;
+  const maxWidth = args?.maxWidth ?? null;
+  if (
+    !Array.isArray(rawBbox) ||
+    rawBbox.length !== 4 ||
+    !rawBbox.every((n) => typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= 10_000) ||
+    rawBbox[0] >= rawBbox[2] ||
+    rawBbox[1] >= rawBbox[3] ||
+    (maxWidth !== null &&
+      (typeof maxWidth !== "number" || !Number.isInteger(maxWidth) || maxWidth < 64 || maxWidth > 1_600))
+  ) {
+    throw refusal("invalid");
+  }
+  const doc = world.readinessDetail.documents.find((d) => d.doc_id === docId);
+  if (!doc) throw refusal("not_found");
+  if (!Number.isInteger(page) || page < 1 || (doc.pages !== null && page > doc.pages)) throw refusal("invalid");
+  const bytes = Uint8Array.from(atob(SAMPLE_CROP_PNG_BASE64), (ch) => ch.charCodeAt(0));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const sha256 = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  return {
+    doc_id: doc.doc_id,
+    page,
+    bbox: rawBbox as [number, number, number, number],
+    width: 1,
+    height: 1,
+    sha256,
+    png_base64: SAMPLE_CROP_PNG_BASE64,
+  };
 }
 
 const BEFORE_RELEASE = new Set<string>(["draft", "open", "with_authority"]);
@@ -3304,6 +3342,7 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
         : [];
     },
     open_source: (args) => handleOpenSource(world, args),
+    render_source_crop: (args) => handleRenderSourceCrop(world, args),
     this_pc: () => thisPc,
     pin_authority: () => {
       if (world.enrolment?.refusal) throw refusal(world.enrolment.refusal);

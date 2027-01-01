@@ -14,6 +14,13 @@ const isId = (value) => typeof value === "string" && UUID.test(value);
 const isScopeId = (value) => isId(value) || (typeof value === "string" && /^scope-[0-9a-z]{1,16}$/.test(value));
 const isSha256Hex = (value) => typeof value === "string" && HASH.test(value);
 const isPage = (value) => Number.isInteger(value) && value >= 1;
+const isBbox = (value) =>
+  Array.isArray(value) &&
+  value.length === 4 &&
+  value.every((n) => Number.isInteger(n) && n >= 0 && n <= 10_000) &&
+  value[0] < value[2] &&
+  value[1] < value[3];
+const isOptCropWidth = (value) => value === null || (Number.isInteger(value) && value >= 64 && value <= 1_600);
 const isBool = (value) => typeof value === "boolean";
 const isCode = (value) => typeof value === "string" && CODE_SYMBOLS.test(value);
 const isShare = (value) =>
@@ -117,6 +124,7 @@ const ARGUMENTS = {
   my_section: { tenderId: isSha256Hex, sectionId: isOptId },
   my_in_app_alerts: { tenderId: isSha256Hex },
   open_source: { docId: isId, page: isPage },
+  render_source_crop: { docId: isId, page: isPage, bbox: isBbox, maxWidth: isOptCropWidth },
   this_pc: {},
   pin_authority: { directory: isDirectory, fingerprintCode: isCode },
   first_recovery_kit: {},

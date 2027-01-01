@@ -691,3 +691,189 @@ fn c_14_scanned_tender_ingest_records_ocr_provenance_ledger_and_audit_entry() {
     assert!(!exported.contains("scanned_itt.pdf"));
     assert!(!exported.contains("ISO 9001"));
 }
+
+#[test]
+fn stage3_persists_extraction_review_and_critical_fields_into_source_page_and_enforces_c_11_on_crop() {
+    use kotev_app::ports::{BlockKind, NormalizedBbox, PageBlock, PageKind, ParsedDocument, ParsedPage};
+    use kotev_domain::tender::{DocKind, PageNo, ReadabilityReport, Sha256Hex};
+    use sha2::{Digest as _, Sha256};
+
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let authority = team.authority.app();
+    let lead = team.hse_lead.app();
+
+    let pdf_path = team.root.path().join("scanned_lookalike.pdf");
+    let pdf_bytes = b"%PDF-1.4\nstage3 original bytes\n";
+    std::fs::write(&pdf_path, pdf_bytes).unwrap();
+    let pdf_sha = Sha256Hex::parse(&hex::encode(Sha256::digest(pdf_bytes))).unwrap();
+
+    let line1 = "4.1 The Contractor shall  maintain HSE require-";
+    let line2 = "ments to IS0 45OO1 and post USD 5,OOO.";
+    let text = format!("{line1}\n{line2}");
+    let split_at = u32::try_from(line1.chars().count() + 1).unwrap();
+    let total_chars = u32::try_from(text.chars().count()).unwrap();
+    let parsed = ParsedDocument {
+        sha256: pdf_sha.clone(),
+        pages: vec![ParsedPage {
+            number: PageNo::new(1).unwrap(),
+            text,
+            heading_path: vec!["4 Safety".to_owned()],
+            ocr_used: true,
+            ocr_confidence: Some(74),
+            page_kind: PageKind::Scan,
+            blocks: vec![
+                PageBlock {
+                    kind: BlockKind::Paragraph,
+                    char_start: 0,
+                    char_end: split_at,
+                    bbox: NormalizedBbox::new(1_000, 2_000, 8_000, 2_700),
+                    confidence: Some(74),
+                },
+                PageBlock {
+                    kind: BlockKind::Paragraph,
+                    char_start: split_at,
+                    char_end: total_chars,
+                    bbox: NormalizedBbox::new(1_000, 2_800, 8_200, 3_500),
+                    confidence: Some(74),
+                },
+            ],
+        }],
+        margins: String::new(),
+        ocr_provenance: None,
+    };
+    let readability = ReadabilityReport {
+        pages_scanned: 1,
+        pages_unreadable: 0,
+        password_protected: false,
+        ocr_confidence: Some(74),
+    };
+    let (doc_id, added, _) = authority
+        .ingest_tender_document_input(kotev_desktop::app::TenderDocumentInput {
+            workpack_id: wp,
+            file_name: NonEmptyText::new("scanned_lookalike.pdf").unwrap(),
+            kind: DocKind::Main,
+            parsed: &parsed,
+            readability,
+            model: None,
+            local_path: Some(&pdf_path),
+        })
+        .unwrap();
+    assert!(added >= 1);
+    team.sync_all();
+
+    let auth_page = authority.source_page(doc_id, PageNo::new(1).unwrap()).unwrap();
+    assert_eq!(auth_page.page_kind, Some("scan"));
+    assert!(auth_page.page_ocr_used);
+    assert_eq!(auth_page.page_ocr_confidence, Some(74));
+    assert!(auth_page.can_render_crop);
+    let clause = auth_page.clauses.iter().find(|c| c.quote.as_str().contains("IS0 45OO1")).unwrap();
+    for expected in ["ocr_text", "low_ocr_confidence", "critical_field_lookalike"] {
+        assert!(
+            clause.review_reasons.iter().any(|r| r == expected),
+            "missing {expected} in {:?}",
+            clause.review_reasons
+        );
+    }
+    assert!(clause.critical_fields.iter().any(|f| f.value.as_str() == "IS0 45OO1" && f.lookalike));
+    assert!(clause.critical_fields.iter().any(|f| f.value.as_str() == "USD 5,OOO" && f.lookalike));
+    assert_eq!(clause.crop_bbox, Some([1_000, 2_000, 8_200, 3_500]));
+
+    let lead_page = lead.source_page(doc_id, PageNo::new(1).unwrap()).unwrap();
+    assert!(lead_page.page_text.is_none());
+    assert!(!lead_page.can_render_crop);
+    assert!(lead_page.page_kind.is_none());
+    assert!(!lead_page.page_ocr_used);
+    assert_eq!(lead_page.page_ocr_confidence, None);
+    let lead_clause = lead_page.clauses.iter().find(|c| c.quote.as_str().contains("IS0 45OO1")).unwrap();
+    assert!(lead_clause.crop_bbox.is_none());
+    assert!(lead_clause.review_reasons.iter().any(|r| r == "critical_field_lookalike"));
+
+    let crop_bbox = NormalizedBbox::new(1_000, 2_000, 8_200, 3_500).unwrap();
+    let lead_err = lead.render_source_crop(doc_id, PageNo::new(1).unwrap(), crop_bbox, Some(640)).unwrap_err();
+    assert_eq!(lead_err.code, ErrorCode::NotAllowed);
+
+    std::fs::write(&pdf_path, b"%PDF-1.4\ntampered bytes\n").unwrap();
+    let conflict_err = authority.render_source_crop(doc_id, PageNo::new(1).unwrap(), crop_bbox, Some(640)).unwrap_err();
+    assert_eq!(conflict_err.code, ErrorCode::Conflict);
+
+    assert_scanned_heritage_ocr_propagates(team.root.path(), lead, wp);
+    assert_corrupt_source_json_is_rejected(&team.authority, doc_id, PageNo::new(1).unwrap());
+}
+
+fn assert_corrupt_source_json_is_rejected(
+    pc: &common::Pc,
+    doc_id: kotev_domain::ids::DocId,
+    page: kotev_domain::tender::PageNo,
+) {
+    use kotev_desktop::secrets::{SecretName, SecretStore as _};
+
+    let key = pc.secrets.load(SecretName::StoreKey).unwrap().unwrap();
+    let hex_key = hex::encode(&key);
+    let conn = rusqlite::Connection::open(pc.data_dir.join("kotev.db")).unwrap();
+    conn.execute_batch(&format!("PRAGMA key = \"x'{hex_key}'\";")).unwrap();
+
+    let orig_blocks: Option<String> = conn
+        .query_row(
+            "SELECT blocks_json FROM tender_page WHERE doc_id = ?1 AND page = ?2",
+            rusqlite::params![doc_id.to_string(), page.get()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    conn.execute(
+        "UPDATE tender_page SET blocks_json = '{not-json' WHERE doc_id = ?1 AND page = ?2",
+        rusqlite::params![doc_id.to_string(), page.get()],
+    )
+    .unwrap();
+    assert_eq!(pc.app().source_page(doc_id, page).unwrap_err().code, ErrorCode::Corrupt);
+
+    conn.execute(
+        "UPDATE tender_page SET blocks_json = ?1 WHERE doc_id = ?2 AND page = ?3",
+        rusqlite::params![orig_blocks, doc_id.to_string(), page.get()],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE requirement_review SET critical_fields_json = '[{\"kind\":\"unknown\",\"value\":\"x\",\"lookalike\":false}]' WHERE doc_id = ?1",
+        rusqlite::params![doc_id.to_string()],
+    )
+    .unwrap();
+    assert_eq!(pc.app().source_page(doc_id, page).unwrap_err().code, ErrorCode::Corrupt);
+}
+
+fn assert_scanned_heritage_ocr_propagates(
+    root: &std::path::Path,
+    lead: &kotev_desktop::App,
+    wp: kotev_domain::ids::WorkpackId,
+) {
+    use kotev_domain::tender::PageNo;
+    use kotev_store::{NewChunk, SourceFile};
+
+    let cert_sha = kotev_testkit::fixtures::sha(88);
+    let cert_path = root.join("scanned_iso.pdf");
+    let cert_heading = ["Quality".to_owned()];
+    lead.index_local_file(
+        &SourceFile {
+            file_id: id(950),
+            folder_id: id(951),
+            path: &cert_path,
+            sha256: &cert_sha,
+            size: 128,
+            modified_at: ts("2027-02-01T08:00:00Z"),
+            margins: "",
+        },
+        &[NewChunk {
+            page: Some(PageNo::MIN),
+            heading_path: &cert_heading,
+            text: "Scanned ISO 9001 quality management certificate for onshore pipelines.",
+            goes_on: false,
+            ocr_used: true,
+            ocr_confidence: Some(78),
+            embedding: None,
+        }],
+    )
+    .unwrap();
+    let found = lead.heritage_search(wp, "ISO 9001").unwrap();
+    let hit = found.hits.iter().find(|h| h.title.as_str() == "scanned_iso.pdf").unwrap();
+    assert!(hit.ocr_used);
+    assert_eq!(hit.ocr_confidence, Some(78));
+}

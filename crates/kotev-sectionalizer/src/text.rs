@@ -45,9 +45,10 @@ fn after_one_line_break(chars: &[char], from: usize) -> Option<usize> {
     Some(skip_horizontal_space(chars, at))
 }
 
-fn units(text: &str) -> Vec<Unit> {
+fn units_with_spans(text: &str) -> (Vec<Unit>, Vec<(usize, usize)>) {
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::with_capacity(chars.len());
+    let mut spans = Vec::with_capacity(chars.len());
     let mut at = 0;
     while let Some(&c) = chars.get(at) {
         let after_letter = at.checked_sub(1).and_then(|prev| chars.get(prev)).is_some_and(|p| p.is_alphabetic());
@@ -57,26 +58,31 @@ fn units(text: &str) -> Vec<Unit> {
             && chars.get(next).is_some_and(|n| n.is_alphabetic())
         {
             out.push(Unit::LineEndHyphen);
+            spans.push((at, next));
             at = next;
         } else if c.is_whitespace() {
+            let ws_start = at;
             while chars.get(at).is_some_and(|w| w.is_whitespace()) {
                 at += 1;
             }
             if !out.is_empty() && at < chars.len() {
                 out.push(Unit::Char(' '));
+                spans.push((ws_start, at));
             }
         } else {
             out.push(Unit::Char(c));
+            spans.push((at, at + 1));
             at += 1;
         }
     }
-    out
+    (out, spans)
 }
 
 /// The canonical form of extracted text: whitespace runs become one space, the ends are trimmed,
 /// and a word broken by a hyphen at a line end is joined. Quotes are stored in this form.
 pub fn canonical(text: &str) -> String {
-    units(text)
+    units_with_spans(text)
+        .0
         .into_iter()
         .filter_map(|unit| match unit {
             Unit::Char(c) => Some(c),
@@ -96,6 +102,7 @@ pub fn appears_verbatim(quote: &str, page: &str) -> bool {
 #[derive(Debug)]
 pub struct PageText {
     units: Vec<Unit>,
+    spans: Vec<(usize, usize)>,
     /// Where each whole word starts, keyed by its letters with any line-end hyphen removed.
     words: HashMap<String, Vec<usize>>,
 }
@@ -110,7 +117,7 @@ fn is_word(unit: Option<&Unit>) -> bool {
 
 impl PageText {
     pub fn new(page: &str) -> Self {
-        let units = units(page);
+        let (units, spans) = units_with_spans(page);
         let mut words: HashMap<String, Vec<usize>> = HashMap::new();
         let mut at = 0;
         while at < units.len() {
@@ -128,31 +135,41 @@ impl PageText {
             }
             words.entry(word).or_default().push(start);
         }
-        Self { units, words }
+        Self { units, spans, words }
+    }
+
+    fn find_unit_span(&self, quote: &str) -> Option<(usize, usize)> {
+        let quote: Vec<char> = canonical(quote).chars().collect();
+        let (Some(&first), Some(&last)) = (quote.first(), quote.last()) else {
+            return None;
+        };
+        let match_span_from = |start: usize| {
+            let end = match_at(&self.units, start, &quote)?;
+            let starts_clean =
+                !first.is_alphanumeric() || !is_word(start.checked_sub(1).and_then(|p| self.units.get(p)));
+            let ends_clean = !last.is_alphanumeric() || !is_word(self.units.get(end));
+            (starts_clean && ends_clean).then_some((start, end))
+        };
+        match self.anchor(&quote) {
+            Anchor::Absent => None,
+            Anchor::At { offset, starts } => {
+                starts.iter().filter_map(|&word| self.start_before(word, &quote[..offset])).find_map(match_span_from)
+            }
+            Anchor::None => (0..self.units.len()).find_map(match_span_from),
+        }
     }
 
     /// Rule C-03: whether `quote` appears word for word on this page.
     pub fn contains(&self, quote: &str) -> bool {
-        let quote: Vec<char> = canonical(quote).chars().collect();
-        let (Some(&first), Some(&last)) = (quote.first(), quote.last()) else {
-            return false;
-        };
-        let matches_from = |start: usize| {
-            let Some(end) = match_at(&self.units, start, &quote) else {
-                return false;
-            };
-            let starts_clean =
-                !first.is_alphanumeric() || !is_word(start.checked_sub(1).and_then(|p| self.units.get(p)));
-            let ends_clean = !last.is_alphanumeric() || !is_word(self.units.get(end));
-            starts_clean && ends_clean
-        };
-        match self.anchor(&quote) {
-            Anchor::Absent => false,
-            Anchor::At { offset, starts } => {
-                starts.iter().filter_map(|&word| self.start_before(word, &quote[..offset])).any(matches_from)
-            }
-            Anchor::None => (0..self.units.len()).any(matches_from),
-        }
+        self.find_unit_span(quote).is_some()
+    }
+
+    /// Returns the raw Unicode scalar range `[start, end)` matching `quote` under rule C-03.
+    pub fn find_char_span(&self, quote: &str) -> Option<(usize, usize)> {
+        let (u_start, u_end) = self.find_unit_span(quote)?;
+        let start = self.spans.get(u_start)?.0;
+        let end = self.spans.get(u_end.checked_sub(1)?)?.1;
+        Some((start, end))
     }
 
     /// The quote's rarest word on this page, as an offset into the quote and the page positions
@@ -348,4 +365,30 @@ pub(crate) fn find_as_written<'a>(text: &'a str, phrase: &str) -> Option<&'a str
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PageText;
+
+    fn slice(raw: &str, range: (usize, usize)) -> String {
+        raw.chars().skip(range.0).take(range.1 - range.0).collect()
+    }
+
+    #[test]
+    fn find_char_span_maps_canonical_quotes_back_to_raw_multiline_and_hyphenated_offsets() {
+        let multiline = "Intro.\r\n\r\nThe Contractor shall  meet\r\nrequire-\nments for safety.";
+        let page = PageText::new(multiline);
+        let span = page.find_char_span("The Contractor shall meet requirements");
+        assert_eq!(span.map(|r| slice(multiline, r)).as_deref(), Some("The Contractor shall  meet\r\nrequire-\nments"));
+        assert_eq!(page.find_char_span("missing clause"), None);
+
+        let soft = "Soft require\u{00AD}\nment check.";
+        let soft_span = PageText::new(soft).find_char_span("requirement");
+        assert_eq!(soft_span.map(|r| slice(soft, r)).as_deref(), Some("require\u{00AD}\nment"));
+
+        let unicode_hyphen = "Dash require\u{2010}\nment check.";
+        let unicode_span = PageText::new(unicode_hyphen).find_char_span("requirement");
+        assert_eq!(unicode_span.map(|r| slice(unicode_hyphen, r)).as_deref(), Some("require\u{2010}\nment"));
+    }
 }

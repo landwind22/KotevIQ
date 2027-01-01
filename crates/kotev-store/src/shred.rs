@@ -88,6 +88,8 @@ pub(crate) fn purge(conn: &Connection, workpack_id: WorkpackId, shredded: &Shred
         ("delete a shredded work pack's envelopes", "DELETE FROM sync_envelope WHERE workpack_id = ?1"),
         ("delete a shredded work pack's page texts", "DELETE FROM tender_page WHERE tender_id = ?1"),
         ("delete a shredded work pack's OCR runs", "DELETE FROM ocr_run WHERE tender_id = ?1"),
+        ("delete a shredded work pack's requirement reviews", "DELETE FROM requirement_review WHERE tender_id = ?1"),
+        ("delete a shredded work pack's source paths", "DELETE FROM tender_source_path WHERE tender_id = ?1"),
         ("delete a shredded work pack's offered passages", "DELETE FROM offered_passages WHERE tender_id = ?1"),
         ("delete a shredded work pack's in-app alerts", "DELETE FROM in_app_alert WHERE tender_id = ?1"),
         ("delete a shredded work pack's match ratings", "DELETE FROM match_rating WHERE tender_id = ?1"),

@@ -17,6 +17,8 @@ describe("the isolation hook", () => {
       { cmd: "session", payload: {} },
       { cmd: "authority_desk", payload: { tenderId } },
       { cmd: "open_source", payload: { docId, page: 3 } },
+      { cmd: "render_source_crop", payload: { docId, page: 3, bbox: [100, 200, 900, 400], maxWidth: 960 } },
+      { cmd: "render_source_crop", payload: { docId, page: 3, bbox: [0, 0, 10_000, 10_000], maxWidth: null } },
       { cmd: "plugin:updater|check", payload: { anything: "the capability decides" } },
     ]) {
       expect(hook(message)).toEqual(message);
@@ -37,6 +39,15 @@ describe("the isolation hook", () => {
       expect(hook({ cmd: "my_section", payload }).cmd).toBe("refused_by_isolation");
     }
     expect(hook({ cmd: "open_source", payload: { docId, page: 0 } }).cmd).toBe("refused_by_isolation");
+    for (const payload of [
+      { docId, page: 1, bbox: [500, 100, 500, 200], maxWidth: 960 },
+      { docId, page: 1, bbox: [0, 0, 10_001, 200], maxWidth: 960 },
+      { docId, page: 1, bbox: [0, 0, 100, 200], maxWidth: 32 },
+      { docId, page: 1, bbox: [0, 0, 100, 200], maxWidth: 1_601 },
+      { docId, page: 1, bbox: [0, 0, 100, 200], maxWidth: 960, path: "/secret.pdf" },
+    ]) {
+      expect(hook({ cmd: "render_source_crop", payload }).cmd).toBe("refused_by_isolation");
+    }
     const counting = { importance: "critical", needs_document: true, applies: true };
     for (const wrong of [
       null,

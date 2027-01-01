@@ -666,6 +666,8 @@ pub struct Candidate {
     pub heading_path: Vec<String>,
     /// The page came from OCR, so a digit may be misread.
     pub ocr: bool,
+    /// Per-page OCR confidence (0..=100) when reported by the parsing worker.
+    pub ocr_confidence: Option<u8>,
     /// The text holds a phrase addressed to an AI system.
     pub suspicious: bool,
 }
@@ -1366,6 +1368,7 @@ impl Scanner {
             condition: condition.map(str::to_owned),
             heading_path: page.heading_path.clone(),
             ocr: page.ocr_used,
+            ocr_confidence: page.ocr_confidence,
             suspicious,
         };
         let table_intro = !self.checklist.is_active() && introduces_table_below(text);
@@ -1402,6 +1405,7 @@ impl Scanner {
                     condition: None,
                     heading_path: page.heading_path.clone(),
                     ocr: page.ocr_used,
+                    ocr_confidence: page.ocr_confidence,
                     suspicious: lead.candidate.suspicious || has_any(&w, INJECTION_MARKERS),
                 };
                 self.push(candidate);
@@ -1494,6 +1498,7 @@ impl Scanner {
             condition,
             heading_path: page.heading_path.clone(),
             ocr: page.ocr_used,
+            ocr_confidence: page.ocr_confidence,
         });
     }
 

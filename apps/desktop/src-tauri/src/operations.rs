@@ -450,7 +450,7 @@ impl App {
             })
             .collect();
         let parsed = ParsedDocument { sha256, pages, margins: String::new(), ocr_provenance: None };
-        self.finish_ingest(tender_id, &name, amends, &parsed, ReadabilityReport::default())
+        self.finish_ingest(tender_id, &name, amends, &parsed, ReadabilityReport::default(), None)
     }
 
     /// Reads a tender file in Rust, hashes the original bytes, and extracts requirements (FR-01, FR-02, C-19).
@@ -501,7 +501,8 @@ impl App {
         if again_hash != sha256 {
             return Err(CommandError::new(ErrorCode::Conflict));
         }
-        self.finish_ingest(tender_id, &name, amends, &parsed, readability)
+        let local_path = fs::canonicalize(path).map_err(|_| FILE_NOT_OPENED)?;
+        self.finish_ingest(tender_id, &name, amends, &parsed, readability, Some(&local_path))
     }
 
     /// The pages the worker could read, and its count of those it could not (FR-80).
@@ -558,6 +559,7 @@ impl App {
         amends: Option<DocId>,
         parsed: &ParsedDocument,
         readability: ReadabilityReport,
+        local_path: Option<&Path>,
     ) -> Result<IngestResultView, CommandError> {
         let kind = if amends.is_some() {
             let next_no = self
@@ -579,14 +581,15 @@ impl App {
         };
         let generator = self.generator_client(Duration::from_secs(60));
         let telemetry = generator.as_ref().map(|(g, pid)| TelemetryGenerator::new(g, self, *pid));
-        let (doc_id, added, superseded) = self.ingest_tender_document(
-            tender_id,
-            name.clone(),
+        let (doc_id, added, superseded) = self.ingest_tender_document_input(crate::app::TenderDocumentInput {
+            workpack_id: tender_id,
+            file_name: name.clone(),
             kind,
             parsed,
             readability,
-            telemetry.as_ref().map(|g| g as &dyn kotev_app::ports::TextGenerator),
-        )?;
+            model: telemetry.as_ref().map(|g| g as &dyn kotev_app::ports::TextGenerator),
+            local_path,
+        })?;
         Ok(IngestResultView {
             doc_id,
             file_name: name.as_str().to_owned(),

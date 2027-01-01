@@ -10,7 +10,7 @@ use std::fmt;
 use kotev_domain::audit::{AuditEntry, AuditRecord};
 use kotev_domain::event::{Draft, RecordedEvent};
 use kotev_domain::fold::Fold;
-use kotev_domain::ids::{DeviceId, DocId, EventId, KeyId, Salt, SectionId, Uuid7, VersionId, WorkpackId};
+use kotev_domain::ids::{DeviceId, DocId, EventId, KeyId, ReqId, Salt, SectionId, Uuid7, VersionId, WorkpackId};
 use kotev_domain::notification::ExternalPayload;
 use kotev_domain::policy::OrgPolicy;
 use kotev_domain::readiness::{ScoreChange, TenderReadiness};
@@ -148,12 +148,31 @@ pub struct TenderOcrRun {
     pub created_at: UtcMillis,
 }
 
+/// Persisted extraction review flags and detected critical fields for one requirement. Local only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredRequirementReview {
+    pub req_id: ReqId,
+    pub reasons: Vec<String>,
+    pub critical_fields_json: String,
+}
+
+/// Local-only document artifacts committed atomically alongside `DocumentAdded`. Never syncs.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LocalDocumentArtifacts<'a> {
+    pub pages: &'a [StoredTenderPage],
+    pub ocr_run: Option<&'a TenderOcrRun>,
+    pub reviews: &'a [StoredRequirementReview],
+    pub source_path: Option<&'a str>,
+}
+
 /// The texts and local provenance of a tender document by page number. Never syncs.
 #[derive(Debug, Clone, Copy)]
 pub struct TenderPages<'a> {
     pub doc_id: DocId,
     pub pages: &'a [StoredTenderPage],
     pub ocr_run: Option<&'a TenderOcrRun>,
+    pub reviews: &'a [StoredRequirementReview],
+    pub source_path: Option<(&'a str, &'a Sha256Hex)>,
 }
 
 /// What stays of a Work Pack once its tender was shredded on this PC: its ID, which is the
