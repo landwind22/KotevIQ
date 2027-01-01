@@ -636,6 +636,12 @@ fn t_wrong_met_compound_kind_excludes_document_heads_and_french_tail_nouns() {
     for (clause, question) in [
         ("The Contractor shall submit an HSE plan for the site.", "Do we need a hydrotest plan for the site?"),
         ("The Contractor shall maintain a safety policy on site.", "Do we need a privacy policy on site?"),
+        ("The Contractor shall maintain safety policies on site.", "Do we need a privacy policy on site?"),
+        ("The Contractor shall maintain safety policies on site.", "Do we need privacy policies on site?"),
+        (
+            "The Tenderer shall hold building contractor licences for the site.",
+            "Do we need an operating licence for the site?",
+        ),
         ("The Contractor shall submit a quality plan for the site.", "Do we need a hydrotest plan for the site?"),
     ] {
         let s = state(vec![met(requirement(1, "4.1", 1, clause))]);

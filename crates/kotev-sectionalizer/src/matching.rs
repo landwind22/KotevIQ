@@ -378,7 +378,7 @@ fn read_clause(req: &Requirement) -> Clause<'_> {
             }
             if !concept.keep_head {
                 for word in text.get(unit.from..unit.to).unwrap_or_default() {
-                    if DOCUMENT_NOUNS.contains(&word.lower.as_str()) {
+                    if is_document_noun(&word.lower) {
                         compound_doc_kinds.entry(word.root.clone()).or_default().insert(Term::Concept(at));
                     }
                 }
@@ -453,6 +453,21 @@ fn other_kind(asked: &Asked, clause: &Clause<'_>) -> bool {
         }
         !wanted.iter().all(|kind| clause.holds.contains(*kind)) && !named.iter().all(|kind| wanted.contains(*kind))
     })
+}
+
+fn is_document_noun(word: &str) -> bool {
+    if DOCUMENT_NOUNS.contains(&word) {
+        return true;
+    }
+    if let Some(base) = word.strip_suffix("ies")
+        && word.len() > 4
+        && DOCUMENT_NOUNS.contains(&format!("{base}y").as_str())
+    {
+        return true;
+    }
+    word.strip_suffix('s')
+        .filter(|_| word.len() > 3 && !word.ends_with("ss"))
+        .is_some_and(|singular| DOCUMENT_NOUNS.contains(&singular))
 }
 
 static DOCUMENT_ROOTS: LazyLock<BTreeSet<String>> =

@@ -51,8 +51,8 @@ Chosen option: **Option C**.
    only modifiers (`unit.from..unit.to.saturating_sub(1)`) so each personnel title keeps its own
    literal role head noun (such as `manager`, `officer`, `engineer`, `superintendent`, `director`)
    without cross-role leakage; every literal root remains in `Clause::literal_roots` for `own_words`
-   tie-break checks. Record non-personnel multi-word concepts containing literal `DOCUMENT_NOUNS`
-   words in `Clause::compound_doc_kinds` so `other_kind` hard-gates mismatched document kinds
+   tie-break checks. Record non-personnel multi-word concepts containing `DOCUMENT_NOUNS` words
+   (singular or plural) in `Clause::compound_doc_kinds` so `other_kind` hard-gates mismatched document kinds
    (`hse plan` / `quality plan` vs `hydrotest plan`, `safety policy` vs `privacy policy`) in both
    `best_match` and `semantic_match` with zero embedder calls (`kinds_of` inspects pre-nominal
    modifiers, so French post-nominal document kinds such as `garantie de bonne exécution` remain

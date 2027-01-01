@@ -28,7 +28,8 @@ const IRREGULAR: &[(&str, &str)] = &[
 #[rustfmt::skip]
 const WHOLE: &[&str] = &[
     "charter", "completion", "daily", "department", "director", "document", "engineer", "formal", "format",
-    "former", "generator", "internal", "liquidation", "liquidity", "manager", "number", "officer", "personal",
+    "former", "generator", "internal", "liquidation", "liquidity", "manager", "number", "officer", "operator",
+    "personal",
     "planner", "portal", "portion", "procuration", "receivership", "register", "sector", "signal", "statement", "station",
     "substation", "worker",
 ];
@@ -149,6 +150,8 @@ mod tests {
             ("port", "portal"),
             ("works", "workers"),
             ("procure", "procuration"),
+            ("operating", "operator"),
+            ("operation", "operator"),
         ] {
             assert_ne!(root(a), root(b), "{a} and {b}");
         }
