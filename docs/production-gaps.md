@@ -3,7 +3,7 @@
 KotevIQ is not ready for production, and not yet ready for a pilot on a real tender. This page lists
 what is missing, how each gap was found, who can close it, and what closes it.
 
-It describes 31 December 2026: `main` after French extraction, principled evaluation cleanup, hosted team objects, and Reference Library v1 + signed update notices (G-37, G-36, and G-40 closed; G-05 open). The end of this page
+It describes 1 January 2027: `main` after French extraction, principled evaluation cleanup, hosted team objects, Reference Library v1 + signed update notices, PR #30/#31, and gated hybrid matching (G-37, G-36, and G-40 closed; G-05 open). The end of this page
 names the closed gaps.
 
 **Who** names the only party that can finish the gap. "Owner" is the repository owner or a founder.
@@ -14,7 +14,7 @@ names the closed gaps.
 
 | ID | Gap | How we know | Who | Closed when |
 |---|---|---|---|---|
-| G-05 | **Answers miss the 90% target on `t03` and real tenders.** After removing question-specific vocabulary entries and tightening `extra_subjects` tie-breaking with the close-rival `own_words` guard, the synthetic full set scores `76/81` (`93.8%`, `108/108` mandatory recall, `23/23` decoys, `0` CWM) with `t01` `27/27`, `t02` `28/28`, and `t03` `21/26` (`80.8%`, exit 1). On two external open-access World Bank tenders (EN/FR, outside git; prior 31 December 2026 run), the engine scores `27/32` (`84.4%`) answers and `32/33` (`97.0%`) mandatory recall (`r01` EN `13/16`, `r02` FR `14/16`, `8/8` decoys, `0` CWM), exiting 1 | `cargo run -p kotev-eval -- --set full` and external `--golden` run both exit 1 ([results](../eval/README.md)) | Engineering | At least 90% in the blind test on unseen real client tenders (G-06) |
+| G-05 | **Answers miss the 90% target without local embeddings on `t03` and on real tenders.** On 1 January 2027 ([ADR-0100](adr/ADR-0100-gated-hybrid-question-matching-and-degraded-scan-ocr-verification.md)), zero-model rules score `77/81` (`95.1%`, `t01` `27/27`, `t02` `28/28`, `t03` `22/26` = `84.6%`, `0` wrong-clause, exit 1). With the stateless gate-protected `bge-m3-q8_0.gguf` fallback (`--embed-url`), all 5 synthetic repeats pass (`79/81` = `97.5%`, `t03` `24/26` = `92.3%`, `answers_95ci=[91.4%, 99.3%]`, `23/23` decoys, `0` CWM, exit 0; live 60-decoy check `57/60`, `0` new leaks). On two external open-access World Bank tenders (EN/FR, outside git; prior 31 December 2026 zero-model run, not re-run with `bge-m3`), rules score `27/32` (`84.4%`) answers and `32/33` (`97.0%`) mandatory recall (`r01` EN `13/16`, `r02` FR `14/16`, `8/8` decoys, `0` CWM), exiting 1 | `cargo run -p kotev-eval -- --set full` (exit 1), `--embed-url` (exit 0), and external `--golden` run (exit 1) ([results](../eval/README.md)) | Engineering | At least 90% in the blind test on unseen real client tenders (G-06) |
 | G-06 | **No real tender has been tried.** The three test tenders are synthetic and have one author. The specification asks for 10 or more real ones, some scanned and some lost | [Model card](MODEL_CARD.md#evaluation-data) | Owner | 10 real tenders with reference lists are in a protected folder, and the evaluation has run on them |
 
 ### Nobody can install it yet
@@ -64,16 +64,16 @@ names the closed gaps.
 
 ## What passed
 
-On `72ffe8ed` (`landwind22/KotevIQ#30`, mirrored identically to `mpairwe7/kotevIQ`, verified `2027-01-01` / `2026-12-31 UTC`), **10/10 CI checks passed** across Linux and Windows (`CodeRabbit` `5m39s` with 0 new comments, `verify (ubuntu-24.04)` `41m7s`, `verify (windows-2025)` `47m13s`, `linux-shell` `13m22s`, `read-pdfs` Ubuntu `5m46s` & Windows `7m56s`, `coverage` `35s`, `supply-chain` `32s`, `static-analysis` `19s`, `requirements-report` `6s`). They cover the parsing worker, real PDFs (`Docling 2.153.0`), the Linux shell build, Windows DPAPI, and the network-isolated test suite. See the [standards and traceability ledger](architecture/standards-and-traceability.md) for the full metrics record.
+On `72ffe8ed` (`landwind22/KotevIQ#30`, mirrored identically to `mpairwe7/kotevIQ`, verified `2027-01-01` / `2026-12-31 UTC`), **10/10 CI checks passed** across Linux and Windows (`CodeRabbit` `5m39s` with 0 new comments, `verify (ubuntu-24.04)` `41m7s`, `verify (windows-2025)` `47m13s`, `linux-shell` `13m22s`, `read-pdfs` Ubuntu `5m46s` & Windows `7m56s`, `coverage` `35s`, `supply-chain` `32s`, `static-analysis` `19s`, `requirements-report` `6s`). They cover the parsing worker, real PDFs (`Docling 2.153.0`), the Linux shell build, Windows DPAPI, and the network-isolated test suite. The table below mixes those `72ffe8ed` baselines with the updated 1 January 2027 PR #32 checks noted per row; see the [standards and traceability ledger](architecture/standards-and-traceability.md) for the full metrics record.
 
 | Check | Result |
 |---|---|
-| Requirements traceability (`scripts/requirements-report.mjs`) | `142` of `142` IDs covered (`1,355` tests naming an ID, `0` dangling `verified_by`) |
+| Requirements traceability (`scripts/requirements-report.mjs`, PR #32) | `142` of `142` IDs covered (`1,363` tests naming an ID, `0` dangling `verified_by`) |
 | Rust workspace (incl. hosted API, client & targeted `72ffe8ed` suites) | Full workspace passed in CI (`verify (ubuntu-24.04)` and `verify (windows-2025)`); local targeted suites: `kotev-store --lib` `18/18`, `analytics` `10/10`, `kotev-desktop --lib` `69/69`, `hosted_place` `9/9`, `index_forgets` `7/7`, `indexer_cpu` `1/1` (`13.0%–13.1%`), `suggestion_drafts` `33/33` |
-| Interface (`pnpm --dir apps/desktop run check`) | `594/594` passed (`37/37` files, `94.97%` statements; automated `axe` checks green) |
-| Parsing worker (`ruff`, `mypy --strict`, `pytest`) | `160 passed, 14 skipped` (`pii.py` `97%` coverage; ran prior to `023037b5` with no subsequent worker edits) |
+| Interface (`pnpm --dir apps/desktop run check`, `72ffe8ed` baseline) | `594/594` passed (`37/37` files, `94.97%` statements; automated `axe` checks green) |
+| Parsing worker (`ruff`, `mypy --strict`, `pytest`, PR #32) | `160 passed, 16 skipped` (`pii.py` `97%` coverage; the 2 new degraded-scan/table OCR tests in `worker/tests/test_docling.py` skip locally without Docling models and run in CI `read-pdfs`) |
 | Live Podman + ngrok deployment (`72ffe8ed`) | Both images stamped `org.opencontainers.image.revision=72ffe8ed`; `/healthz` `200`, `/readyz` `200`, `/metrics` `403`, `/` `200`, unsigned `GET /v1/workpacks/test/index` `400`, gzip asset `200` on local and ngrok HTTPS |
-| Accuracy evaluation (synthetic full set), 31 December 2026 | **Fails (exit 1)**: `76/81` (`93.8%`) overall (`t01` `27/27`, `t02` `28/28`, `t03` `21/26`), `108/108` mandatory recall, `23/23` decoys, `0` CWM; external World Bank EN/FR **fails (exit 1)** (G-05) |
+| Accuracy evaluation (synthetic full set), 1 January 2027 | Zero-model rules **fail (exit 1)**: `77/81` (`95.1%`, `t03` `22/26` = `84.6%`); live gated `bge-m3` fallback **passes (exit 0, 5 repeats)**: `79/81` (`97.5%`, `t03` `24/26` = `92.3%`, `23/23` decoys, `0` CWM, 60-decoy check `57/60` with `0` new leaks). External World Bank EN/FR (zero-model, 31 Dec 2026) **fails (exit 1)** (G-05) |
 
 Tests that pass do not show that a person can do the work. Two features had passing tests and no way to reach them in the
 window (G-02 and ADR-0097, both closed). The requirements report counts a requirement as covered when a test names it, and

@@ -527,3 +527,74 @@ fn uc_14_hybrid_degrades_to_not_found_on_error_or_malformed_vectors() {
         assert_eq!(ask_hybrid(&s, "Who runs the depot?", emb), NOT_FOUND, "{label}");
     }
 }
+
+struct BatchRecordingEmbedder {
+    batch_sizes: std::sync::Mutex<Vec<usize>>,
+    second_dim: usize,
+}
+
+impl Embedder for BatchRecordingEmbedder {
+    fn embed(&self, texts: &[&str]) -> PortResult<Vec<Vec<f32>>> {
+        let mut sizes = self.batch_sizes.lock().unwrap();
+        let batch_index = sizes.len();
+        sizes.push(texts.len());
+        let dim = if batch_index == 0 { 2 } else { self.second_dim };
+        Ok(texts
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                let mut v = vec![0.0_f32; dim];
+                v[0] = if batch_index == 0 && i == 0 {
+                    1.0
+                } else if batch_index == 0 && i == 1 {
+                    0.95
+                } else {
+                    0.2
+                };
+                if dim > 1 {
+                    v[1] = if batch_index == 0 && i == 0 {
+                        0.0
+                    } else if batch_index == 0 && i == 1 {
+                        0.3
+                    } else {
+                        0.98
+                    };
+                }
+                v
+            })
+            .collect())
+    }
+}
+
+#[test]
+fn uc_14_hybrid_batches_multiple_requests_handles_oversized_quote_and_rejects_dim_drift() {
+    let clauses: Vec<Requirement> = (1_u64..=10)
+        .map(|n| {
+            met(requirement(
+                n,
+                &format!("4.{n}"),
+                u32::try_from(n).unwrap(),
+                &format!("The supplier shall inspect valve {n}."),
+            ))
+        })
+        .collect();
+    let multi = BatchRecordingEmbedder { batch_sizes: std::sync::Mutex::new(Vec::new()), second_dim: 2 };
+    assert_eq!(
+        ask_hybrid(&state(clauses.clone()), "Who checks equipment?", &multi),
+        (Some(id(1)), AnswerStatus::Met, Confidence::Low)
+    );
+    assert_eq!(*multi.batch_sizes.lock().unwrap(), vec![8, 3]);
+
+    let drift = BatchRecordingEmbedder { batch_sizes: std::sync::Mutex::new(Vec::new()), second_dim: 3 };
+    assert_eq!(ask_hybrid(&state(clauses), "Who checks equipment?", &drift), NOT_FOUND);
+    assert_eq!(*drift.batch_sizes.lock().unwrap(), vec![8, 3]);
+
+    let oversized_quote = format!("The supplier shall maintain {}", "x".repeat(6_200));
+    let byte_split = state(vec![
+        met(requirement(1, "4.1", 1, &oversized_quote)),
+        met(requirement(2, "4.2", 2, "The supplier shall inspect a depot.")),
+    ]);
+    let split_emb = BatchRecordingEmbedder { batch_sizes: std::sync::Mutex::new(Vec::new()), second_dim: 2 };
+    assert_eq!(ask_hybrid(&byte_split, "Who checks equipment?", &split_emb), NOT_FOUND);
+    assert_eq!(*split_emb.batch_sizes.lock().unwrap(), vec![1, 1, 1]);
+}

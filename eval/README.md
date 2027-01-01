@@ -11,6 +11,7 @@ cargo run -p kotev-eval -- --set smoke                       # every pull reques
 cargo run -p kotev-eval -- --set full --report eval.json     # every release
 cargo run -p kotev-eval -- --set full --golden /secure/golden  # real tenders kept outside the repository
 LLAMA_API_KEY=<session-key> cargo run --release -p kotev-eval -- --set full --llama-url http://127.0.0.1:8089
+LLAMA_API_KEY=<session-key> cargo run --release -p kotev-eval -- --set full --embed-url http://127.0.0.1:18090
 cargo test -p kotev-eval                                     # the smoke set as a regression test
 ```
 
@@ -470,23 +471,42 @@ free of question-specific entries:
 | t03 (synthetic) | 21/26 (80.8%) | 37/37 (100.0%) | 7/7 | 0 | 39/44 (88.6%) | 28/39 (71.8%) |
 | All | 76/81 (93.8%) | 108/108 (100.0%) | 23/23 | 0 | 116/137 (84.7%) | 77/116 (66.4%) |
 
-After fixing `extra_subjects` tie-breaking in `matching.rs` with the close-rival `own_words` guard
-(and reverting the overly broad `"obtain"` synonym so approval clauses do not match purchase
-questions), `t03` rose from `20/26` (`76.9%`) to `21/26` (`80.8%`, `Q13` now answered correctly;
-`Q03`, `Q06`, `Q07`, `Q10`, and `Q19` return `NotFound` at low confidence with zero wrong-clause
-answers). **The synthetic run still exits 1 because `t03` is below 90%.** Statistics (5 release
-repeats, deterministic rules, all exit 1): `answers_95ci=[86.4%, 97.3%]`,
-`mand_recall_95ci=[96.6%, 100.0%]`, `macro_f1=68.1%`, `brier=0.4040`, `ece=0.5883`. `t01` and
-`t02` have zero missed answers in `eval/tests/smoke.rs` (`KNOWN` is empty).
+## Results on 1 January 2027 (ADR-0100: gated hybrid matching)
+
+| Tender | Correct answers | Mandatory recall | Decoys | Confident wrong "met" | Precision | Department |
+|---|---|---|---|---|---|---|
+| t01 (synthetic) | 27/27 (100.0%) | 37/37 (100.0%) | 8/8 | 0 | 39/46 (84.8%) | 29/39 (74.4%) |
+| t02 (synthetic) | 28/28 (100.0%) | 34/34 (100.0%) | 8/8 | 0 | 38/47 (80.9%) | 20/38 (52.6%) |
+| t03 (synthetic, zero-model rules) | 22/26 (84.6%) | 37/37 (100.0%) | 7/7 | 0 | 39/44 (88.6%) | 28/39 (71.8%) |
+| All (zero-model rules) | 77/81 (95.1%) | 108/108 (100.0%) | 23/23 | 0 | 116/137 (84.7%) | 77/116 (66.4%) |
+| t03 (synthetic, live `bge-m3` fallback) | 24/26 (92.3%) | 37/37 (100.0%) | 7/7 | 0 | 39/44 (88.6%) | 28/39 (71.8%) |
+| All (live `bge-m3` fallback, 5 repeats) | 79/81 (97.5%) | 108/108 (100.0%) | 23/23 | 0 | 116/137 (84.7%) | 77/116 (66.4%) |
+
+On 1 January 2027 ([ADR-0100](../docs/adr/ADR-0100-gated-hybrid-question-matching-and-degraded-scan-ocr-verification.md)),
+excluding multi-word `kind_of(...)` modifiers from `Clause::holds` (`literal_roots` retained for
+`own_words`) and adding general EPC vocabulary concepts (including `approved manufacturer` / `aml` /
+`avl`) lifted zero-model `t03` to `22/26` (`84.6%`, `0` wrong-clause answers; `Q06`, `Q07`, `Q10`,
+`Q19` return `NotFound` at low confidence), overall `77/81` (`95.1%`, `answers_95ci=[88.0%, 98.1%]`,
+`macro_f1=68.1%`, `brier=0.4077`, `ece=0.6006`, **exit 1**). Enabling the stateless, gate-protected
+`bge-m3-q8_0.gguf` fallback (`--embed-url http://127.0.0.1:18090`, 5 identical repeats on
+`i7-1355U`, CPU-only, host load ~13–18 / 44% scaling) resolved `Q06` and `Q19` at
+`Confidence::Low` while keeping `Q07` and `Q10` safely `NotFound`: `t03` **`24/26` (`92.3%`)**,
+overall **`79/81` (`97.5%`)**, `answers_95ci=[91.4%, 99.3%]`, `macro_f1=68.1%`, `brier=0.4151`,
+`ece=0.6253`, **PASS (exit 0)**, `calls=60 texts=460 ok=60 errors=0`, embedder `total_ms` median
+`103,628 ms` (range `70,908–189,201 ms`), `run_ms` median `103,932 ms` (range `71,204–189,629 ms`;
+2.67× spread under heavy shared host load, so latency is indicative/inconclusive pending idle
+`G-19` runs).
+`t01` and `t02` have zero missed answers in `eval/tests/smoke.rs` (`KNOWN` is empty).
 
 Caveat: `t01`, `t02`, and `t03` have all now been read during rule development, so none is held
-out. The two non-golden checks score:
+out. The non-golden checks score:
 
-| Check | 26 December 2026 | 31 December 2026 |
-|---|---|---|
-| Own-words questions (`crates/kotev-sectionalizer/tests/own_words.rs`) | 40/53 | 41/53 (`substation` 22/26, `hospital` 19/27) |
-| Decoys of the same file refused | 26/26 | 26/26 |
-| Extra decoys over t01 and t02 refused (`eval/tests/decoys.rs`) | 57/60 | 57/60 |
+| Check | 26 December 2026 | 31 December 2026 | 1 January 2027 |
+|---|---|---|---|
+| Own-words questions (`crates/kotev-sectionalizer/tests/own_words.rs`) | 40/53 | 41/53 | 44/53 (`substation` 23/26, `hospital` 21/27) |
+| Decoys of the same file refused | 26/26 | 26/26 | 26/26 |
+| Extra decoys over t01 and t02 refused (`eval/tests/decoys.rs`, zero-model) | 57/60 | 57/60 | 57/60 |
+| Extra decoys over t01 and t02 refused (live `bge-m3` `--embed-url`) | — | — | 57/60 (`0` new leaks, `0` CWM, `calls=187 texts=1453 errors=0`) |
 
 ### External open-access World Bank tenders (kept outside git)
 

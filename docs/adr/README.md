@@ -71,7 +71,7 @@ it.
 | [ADR-0058](ADR-0058-milestones-1-to-4-pilot-wiring-security-eval-and-sia-ga-hardening.md) | Complete Milestones 1–4: pilot wiring, field security UI, eval & AIBOM, chunked AEAD, PQ grant agility, and Sia S3d storage | accepted | lead, not reviewed |
 | [ADR-0059](ADR-0059-the-window-reads-a-time-in-its-own-zone-asks-before-an-act-it-cannot-take-back-and-asks-the-core-before-every-screen.md) | The window reads a time in its own zone, asks before an act it cannot take back, and asks the core before every screen | accepted | lead, not reviewed |
 | [ADR-0060](ADR-0060-the-first-authority-starts-the-organisation-in-the-app-and-the-work-pack-folder-is-chosen-in-the-window.md) | The first Authority starts the organisation in the app, and the Work Pack folder is chosen in the window | accepted | lead, not reviewed |
-| [ADR-0061](ADR-0061-match-a-question-to-its-clause-by-concept-and-word-root-and-leave-embeddings-out.md) | Match a question to its clause by concept and word root, and leave embeddings out | accepted | lead, not reviewed |
+| [ADR-0061](ADR-0061-match-a-question-to-its-clause-by-concept-and-word-root-and-leave-embeddings-out.md) | Match a question to its clause by concept and word root, and leave embeddings out | accepted; gated local-embedding fallback added by ADR-0100 | lead, not reviewed |
 | [ADR-0062](ADR-0062-a-person-chooses-who-owns-each-section-and-a-section-moves-with-its-work.md) | A person chooses who owns each section, and a section moves with its work | accepted | lead, not reviewed |
 | [ADR-0063](ADR-0063-a-release-can-be-licensed-updated-and-diagnosed.md) | A release can be licensed, updated and diagnosed | accepted | lead, not reviewed |
 | [ADR-0064](ADR-0064-rare-acts-name-people-and-files-shared-by-the-team-carry-a-signature.md) | Rare acts name people, and files shared by the team carry a signature | accepted | lead, not reviewed |
@@ -109,7 +109,8 @@ it.
 | [ADR-0096](ADR-0096-an-event-of-a-newer-version-asks-for-an-update-and-raises-no-alarm.md) | An event that a newer version of the app wrote asks for an update, and N-17 stays for what is wrong | accepted | AI agent; owner review pending |
 | [ADR-0097](ADR-0097-each-key-holder-chooses-the-folders-of-past-bids-where-they-work.md) | Each key holder chooses the folders of past bids where they work | accepted | AI agent; owner review pending |
 | [ADR-0098](ADR-0098-the-hosted-work-pack-names-a-wrong-clock-and-no-pc-corrects-it-by-itself.md) | The hosted Work Pack names a wrong clock, and no PC corrects it by itself | accepted | AI agent; owner review pending |
-| [ADR-0099](ADR-0099-rotated-binary-codes-continuous-cpu-pacing-telemetry-and-linear-pii.md) | Rotate short codes, pace all background indexing work, capture live model RSS, and harden PII detection | accepted | AI agent; owner review pending |
+| [ADR-0099](ADR-0099-rotated-binary-codes-continuous-cpu-pacing-telemetry-and-linear-pii.md) | Rotate short codes, pace FolderIndexer work, capture live model RSS, and harden PII detection | accepted | AI agent; owner review pending |
+| [ADR-0100](ADR-0100-gated-hybrid-question-matching-and-degraded-scan-ocr-verification.md) | Gate a stateless local-embedding fallback behind hard refusal rules and test degraded French scans | accepted | AI agent; owner review pending |
 
 ## Write a new record
 

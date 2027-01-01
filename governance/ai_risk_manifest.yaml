@@ -37,9 +37,10 @@ risks:
       - t_injection_hidden_text_on_one_clause_cannot_reach_the_others
       - t_injection_instructions_inside_a_source_cannot_make_a_failing_suggestion_pass
     status: >-
-      mitigated in code; synthetic full eval 76/81 (93.8%, t03 21/26 = 80.8%, 108/108 recall, exit 1)
-      and external World Bank EN/FR 27/32 (84.4%, 32/33 recall, exit 1); 10+ real client tenders
-      remain open (G-06)
+      mitigated in code; synthetic full eval zero-model 77/81 (95.1%, t03 22/26 = 84.6%, 108/108
+      recall, exit 1), live gated bge-m3 79/81 (97.5%, t03 24/26 = 92.3%, 23/23 decoys, 0 CWM,
+      exit 0, ADR-0100), and external World Bank EN/FR zero-model 27/32 (84.4%, 32/33 recall,
+      exit 1); 10+ real client tenders remain open (G-06)
 
   - id: AIR-02
     title: A confident wrong "met" answer
@@ -58,7 +59,10 @@ risks:
       - c_04_met_with_only_expired_evidence_scores_half
       - t_wrong_met_met_with_only_expired_evidence_answers_not_met
       - uc_14_a_decoy_question_is_answered_not_found
-    status: mitigated in code; not measured on real tenders
+      - t_wrong_met_hybrid_hard_gates_block_cosine_one_decoys_without_calling_embedder
+      - uc_14_hybrid_refuses_close_margin_and_look_alike_rivals
+      - uc_14_hybrid_degrades_to_not_found_on_error_or_malformed_vectors
+    status: mitigated in code (rules plus gated low-confidence bge-m3 fallback, ADR-0100); not measured on real tenders
 
   - id: AIR-03
     title: A generated insertion states a fact its source does not hold

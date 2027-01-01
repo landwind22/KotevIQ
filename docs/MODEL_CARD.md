@@ -138,15 +138,21 @@ release. Phase 0 collects the first three: one lost, one won and one scanned.
 `kotev-eval` and `eval/tests/smoke.rs` in the merge gate. No real golden tender is in the
 repository yet.
 
-**Answers use no model.** Rules match a question to its clause
-([ADR-0061](adr/ADR-0061-match-a-question-to-its-clause-by-concept-and-word-root-and-leave-embeddings-out.md)).
-On 31 December 2026 they answered 76 of 81 questions (93.8%) across the three synthetic tenders
-(`t01`: 27/27, `t02`: 28/28, `t03`: 21/26 = 80.8%, exit 1; all three were read during development).
-On two external open-access World Bank tenders kept outside the repository (prior 31 December 2026 run,
-not re-run after the `extra_subjects` refinement), they answered 27 of 32
-(84.4%) with 32 of 33 mandatory recall (`r01` EN: 13/16 answers, 17/17 recall; `r02` FR: 14/16
-answers, 15/16 recall). All decoys were "not found" and no wrong "met" was confident. `eval/README.md`
-holds the full results.
+**Rule-first answers with optional gated local embeddings.** Rules match a question to its clause
+first ([ADR-0061](adr/ADR-0061-match-a-question-to-its-clause-by-concept-and-word-root-and-leave-embeddings-out.md)).
+On 1 January 2027, after `literal_roots` separation and general EPC vocabulary refinements
+([ADR-0100](adr/ADR-0100-gated-hybrid-question-matching-and-degraded-scan-ocr-verification.md)),
+zero-model rules answered **77 of 81 (95.1%)** across the three synthetic tenders (`t01`: 27/27,
+`t02`: 28/28, `t03`: 22/26 = 84.6%, 0 wrong-clause answers, exit 1; all three were read during
+development). With the stateless, gate-protected `bge-m3-q8_0.gguf` fallback enabled (`--embed-url`,
+hard refusal gates applied before embedding, `Confidence::Low` cap), all 5 live repeats answered
+**79 of 81 (97.5%)** (`t01`: 27/27, `t02`: 28/28, `t03`: 24/26 = 92.3%, `answers_95ci=[91.4%, 99.3%]`,
+108/108 recall, 23/23 decoys, 0 CWM, **PASS, exit 0**), with 0 new leaks on the 60-decoy check
+(`57/60`, exact 3 existing Low-confidence rule neighbours). On two external open-access World Bank
+tenders kept outside the repository (prior 31 December 2026 zero-model run, not re-run after
+ADR-0099/ADR-0100), rules answered 27 of 32 (84.4%) with 32 of 33 mandatory recall (`r01` EN:
+13/16 answers, 17/17 recall; `r02` FR: 14/16 answers, 15/16 recall). `eval/README.md` holds the
+full results.
 
 ## Training data
 
@@ -286,7 +292,7 @@ derives `-t 6 -tb 10` on 12 CPUs via `cpu_thread_plan` and keeps `-c 2048` for e
   ([ADR-0095](adr/ADR-0095-a-short-code-chooses-which-passages-a-search-by-meaning-compares.md),
   [ADR-0099](adr/ADR-0099-rotated-binary-codes-continuous-cpu-pacing-telemetry-and-linear-pii.md));
   before ADR-0095 it compared every vector and took `3.3` to `3.9 s`.
-- **Dense chunk batch limit and live retrieval check:** Under bare `--embeddings` (`512`-token
+- **Dense chunk batch limit, hybrid fallback latency and live retrieval check:** Under bare `--embeddings` (`512`-token
   default micro-batch), a dense 1,200-character EPC chunk (`640` tokens) failed with HTTP `400`;
   shipped `--embeddings --ubatch-size 2048 --batch-size 2048` returned HTTP `200` (`1,024` dims,
   `640` tokens). Against an 8-chunk EPC corpus with zero keyword overlap across 5 queries (4
@@ -295,7 +301,17 @@ derives `-t 6 -tb 10` on 12 CPUs via `cpu_thread_plan` and keeps `-c 2048` for e
   (`0.5594` cosine, `+0.1356` margin over rank 2). End-to-end Rust execution through
   `verify_model`, `llama_server_args`, `LlamaClient::embed`, `kotev_store::Store` (`float[1024]
   distance_metric=cosine`), and `kotev_heritage::hybrid_search` passed in
-  `crates/kotev-heritage/tests/store_hybrid.rs`.
+  `crates/kotev-heritage/tests/store_hybrid.rs`. On 2027-01-01, stateless gated fallback
+  (`answer_with_embedder`) ran 5 repeats of `kotev-eval --set full --embed-url` against
+  `bge-m3-q8_0.gguf` (CPU-only, `i7-1355U`, host load ~13–18 / 44% scaling): `calls=60 texts=460
+  ok=60 errors=0`, embedder `total_ms` median **`103,628 ms`** (range `70,908–189,201 ms`),
+  `run_ms` median **`103,932 ms`** (range `71,204–189,629 ms`, 2.67× spread under heavy shared host
+  load — indicative/inconclusive pending idle `G-19` laptop runs); limiter appears to be uncached
+  CPU encoder prefill per fallback call (not separately profiler-traced). `54/81` rule hits
+  short-circuit with 0 embedder calls; the 23 decoys and 4 `t03` misses enter `semantic_match`, and
+  only those eliminated by hard gates make 0 calls (per-tender caching deferred pending `G-19`).
+  The 60-decoy check completed `calls=187 texts=1453 ok=187 errors=0 total_ms=222958
+  run_ms=223370` (`57/60`, `0` new leaks).
 
 ## Ethical considerations
 
