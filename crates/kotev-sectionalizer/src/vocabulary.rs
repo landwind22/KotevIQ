@@ -46,26 +46,31 @@ pub(crate) struct Concept {
     pub(crate) broader: &'static [&'static str],
     /// The first phrase also names the concept.
     pub(crate) phrases: &'static [&'static str],
+    pub(crate) keep_head: bool,
 }
 
 const fn subject(phrases: &'static [&'static str]) -> Concept {
-    Concept { role: Role::Subject, broader: &[], phrases }
+    Concept { role: Role::Subject, broader: &[], phrases, keep_head: false }
 }
 
 const fn kind_of(broader: &'static [&'static str], phrases: &'static [&'static str]) -> Concept {
-    Concept { role: Role::Subject, broader, phrases }
+    Concept { role: Role::Subject, broader, phrases, keep_head: false }
+}
+
+const fn person_kind(broader: &'static [&'static str], phrases: &'static [&'static str]) -> Concept {
+    Concept { role: Role::Subject, broader, phrases, keep_head: true }
 }
 
 const fn topic(phrases: &'static [&'static str]) -> Concept {
-    Concept { role: Role::Topic, broader: &[], phrases }
+    Concept { role: Role::Topic, broader: &[], phrases, keep_head: false }
 }
 
 const fn detail(phrases: &'static [&'static str]) -> Concept {
-    Concept { role: Role::Detail, broader: &[], phrases }
+    Concept { role: Role::Detail, broader: &[], phrases, keep_head: false }
 }
 
 const fn unit(phrases: &'static [&'static str]) -> Concept {
-    Concept { role: Role::Unit, broader: &[], phrases }
+    Concept { role: Role::Unit, broader: &[], phrases, keep_head: false }
 }
 
 /// The concept a pass/fail requirement holds, whatever its words.
@@ -168,19 +173,19 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     topic(&["key personnel", "key staff", "key people", "project team", "proposed team", "nominee"]),
     subject(&["cv", "curriculum vitae", "resume", "résumé"]),
     topic(&["qualification", "degree", "diploma", "chartered", "professional registration"]),
-    kind_of(&["people"], &["project manager", "project director"]),
-    kind_of(&["people"], &["site manager", "construction manager", "site agent", "site superintendent"]),
-    kind_of(&["people"], &["site engineer", "resident engineer"]),
-    kind_of(&["people"], &["contract manager", "contracts manager", "account manager"]),
-    kind_of(&["people", "hse"], &["hse manager", "hse officer", "hse adviser", "hse advisor", "hse supervisor", "safety manager", "safety officer", "safety adviser", "safety advisor", "safety supervisor", "health and safety manager", "health and safety officer"]),
-    kind_of(&["people"], &["quality manager", "qa manager", "qc manager", "qa qc manager", "quality assurance manager", "quality control manager"]),
-    kind_of(&["people"], &["planning engineer", "planner"]),
-    kind_of(&["people"], &["design manager", "lead designer", "design lead"]),
+    person_kind(&["people"], &["project manager", "project director"]),
+    person_kind(&["people"], &["site manager", "construction manager", "site agent", "site superintendent"]),
+    person_kind(&["people"], &["site engineer", "resident engineer"]),
+    person_kind(&["people"], &["contract manager", "contracts manager", "account manager"]),
+    person_kind(&["people", "hse"], &["hse manager", "hse officer", "hse adviser", "hse advisor", "hse supervisor", "safety manager", "safety officer", "safety adviser", "safety advisor", "safety supervisor", "health and safety manager", "health and safety officer"]),
+    person_kind(&["people"], &["quality manager", "qa manager", "qc manager", "qa qc manager", "quality assurance manager", "quality control manager"]),
+    person_kind(&["people"], &["planning engineer", "planner"]),
+    person_kind(&["people"], &["design manager", "lead designer", "design lead"]),
     topic(&["train", "teach", "instruct", "training course", "induction", "familiarisation", "knowledge transfer"]),
     detail(&["people", "person", "personnel", "staff", "employee", "worker", "workforce", "labour", "crew", "manpower", "team", "operator", "opérateur"]),
     detail(&["full time", "dedicated", "temps plein", "dédié"]),
     subject(&["organisation chart", "organization chart", "organisational chart", "org chart", "organogram", "organisation structure", "reporting structure"]),
-    kind_of(&["people"], &["apprentice", "apprenticeship", "trainee", "intern"]),
+    person_kind(&["people"], &["apprentice", "apprenticeship", "trainee", "intern"]),
     topic(&["employ", "hire", "recruit", "take on"]),
     subject(&["expatriate", "visa", "immigration", "foreign worker"]),
 

@@ -600,14 +600,77 @@ fn uc_14_hybrid_batches_multiple_requests_handles_oversized_quote_and_rejects_di
 }
 
 #[test]
-fn fr_97_compound_kind_retains_head_noun_for_generic_personnel_questions() {
+fn fr_97_personnel_kind_concepts_answer_generic_role_questions() {
     for (clause, question) in [
         ("The project manager shall have ten years of experience.", "What experience must the manager have?"),
         ("The safety officer shall inspect the site daily.", "What must the officer inspect daily?"),
         ("The site engineer shall sign every inspection sheet.", "What must the engineer sign?"),
+        ("The site superintendent shall inspect the site daily.", "What must the superintendent inspect daily?"),
     ] {
         let s = state(vec![met(requirement(1, "4.1", 1, clause))]);
-        assert_eq!(asked(&s, question).0, Some(id(1)), "{question}");
+        assert_eq!(asked(&s, question), (Some(id(1)), AnswerStatus::Met, Confidence::High), "{question}");
+    }
+    for (clause, question) in [
+        ("The safety officer shall inspect the site.", "What must the manager inspect?"),
+        ("The HSE manager shall inspect the site.", "What must the officer inspect?"),
+        ("The safety adviser shall inspect the site.", "What must the manager inspect?"),
+        ("The safety adviser shall inspect the site.", "What must the officer inspect?"),
+        ("The project director shall inspect the site.", "What must the manager inspect?"),
+    ] {
+        let s = state(vec![met(requirement(1, "4.1", 1, clause))]);
+        assert_eq!(asked(&s, question), NOT_FOUND, "{clause} vs {question}");
+    }
+    let competition = state(vec![
+        met(requirement(1, "4.1", 1, "The safety officer shall attend the weekly meeting.")),
+        met(requirement(2, "4.2", 2, "The project manager shall attend the weekly meeting.")),
+    ]);
+    assert_eq!(
+        asked(&competition, "Must the manager attend the weekly meeting?"),
+        (Some(id(2)), AnswerStatus::Met, Confidence::High)
+    );
+}
+
+#[test]
+fn t_wrong_met_compound_kind_excludes_document_heads_and_french_tail_nouns() {
+    let emb = StubEmbedder::returning(vec![vec![1.0, 0.0], vec![1.0, 0.0]]);
+    for (clause, question) in [
+        ("The Contractor shall submit an HSE plan for the site.", "Do we need a hydrotest plan for the site?"),
+        ("The Contractor shall maintain a safety policy on site.", "Do we need a privacy policy on site?"),
+        ("The Contractor shall submit a quality plan for the site.", "Do we need a hydrotest plan for the site?"),
+    ] {
+        let s = state(vec![met(requirement(1, "4.1", 1, clause))]);
+        assert_eq!(asked(&s, question), NOT_FOUND, "{question}");
+        assert_eq!(ask_hybrid(&s, question, &emb), NOT_FOUND, "{question}");
+    }
+    assert_eq!(emb.calls.load(Ordering::Relaxed), 0);
+
+    for (clause, question) in [
+        ("Le soumissionnaire doit fournir une garantie de soumission.", "Quelle est la date de soumission ?"),
+        ("Le soumissionnaire doit fournir une caution de soumission.", "Quelle est la date de soumission ?"),
+    ] {
+        let s = state(vec![met(requirement(1, "4.1", 1, clause))]);
+        assert_eq!(asked(&s, question), NOT_FOUND, "{question}");
+    }
+
+    for (clause, question, expected_conf) in [
+        (
+            "The planning engineer shall prepare a plan for the site.",
+            "Do we need a detailed plan for the site?",
+            Confidence::Low,
+        ),
+        (
+            "The Contractor shall submit a reporting structure and a report for the site.",
+            "Do we need a detailed report for the site?",
+            Confidence::Low,
+        ),
+        (
+            "The Contractor shall submit a quality plan for the site.",
+            "Do we need a quality plan for the site?",
+            Confidence::High,
+        ),
+    ] {
+        let s = state(vec![met(requirement(1, "4.1", 1, clause))]);
+        assert_eq!(asked(&s, question), (Some(id(1)), AnswerStatus::Met, expected_conf), "{question}");
     }
 }
 

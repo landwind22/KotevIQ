@@ -9,10 +9,10 @@
 //!
 //! - every number and unknown acronym of the question, because an ISO 14001 clause does not answer
 //!   a question about ISO 27001;
-//! - every particular thing the first part of the question names ([`Role::Subject`]), because a bid
-//!   bond clause does not answer a question about a performance bond;
-//! - no other kind of a document that both name, when the vocabulary knows neither kind ("a lifting
-//!   certificate" against "a calibration certificate").
+//! - every particular thing the first part of the question names ([`Role::Subject`]) and every
+//!   physical unit ([`Role::Unit`]);
+//! - no other kind of a document that both name, including document nouns inside multi-word
+//!   concepts ("a lifting certificate" against "a calibration certificate").
 //!
 //! A term that few clauses hold weighs more than one that many hold. A particular thing weighs twice
 //! an ordinary term, and what the asker wants to know about it ("how long") or an everyday word
@@ -268,8 +268,7 @@ struct AskedTerm {
 struct Asked {
     /// Each term once.
     terms: Vec<AskedTerm>,
-    /// The particular things the first part of the question names.
-    subjects: Vec<Term>,
+    required_terms: Vec<Term>,
     /// Numbers, and acronyms the vocabulary does not know, in lowercase.
     exact: Vec<String>,
     sequence: Vec<Option<Term>>,
@@ -281,7 +280,7 @@ fn read_question(question: &str) -> Asked {
     let units = read_units(&text);
     let mut asked = Asked {
         terms: Vec::new(),
-        subjects: Vec::new(),
+        required_terms: Vec::new(),
         exact: Vec::new(),
         sequence: Vec::new(),
         content: content_words(question).into_iter().collect(),
@@ -307,7 +306,7 @@ fn read_question(question: &str) -> Asked {
                 }),
             }
             if (role == Role::Subject && first_part) || role == Role::Unit {
-                asked.subjects.push(term.clone());
+                asked.required_terms.push(term.clone());
             }
             named |= !role.is_detail();
         }
@@ -330,6 +329,7 @@ struct Clause<'s> {
     req: &'s Requirement,
     holds: BTreeSet<Term>,
     literal_roots: BTreeSet<Term>,
+    compound_doc_kinds: BTreeMap<String, BTreeSet<Term>>,
     words: Vec<String>,
     content: BTreeSet<String>,
     sequence: Vec<Option<Term>>,
@@ -366,12 +366,23 @@ fn read_clause(req: &Requirement) -> Clause<'_> {
     let text = read_words(quote);
     let units = read_units(&text);
     let mut compound_kind_words = BTreeSet::new();
+    let mut compound_doc_kinds: BTreeMap<String, BTreeSet<Term>> = BTreeMap::new();
     for unit in &units {
         if let Some(Term::Concept(at)) = unit.term
-            && CONCEPTS.get(at).is_some_and(|concept| !concept.broader.is_empty())
             && unit.to - unit.from > 1
+            && let Some(concept) = CONCEPTS.get(at)
         {
-            compound_kind_words.extend(unit.from..unit.to.saturating_sub(1));
+            if !concept.broader.is_empty() {
+                let stop = if concept.keep_head { unit.to.saturating_sub(1) } else { unit.to };
+                compound_kind_words.extend(unit.from..stop);
+            }
+            if !concept.keep_head {
+                for word in text.get(unit.from..unit.to).unwrap_or_default() {
+                    if DOCUMENT_NOUNS.contains(&word.lower.as_str()) {
+                        compound_doc_kinds.entry(word.root.clone()).or_default().insert(Term::Concept(at));
+                    }
+                }
+            }
         }
     }
     let sequence: Vec<Option<Term>> = units.into_iter().map(|unit| unit.term).collect();
@@ -399,6 +410,7 @@ fn read_clause(req: &Requirement) -> Clause<'_> {
         req,
         holds,
         literal_roots,
+        compound_doc_kinds,
         words: text.into_iter().map(|word| word.lower).collect(),
         content: content_words(quote).into_iter().collect(),
         sequence,
@@ -427,11 +439,18 @@ fn other_kind(asked: &Asked, clause: &Clause<'_>) -> bool {
         let Term::Root(word) = term else {
             return false;
         };
-        if !clause.holds.contains(term) || !DOCUMENT_ROOTS.contains(word) {
+        if !DOCUMENT_ROOTS.contains(word) {
+            return false;
+        }
+        let compound_named = clause.compound_doc_kinds.get(word);
+        if !clause.holds.contains(term) && compound_named.is_none() {
             return false;
         }
         let wanted = kinds_of(&asked.sequence, term);
-        let named = kinds_of(&clause.sequence, term);
+        let mut named = kinds_of(&clause.sequence, term);
+        if let Some(extra) = compound_named {
+            named.extend(extra.iter());
+        }
         !wanted.iter().all(|kind| clause.holds.contains(*kind)) && !named.iter().all(|kind| wanted.contains(*kind))
     })
 }
@@ -471,7 +490,7 @@ fn count(n: usize) -> f64 {
 
 fn passes_hard_gates(asked: &Asked, clause: &Clause<'_>) -> bool {
     asked.exact.iter().all(|word| clause.words.contains(word))
-        && asked.subjects.iter().all(|subject| clause.holds.contains(subject))
+        && asked.required_terms.iter().all(|required| clause.holds.contains(required))
         && !other_kind(asked, clause)
 }
 

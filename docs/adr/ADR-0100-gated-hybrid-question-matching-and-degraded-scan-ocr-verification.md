@@ -45,9 +45,18 @@ Chosen option: **Option C**.
 
 1. **Rule and vocabulary tightening (`crates/kotev-sectionalizer/src/matching.rs`,
    `crates/kotev-sectionalizer/src/vocabulary.rs`).**
-   Keep modifier words (`unit.from..unit.to.saturating_sub(1)`) of multi-word `kind_of(...)` spans
-   out of `Clause::holds` while retaining head nouns (such as `manager`, `officer`, `engineer`)
-   in `holds` and every literal root in `Clause::literal_roots` for `own_words` tie-break checks.
+   Exclude every word (`unit.from..unit.to`) of non-personnel multi-word `kind_of(...)` spans from
+   `Clause::holds` — preventing modifier and French tail-noun leaks such as `soumission` in
+   `garantie de soumission` — while `person_kind(...)` spans (`Concept::keep_head`) exclude
+   only modifiers (`unit.from..unit.to.saturating_sub(1)`) so each personnel title keeps its own
+   literal role head noun (such as `manager`, `officer`, `engineer`, `superintendent`, `director`)
+   without cross-role leakage; every literal root remains in `Clause::literal_roots` for `own_words`
+   tie-break checks. Record non-personnel multi-word concepts containing literal `DOCUMENT_NOUNS`
+   words in `Clause::compound_doc_kinds` so `other_kind` hard-gates mismatched document kinds
+   (`hse plan` / `quality plan` vs `hydrotest plan`, `safety policy` vs `privacy policy`) in both
+   `best_match` and `semantic_match` with zero embedder calls (`kinds_of` inspects pre-nominal
+   modifiers, so French post-nominal document kinds such as `garantie de bonne exécution` remain
+   outside `other_kind`).
    Add general EPC procurement terms — `authority` / `power of attorney`,
    `host county/host region/contenu local`, `operator/opérateur`,
    `full time/dedicated/temps plein/dédié`, `wheelchair` as `subject`,
@@ -68,7 +77,7 @@ Chosen option: **Option C**.
    (loopback HTTP and `LLAMA_API_KEY` enforced by `LlamaClient::new`, tracked via
    `CountingEmbedder`). When `best_match` returns `None` and an embedder is present:
    - Return `None` with **zero embedder calls** if `asked.terms` is empty or no live clause passes
-     `passes_hard_gates` (`exact`, `subjects`, `!other_kind`).
+     `passes_hard_gates` (`exact`, `required_terms`, `!other_kind`).
    - Embed `[question]` plus eligible clause quotes in sub-batches of at most `8` texts and
      `6,000` bytes (a single quote exceeding `6,000` bytes is sent alone in a 1-text batch rather
      than dropped or looping); validate vector count, consistent nonzero dimension, finiteness, and
@@ -147,7 +156,8 @@ Chosen option: **Option C**.
 - `uc_14_hybrid_refuses_close_margin_and_look_alike_rivals`
 - `uc_14_hybrid_degrades_to_not_found_on_error_or_malformed_vectors`
 - `uc_14_hybrid_batches_multiple_requests_handles_oversized_quote_and_rejects_dim_drift`
-- `fr_97_compound_kind_retains_head_noun_for_generic_personnel_questions`
+- `fr_97_personnel_kind_concepts_answer_generic_role_questions`
+- `t_wrong_met_compound_kind_excludes_document_heads_and_french_tail_nouns`
 - `t_wrong_met_si_units_are_hard_gated_across_rules_and_hybrid_while_preserving_synonyms`
 - `c_11_hybrid_embedder_never_receives_other_departments_clauses`
 - `fr_71_cli_refuses_non_loopback_or_unkeyed_embed_url`
