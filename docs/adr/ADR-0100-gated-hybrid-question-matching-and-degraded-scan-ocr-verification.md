@@ -45,12 +45,16 @@ Chosen option: **Option C**.
 
 1. **Rule and vocabulary tightening (`crates/kotev-sectionalizer/src/matching.rs`,
    `crates/kotev-sectionalizer/src/vocabulary.rs`).**
-   Keep modifier words of multi-word `kind_of(...)` spans out of `Clause::holds` while retaining
-   every literal root in `Clause::literal_roots` for `own_words` tie-break checks. Add general EPC
-   procurement terms — `authority` / `power of attorney`, `host county/host region/contenu local`,
-   `operator/opérateur`, `full time/dedicated/temps plein/dédié`, `wheelchair` as `subject`,
+   Keep modifier words (`unit.from..unit.to.saturating_sub(1)`) of multi-word `kind_of(...)` spans
+   out of `Clause::holds` while retaining head nouns (such as `manager`, `officer`, `engineer`)
+   in `holds` and every literal root in `Clause::literal_roots` for `own_words` tie-break checks.
+   Add general EPC procurement terms — `authority` / `power of attorney`,
+   `host county/host region/contenu local`, `operator/opérateur`,
+   `full time/dedicated/temps plein/dédié`, `wheelchair` as `subject`,
    `lifespan/expected life/designed to last`, `equipment/plant/machinery/apparatus/kit`, SI units
-   (`kWh`, `MW`, `kV`, `km`, `mm`, `MPa`), and `approved manufacturer` / `aml` / `avl`
+   (`kWh`, `MW`, `kV`, `km`, `MPa`) as hard-gated `Role::Unit` concepts (preserving equivalent
+   spellings like `MW` / `megawatt` while blocking `kV` vs `MW`, and omitting ambiguous `mm` so
+   uppercase `MM` stays in `asked.exact`), and `approved manufacturer` / `aml` / `avl`
    (`kind_of(&["manufacturer"], ...)`). Do not add `megalitre/ml` or a `"close to"` latch (they
    introduced wrong-clause and halved-phrase regressions during evaluation). No question-specific
    overrides were added, though `"designed to last"` and `"kit"` match `t03 Q03` wording
@@ -143,6 +147,8 @@ Chosen option: **Option C**.
 - `uc_14_hybrid_refuses_close_margin_and_look_alike_rivals`
 - `uc_14_hybrid_degrades_to_not_found_on_error_or_malformed_vectors`
 - `uc_14_hybrid_batches_multiple_requests_handles_oversized_quote_and_rejects_dim_drift`
+- `fr_97_compound_kind_retains_head_noun_for_generic_personnel_questions`
+- `t_wrong_met_si_units_are_hard_gated_across_rules_and_hybrid_while_preserving_synonyms`
 - `c_11_hybrid_embedder_never_receives_other_departments_clauses`
 - `fr_71_cli_refuses_non_loopback_or_unkeyed_embed_url`
 - `test_fr_80_a_skewed_faded_french_scan_preserves_accents_and_clauses`

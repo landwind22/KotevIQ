@@ -68,7 +68,7 @@ On `72ffe8ed` (`landwind22/KotevIQ#30`, mirrored identically to `mpairwe7/kotevI
 
 | Check | Result |
 |---|---|
-| Requirements traceability (`scripts/requirements-report.mjs`, PR #32) | `142` of `142` IDs covered (`1,363` tests naming an ID, `0` dangling `verified_by`) |
+| Requirements traceability (`scripts/requirements-report.mjs`, PR #32) | `142` of `142` IDs covered (`1,364` tests naming an ID, `0` dangling `verified_by`) |
 | Rust workspace (incl. hosted API, client & targeted `72ffe8ed` suites) | Full workspace passed in CI (`verify (ubuntu-24.04)` and `verify (windows-2025)`); local targeted suites: `kotev-store --lib` `18/18`, `analytics` `10/10`, `kotev-desktop --lib` `69/69`, `hosted_place` `9/9`, `index_forgets` `7/7`, `indexer_cpu` `1/1` (`13.0%–13.1%`), `suggestion_drafts` `33/33` |
 | Interface (`pnpm --dir apps/desktop run check`, `72ffe8ed` baseline) | `594/594` passed (`37/37` files, `94.97%` statements; automated `axe` checks green) |
 | Parsing worker (`ruff`, `mypy --strict`, `pytest`, PR #32) | `160 passed, 16 skipped` (`pii.py` `97%` coverage; the 2 new degraded-scan/table OCR tests in `worker/tests/test_docling.py` skip locally without Docling models and run in CI `read-pdfs`) |

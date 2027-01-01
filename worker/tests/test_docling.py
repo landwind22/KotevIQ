@@ -169,9 +169,11 @@ def test_fr_80_a_scanned_ruled_table_keeps_its_rows_and_figures(
     assert (report["pages_unreadable"], report["pages_scanned"]) == (0, 1)
     assert report["ocr_confidence"] is not None
     assert report["ocr_confidence"] >= 70
-    table_lines = [line for line in pages[0].splitlines() if "|" in line]
-    assert any("Steel pipe" in line and "340" in line for line in table_lines), pages[0]
-    assert any("Gate valve" in line and "18" in line for line in table_lines), pages[0]
+    table = [
+        [cell.strip() for cell in line.split("|")[1:-1]] for line in pages[0].splitlines() if "|" in line
+    ]
+    assert ["1", "Steel pipe, 12 inch", "340"] in table, pages[0]
+    assert ["2", "Gate valve", "18"] in table, pages[0]
 
 
 def test_fr_80_a_photo_among_scans_is_unreadable_and_the_blank_back_of_a_sheet_is_not(

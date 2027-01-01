@@ -20,6 +20,8 @@ pub(crate) enum Role {
     Topic,
     /// What the question wants to know about the thing: how much, how long, to which standard.
     Detail,
+    /// A physical unit that must match across equivalent spellings without inflating subject weight.
+    Unit,
 }
 
 impl Role {
@@ -27,8 +29,12 @@ impl Role {
         match self {
             Self::Subject => 2.0,
             Self::Topic => 1.0,
-            Self::Detail => 0.5,
+            Self::Detail | Self::Unit => 0.5,
         }
+    }
+
+    pub(crate) const fn is_detail(self) -> bool {
+        matches!(self, Self::Detail | Self::Unit)
     }
 }
 
@@ -56,6 +62,10 @@ const fn topic(phrases: &'static [&'static str]) -> Concept {
 
 const fn detail(phrases: &'static [&'static str]) -> Concept {
     Concept { role: Role::Detail, broader: &[], phrases }
+}
+
+const fn unit(phrases: &'static [&'static str]) -> Concept {
+    Concept { role: Role::Unit, broader: &[], phrases }
 }
 
 /// The concept a pass/fail requirement holds, whatever its words.
@@ -284,12 +294,11 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     detail(&[QUANTITY, "how much", "how big", "how large", "what size", "what amount", "what percentage", "what share", "what proportion", "percent", "per cent", "amount", "size", "number", "value", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "twelve", "fifteen", "twenty", "thirty", "forty", "fifty", "hundred", "million"]),
     detail(&["how long", "how soon", "how quickly", "how fast", "how early", "by when", "when", "what date", "hour", "day", "week", "month", "year", "date", "calendar"]),
     detail(&["deadline", "closing date", "closing time", "due date", "submission date", "submission deadline", "cut off", "cutoff"]),
-    detail(&["kilowatt hour", "kwh"]),
-    detail(&["megawatt", "mw"]),
-    detail(&["kilovolt", "kv"]),
-    detail(&["kilometre", "kilometer", "km"]),
-    detail(&["millimetre", "millimeter", "mm"]),
-    detail(&["megapascal", "mpa"]),
+    unit(&["kilowatt hour", "kwh"]),
+    unit(&["megawatt", "mw"]),
+    unit(&["kilovolt", "kv"]),
+    unit(&["kilometre", "kilometer", "km"]),
+    unit(&["megapascal", "mpa"]),
     detail(&["standard", "code of practice", "specification", "in accordance with", "comply with", "iso", "iec", "api", "asme", "astm", "bs", "en", "ansi", "ieee", "nfpa"]),
 ];
 

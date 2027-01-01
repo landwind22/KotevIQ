@@ -598,3 +598,29 @@ fn uc_14_hybrid_batches_multiple_requests_handles_oversized_quote_and_rejects_di
     assert_eq!(ask_hybrid(&byte_split, "Who checks equipment?", &split_emb), NOT_FOUND);
     assert_eq!(*split_emb.batch_sizes.lock().unwrap(), vec![1, 1, 1]);
 }
+
+#[test]
+fn fr_97_compound_kind_retains_head_noun_for_generic_personnel_questions() {
+    for (clause, question) in [
+        ("The project manager shall have ten years of experience.", "What experience must the manager have?"),
+        ("The safety officer shall inspect the site daily.", "What must the officer inspect daily?"),
+        ("The site engineer shall sign every inspection sheet.", "What must the engineer sign?"),
+    ] {
+        let s = state(vec![met(requirement(1, "4.1", 1, clause))]);
+        assert_eq!(asked(&s, question).0, Some(id(1)), "{question}");
+    }
+}
+
+#[test]
+fn t_wrong_met_si_units_are_hard_gated_across_rules_and_hybrid_while_preserving_synonyms() {
+    let kv = state(vec![met(requirement(1, "4.1", 1, "The generator shall be rated 35 kV."))]);
+    let emb = StubEmbedder::returning(vec![vec![1.0, 0.0], vec![1.0, 0.0]]);
+    for question in ["Must the generator be rated 35 MW?", "For the generator, must it be rated 35 MW?"] {
+        assert_eq!(asked(&kv, question), NOT_FOUND, "{question}");
+        assert_eq!(ask_hybrid(&kv, question, &emb), NOT_FOUND, "{question}");
+    }
+    assert_eq!(emb.calls.load(Ordering::Relaxed), 0);
+
+    let mw = state(vec![met(requirement(1, "4.2", 1, "The generator shall be rated 35 megawatts."))]);
+    assert_eq!(asked(&mw, "Must the generator be rated 35 MW?"), (Some(id(1)), AnswerStatus::Met, Confidence::Low));
+}

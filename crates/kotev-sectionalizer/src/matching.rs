@@ -306,10 +306,10 @@ fn read_question(question: &str) -> Asked {
                     words: span.iter().filter(|w| !w.is_light()).map(|w| Term::Root(w.root.clone())).collect(),
                 }),
             }
-            if role == Role::Subject && first_part {
+            if (role == Role::Subject && first_part) || role == Role::Unit {
                 asked.subjects.push(term.clone());
             }
-            named |= role != Role::Detail;
+            named |= !role.is_detail();
         }
         // "PPE" may be spelt out in the clause. A number may not be missing from it: a clause that
         // asks for some safety management system does not say that ISO 45001 is held.
@@ -371,7 +371,7 @@ fn read_clause(req: &Requirement) -> Clause<'_> {
             && CONCEPTS.get(at).is_some_and(|concept| !concept.broader.is_empty())
             && unit.to - unit.from > 1
         {
-            compound_kind_words.extend(unit.from..unit.to);
+            compound_kind_words.extend(unit.from..unit.to.saturating_sub(1));
         }
     }
     let sequence: Vec<Option<Term>> = units.into_iter().map(|unit| unit.term).collect();
@@ -413,7 +413,7 @@ fn kinds_of<'t>(sequence: &'t [Option<Term>], document: &Term) -> BTreeSet<&'t T
         let before = sequence.get(..at).unwrap_or_default().iter().rev().take(3);
         kinds.extend(before.map_while(Option::as_ref).take_while(|term| match term {
             Term::Root(word) => !word.chars().any(|c| c.is_ascii_digit()),
-            Term::Concept(_) => term.role() != Role::Detail,
+            Term::Concept(_) => !term.role().is_detail(),
         }));
     }
     kinds
@@ -447,7 +447,7 @@ fn shared_phrases(asked: &[Option<Term>], clause: &[Option<Term>]) -> usize {
     let clause: Vec<&Term> = clause.iter().flatten().collect();
     asked
         .windows(2)
-        .filter(|pair| pair.iter().all(|term| term.role() != Role::Detail))
+        .filter(|pair| pair.iter().all(|term| !term.role().is_detail()))
         .filter(|pair| {
             clause.iter().enumerate().any(|(at, term)| {
                 *term == pair[0] && clause.iter().skip(at + 1).take(PHRASE_REACH).any(|next| *next == pair[1])
@@ -601,7 +601,7 @@ pub(crate) fn best_match<'s>(state: &'s TenderState, question: &str) -> Option<(
         .filter_map(|clause| {
             let held = || weights.iter().filter(|(asked, _)| clause.holds.contains(&asked.term));
             let share = held().map(|(_, weight)| weight).sum::<f64>() / whole;
-            let about_it = held().any(|(asked, _)| asked.term.role() != Role::Detail);
+            let about_it = held().any(|(asked, _)| !asked.term.role().is_detail());
             (about_it && share - MIN_COVERAGE > ROUNDING)
                 .then(|| (clause, share, shared_phrases(&asked.sequence, &clause.sequence)))
         })
