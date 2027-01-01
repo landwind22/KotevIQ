@@ -672,7 +672,7 @@ fn c_14_scanned_tender_ingest_records_ocr_provenance_ledger_and_audit_entry() {
         )
         .unwrap();
 
-    let prov = app.tender_page_provenance(doc_id, PageNo::new(1).unwrap()).unwrap().unwrap();
+    let prov = app.tender_page_provenance(wp, doc_id, PageNo::new(1).unwrap()).unwrap().unwrap();
     assert!(prov.ocr_used);
     assert_eq!(prov.ocr_confidence, Some(86));
     assert_eq!(prov.page_kind, PageKind::Scan);
@@ -692,14 +692,90 @@ fn c_14_scanned_tender_ingest_records_ocr_provenance_ledger_and_audit_entry() {
     assert!(!exported.contains("ISO 9001"));
 }
 
+fn find_python3() -> Option<std::path::PathBuf> {
+    let venv = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(if cfg!(windows) {
+        "../../../worker/.venv/Scripts/python.exe"
+    } else {
+        "../../../worker/.venv/bin/python"
+    });
+    if venv.is_file() {
+        return Some(venv);
+    }
+    for bin in ["python3", "python"] {
+        if std::process::Command::new(bin)
+            .args(["-c", "import sys; assert sys.version_info[0] == 3"])
+            .output()
+            .is_ok_and(|out| out.status.success())
+        {
+            return Some(std::path::PathBuf::from(bin));
+        }
+    }
+    None
+}
+
+fn install_crop_worker_stub(team: &mut Team) {
+    let stub = team.root.path().join("crop_worker_stub.py");
+    std::fs::write(
+        &stub,
+        r#"import base64, hashlib, json, sys
+png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+for line in sys.stdin:
+    req = json.loads(line)
+    rid = req["id"]
+    if req["method"] == "render_crop":
+        res = {"png_base64": base64.b64encode(png).decode(), "width": 1, "height": 1, "sha256": hashlib.sha256(png).hexdigest()}
+    else:
+        res = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": rid, "result": res}) + "\n")
+    sys.stdout.flush()
+"#,
+    )
+    .unwrap();
+    let settings = serde_json::json!({
+        "workpack_dir": team.authority.config().workpack_dir,
+        "worker_program": find_python3().unwrap(),
+        "worker_args": [stub],
+    });
+    std::fs::write(team.authority.data_dir.join("settings.json"), settings.to_string()).unwrap();
+    team.authority.restart();
+}
+
+fn assert_crop_enforces_c_11_and_returns_verified_png(
+    authority: &kotev_desktop::App,
+    lead: &kotev_desktop::App,
+    doc_id: kotev_domain::ids::DocId,
+    pdf_path: &std::path::Path,
+) {
+    use kotev_app::ports::NormalizedBbox;
+    use kotev_domain::tender::PageNo;
+
+    let crop_bbox = NormalizedBbox::new(1_000, 2_000, 8_200, 3_500).unwrap();
+    let page = PageNo::new(1).unwrap();
+    assert_eq!(lead.render_source_crop(doc_id, page, crop_bbox, Some(640)).unwrap_err().code, ErrorCode::NotAllowed);
+    let unknown_doc: kotev_domain::ids::DocId = id(999_999);
+    assert_eq!(
+        lead.render_source_crop(unknown_doc, page, crop_bbox, Some(640)).unwrap_err().code,
+        ErrorCode::NotAllowed
+    );
+
+    let crop = authority.render_source_crop(doc_id, page, crop_bbox, Some(640)).unwrap();
+    assert_eq!((crop.doc_id, crop.page, crop.width, crop.height), (doc_id, page, 1, 1));
+    assert_eq!(crop.bbox, [1_000, 2_000, 8_200, 3_500]);
+    assert!(crop.png_base64.starts_with("iVBORw0KGgo"));
+
+    std::fs::write(pdf_path, b"%PDF-1.4\ntampered bytes\n").unwrap();
+    assert_eq!(authority.render_source_crop(doc_id, page, crop_bbox, Some(640)).unwrap_err().code, ErrorCode::Conflict);
+}
+
 #[test]
 fn stage3_persists_extraction_review_and_critical_fields_into_source_page_and_enforces_c_11_on_crop() {
     use kotev_app::ports::{BlockKind, NormalizedBbox, PageBlock, PageKind, ParsedDocument, ParsedPage};
     use kotev_domain::tender::{DocKind, PageNo, ReadabilityReport, Sha256Hex};
     use sha2::{Digest as _, Sha256};
 
-    let team = Team::enrolled();
+    let mut team = Team::enrolled();
     let wp = open_tender(&team);
+    install_crop_worker_stub(&mut team);
     let authority = team.authority.app();
     let lead = team.hse_lead.app();
 
@@ -789,14 +865,7 @@ fn stage3_persists_extraction_review_and_critical_fields_into_source_page_and_en
     assert!(lead_clause.crop_bbox.is_none());
     assert!(lead_clause.review_reasons.iter().any(|r| r == "critical_field_lookalike"));
 
-    let crop_bbox = NormalizedBbox::new(1_000, 2_000, 8_200, 3_500).unwrap();
-    let lead_err = lead.render_source_crop(doc_id, PageNo::new(1).unwrap(), crop_bbox, Some(640)).unwrap_err();
-    assert_eq!(lead_err.code, ErrorCode::NotAllowed);
-
-    std::fs::write(&pdf_path, b"%PDF-1.4\ntampered bytes\n").unwrap();
-    let conflict_err = authority.render_source_crop(doc_id, PageNo::new(1).unwrap(), crop_bbox, Some(640)).unwrap_err();
-    assert_eq!(conflict_err.code, ErrorCode::Conflict);
-
+    assert_crop_enforces_c_11_and_returns_verified_png(authority, lead, doc_id, &pdf_path);
     assert_scanned_heritage_ocr_propagates(team.root.path(), lead, wp);
     assert_corrupt_source_json_is_rejected(&team.authority, doc_id, PageNo::new(1).unwrap());
 }

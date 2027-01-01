@@ -22,7 +22,7 @@ use kotev_domain::event::{
 };
 use kotev_domain::ids::{DocId, EvidenceId, ReqId, SectionId};
 use kotev_domain::org::Department;
-use kotev_domain::tender::{DocKind, EvidenceForm, EvidenceRef, ReadabilityReport, RequirementStatus, Sha256Hex};
+use kotev_domain::tender::{DocKind, EvidenceForm, EvidenceRef, RequirementStatus, Sha256Hex};
 use kotev_domain::time::UtcMillis;
 use kotev_sectionalizer::{
     ClauseVectorCache, ExtractError, Question, answer_with_embedder_cached, diff_addendum, draft_tender_record,
@@ -99,7 +99,7 @@ pub fn run_tender_with_options(
                 sha256: fingerprint(n),
                 pages,
                 kind,
-                readability: ReadabilityReport::default(),
+                readability: document.readability,
             }),
         )?;
         doc_ids.push(doc_id);
@@ -107,10 +107,11 @@ pub fn run_tender_with_options(
             sha256: fingerprint(n),
             pages: document.pages.clone(),
             margins: String::new(),
-            ocr_provenance: None,
+            ocr_provenance: document.ocr_provenance.clone(),
         });
     }
 
+    let mut review_by_req: BTreeMap<ReqId, Vec<String>> = BTreeMap::new();
     for (n, ((document, doc), doc_id)) in (0_u64..).zip(golden.documents.iter().zip(&parsed).zip(&doc_ids)) {
         let ids = SeqIds::from(10_000_000 + n * 1_000_000);
         let scanned = match document.kind {
@@ -118,6 +119,9 @@ pub fn run_tender_with_options(
             GoldenDocKind::Addendum { .. } => scan_addendum(doc),
         };
         let extraction = extract(*doc_id, doc, &scanned, &sections, model, &ids)?;
+        for (req_id, reasons) in &extraction.review {
+            review_by_req.insert(*req_id, reasons.iter().map(|r| r.as_str().to_owned()).collect());
+        }
         let event = match document.kind {
             GoldenDocKind::Main | GoldenDocKind::Annex => extraction.event,
             GoldenDocKind::Addendum { amends, scope } => {
@@ -152,6 +156,7 @@ pub fn run_tender_with_options(
                 department: *department_of.get(&r.section_id)?,
                 mandatory: r.mandatory,
                 pass_fail: r.pass_fail,
+                review_reasons: review_by_req.remove(&r.req_id).unwrap_or_default(),
             };
             Some((extracted, r.req_id))
         })

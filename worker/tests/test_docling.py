@@ -6,8 +6,13 @@ skipped elsewhere, unless KOTEV_REQUIRE_MODELS is set.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import os
+import re
 import socket
+import struct
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -288,3 +293,94 @@ def test_fr_80_a_damaged_pdf_is_unreadable_and_the_next_file_is_read(
         parse.parse_file(str(path), [backend])
     assert refused.value.reason == "unreadable"
     read(backend, tmp_path, "itt.pdf", pdf_samples.typed([INVITATION]))
+
+
+def _word_retention(expected_lines: list[pdf_samples.Line], actual_text: str) -> float:
+    def normalize(s: str) -> list[str]:
+        return re.findall(r"[^\W_]+", s.lower().replace("\N{RIGHT SINGLE QUOTATION MARK}", "'"))
+
+    expected_words = [w for _, _, _, line in expected_lines for w in normalize(line)]
+    actual_words = set(normalize(actual_text))
+    if not expected_words:
+        return 1.0
+    return sum(1 for w in expected_words if w in actual_words) / len(expected_words)
+
+
+def test_stage4_epc_degraded_scans_tables_critical_fields_and_timing(
+    backend: parse.Backend, tmp_path: Path
+) -> None:
+    import pypdfium2  # noqa: PLC0415
+
+    critical_lines: list[pdf_samples.Line] = [
+        (72, 770, 12, "4.1 Hold ISO 45001, API 5L-X65, and ASME B16.5 compliance."),
+        (72, 735, 12, "4.2 Post USD 5,000 for 100 mm pipe by 25/03/2027."),
+        (72, 700, 12, "4.3 Le délai d'exécution est de trente jours."),
+    ]
+    parts = [
+        pdf_samples.typed([INVITATION]),
+        pdf_samples.scanned(pdf_samples.typed([critical_lines])),
+        pdf_samples.photocopy_scan(pdf_samples.typed([FRENCH]), angle=2.0),
+        pdf_samples.scanned(_ruled_table_pdf()),
+        pdf_samples.scanned(pdf_samples.borderless_table_pdf()),
+    ]
+    joined = pypdfium2.PdfDocument.new()
+    for part in parts:
+        joined.import_pages(pypdfium2.PdfDocument(part))
+    path = tmp_path / "stage4_epc.pdf"
+    joined.save(path)
+
+    started = time.monotonic()
+    parsed = parse.parse_file(str(path), [backend])
+    elapsed = time.monotonic() - started
+    assert_conforms(parsed, "parse.result.json")
+    pages = parsed["pages"]
+    assert len(pages) == 5
+    assert parsed["ocr_provenance"] is not None
+    assert parsed["ocr_provenance"]["pages_ocr"] == 4
+    assert pages[0]["page_kind"] == "native"
+    assert all(page["ocr_used"] and page["ocr_confidence"] is not None for page in pages[1:])
+
+    for page in pages[1:]:
+        for block in page["blocks"]:
+            bbox = block["bbox"]
+            if bbox is not None:
+                assert 0.0 <= bbox[0] < bbox[2] <= 1.0
+                assert 0.0 <= bbox[1] < bbox[3] <= 1.0
+
+    clean_ret = _word_retention(critical_lines, pages[1]["text"])
+    photocopy_ret = _word_retention(FRENCH, pages[2]["text"])
+    critical_tokens = ["ISO 45001", "API 5L-X65", "ASME B16.5", "USD 5,000", "100 mm", "25/03/2027"]
+    exact_hits = sum(1 for token in critical_tokens if token in pages[1]["text"])
+    ruled_rows = [
+        [cell.strip() for cell in line.split("|")[1:-1]]
+        for line in pages[3]["text"].splitlines()
+        if "|" in line
+    ]
+    borderless_text = pages[4]["text"]
+    borderless_kept = sum(
+        1
+        for marker in ("Flange gasket", "120", "Check valve", "14", "Temperature gauge", "32")
+        if marker in borderless_text
+    )
+
+    crop = docling_backend.render_crop(str(path), 2, (0.0, 0.0, 1.0, 0.5), max_width=480)
+    assert_conforms(crop, "render_crop.result.json")
+    png = base64.b64decode(crop["png_base64"], validate=True)
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    assert png[12:16] == b"IHDR"
+    assert struct.unpack(">II", png[16:24]) == (crop["width"], crop["height"])
+    assert hashlib.sha256(png).hexdigest() == crop["sha256"]
+
+    print(
+        f"stage4_ocr: pages=5 ocr=4 s_per_page={elapsed / 5:.2f} "
+        f"clean_word_ret={clean_ret:.3f} photocopy_word_ret={photocopy_ret:.3f} "
+        f"critical_exact={exact_hits}/{len(critical_tokens)} "
+        f"ruled_hit={['1', 'Steel pipe, 12 inch', '340'] in ruled_rows} "
+        f"borderless_tokens={borderless_kept}/6",
+        flush=True,
+    )
+    assert clean_ret >= 0.80, pages[1]["text"]
+    assert photocopy_ret >= 0.70, pages[2]["text"]
+    assert ["1", "Steel pipe, 12 inch", "340"] in ruled_rows, pages[3]["text"]
+    assert ["2", "Gate valve", "18"] in ruled_rows, pages[3]["text"]
+    assert borderless_kept >= 4, borderless_text

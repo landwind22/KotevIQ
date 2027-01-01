@@ -1538,10 +1538,11 @@ impl App {
     /// Reads local OCR provenance for one ingested tender page (never synced).
     pub fn tender_page_provenance(
         &self,
+        tender_id: WorkpackId,
         doc_id: DocId,
         page: kotev_domain::tender::PageNo,
     ) -> PortResult<Option<kotev_store::TenderPageProvenance>> {
-        self.store.tender_page_provenance(doc_id, page)
+        self.store.tender_page_provenance(tender_id, doc_id, page)
     }
 
     /// Lists local OCR/parsing ledger rows recorded for one tender (never synced).
@@ -2116,15 +2117,17 @@ impl App {
         let pages: Vec<kotev_app::ports::StoredTenderPage> = parsed
             .pages
             .iter()
-            .map(|p| kotev_app::ports::StoredTenderPage {
-                number: p.number.get(),
-                text: p.text.clone(),
-                ocr_used: p.ocr_used,
-                ocr_confidence: p.ocr_confidence,
-                page_kind: p.page_kind,
-                blocks_json: serialize_page_blocks(&p.blocks),
+            .map(|p| {
+                Ok(kotev_app::ports::StoredTenderPage {
+                    number: p.number.get(),
+                    text: p.text.clone(),
+                    ocr_used: p.ocr_used,
+                    ocr_confidence: p.ocr_confidence,
+                    page_kind: p.page_kind,
+                    blocks_json: serialize_page_blocks(&p.blocks)?,
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, AppError>>()?;
         let ocr_run = parsed.ocr_provenance.as_ref().map(|prov| kotev_app::ports::TenderOcrRun {
             run_id: self.ids.next(),
             doc_sha256: parsed.sha256.clone(),
@@ -2433,9 +2436,9 @@ fn serialize_critical_fields(fields: &[kotev_sectionalizer::CriticalField]) -> R
         .map_err(|_| AppError::Port(PortError::new(PortErrorKind::Invalid, "serialize critical fields")))
 }
 
-fn serialize_page_blocks(blocks: &[kotev_app::ports::PageBlock]) -> Option<String> {
+fn serialize_page_blocks(blocks: &[kotev_app::ports::PageBlock]) -> Result<Option<String>, AppError> {
     if blocks.is_empty() {
-        return None;
+        return Ok(None);
     }
     let items: Vec<serde_json::Value> = blocks
         .iter()
@@ -2449,7 +2452,9 @@ fn serialize_page_blocks(blocks: &[kotev_app::ports::PageBlock]) -> Option<Strin
             })
         })
         .collect();
-    serde_json::to_string(&items).ok()
+    serde_json::to_string(&items)
+        .map(Some)
+        .map_err(|_| AppError::Port(PortError::new(PortErrorKind::Invalid, "serialize page blocks")))
 }
 
 fn initial_generator_url(settings: Option<&Settings>) -> Option<String> {

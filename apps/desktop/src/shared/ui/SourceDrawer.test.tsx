@@ -139,7 +139,9 @@ describe("SourceDrawer OCR review and crop inspector", () => {
     const fullPageButton = screen.getByRole("button", { name: "Inspect full page" });
     await user.click(cropButton);
     expect(cropButton.getAttribute("aria-busy")).toBe("true");
+    expect(cropButton.getAttribute("aria-disabled")).toBe("true");
     expect(fullPageButton.getAttribute("aria-busy")).toBe("true");
+    expect(fullPageButton.getAttribute("aria-disabled")).toBe("true");
     await user.click(cropButton);
     await user.click(fullPageButton);
     expect(renderSourceCrop).toHaveBeenCalledTimes(1);
@@ -155,6 +157,7 @@ describe("SourceDrawer OCR review and crop inspector", () => {
     });
     expect(await screen.findByRole("img", { name: "Cropped view of page 1" })).toBeTruthy();
     expect(cropButton.getAttribute("aria-busy")).toBe("false");
+    expect(cropButton.getAttribute("aria-disabled")).toBe("false");
   });
 
   it("shows a conflict error alert when the local file hash changed before crop rendering", async () => {

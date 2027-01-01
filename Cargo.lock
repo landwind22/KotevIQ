@@ -2538,6 +2538,7 @@ dependencies = [
  "kotev-domain",
  "kotev-sectionalizer",
  "kotev-testkit",
+ "kotev-worker-client",
  "serde",
  "serde_json",
  "tempfile",

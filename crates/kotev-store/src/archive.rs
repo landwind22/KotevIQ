@@ -290,14 +290,19 @@ impl Store {
     }
 
     /// Full local OCR provenance for one tender page, on the PC that read its file.
-    pub fn tender_page_provenance(&self, doc_id: DocId, page: PageNo) -> PortResult<Option<TenderPageProvenance>> {
+    pub fn tender_page_provenance(
+        &self,
+        tender_id: WorkpackId,
+        doc_id: DocId,
+        page: PageNo,
+    ) -> PortResult<Option<TenderPageProvenance>> {
         const CORRUPT: PortError = PortError::new(PortErrorKind::Corrupt, "stored tender page provenance");
         self.with_read_conn(|conn| {
             let row = conn
                 .query_row(
                     "SELECT text, ocr_used, ocr_confidence, page_kind, blocks_json
-                     FROM tender_page WHERE doc_id = ?1 AND page = ?2",
-                    params![doc_id.to_string(), page.get()],
+                     FROM tender_page WHERE tender_id = ?1 AND doc_id = ?2 AND page = ?3",
+                    params![tender_id.to_string(), doc_id.to_string(), page.get()],
                     |row| {
                         Ok(RawPageProvenance {
                             text: row.get(0)?,

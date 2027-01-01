@@ -32,6 +32,7 @@ use std::collections::BTreeMap;
 use kotev_domain::org::Department;
 use kotev_domain::readiness::Band;
 use kotev_domain::tender::{Confidence, PageNo};
+use kotev_sectionalizer::detect_critical_fields;
 use serde::Serialize;
 
 use crate::golden::{Expect, ExpectedStatus, GoldenTender, Reference};
@@ -66,6 +67,41 @@ pub struct Extracted {
     pub department: Department,
     pub mandatory: bool,
     pub pass_fail: bool,
+    pub review_reasons: Vec<String>,
+}
+
+/// OCR, critical-field, look-alike detection, and Markdown table-fidelity diagnostics.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct OcrEvalMetrics {
+    pub pages_total: u64,
+    pub pages_ocr: usize,
+    pub pages_unreadable: u64,
+    pub mean_ocr_confidence: Option<f64>,
+    pub min_ocr_confidence: Option<u8>,
+    pub critical_fields: Ratio,
+    pub lookalike_corrupted_caught: Ratio,
+    pub table_rows: Ratio,
+    pub missed_table_checks: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct OcrConfidenceTotals {
+    pub(crate) sum: u64,
+    pub(crate) count: usize,
+}
+
+impl OcrConfidenceTotals {
+    pub(crate) const fn merge(&mut self, other: Self) {
+        self.sum += other.sum;
+        self.count += other.count;
+    }
+
+    pub(crate) fn mean(self) -> Option<f64> {
+        let count = u64::try_from(self.count).ok().filter(|&c| c > 0)?;
+        let tenths = (u128::from(self.sum) * 10 + u128::from(count) / 2) / u128::from(count);
+        let tenths_u16 = u16::try_from(tenths).ok()?;
+        Some(f64::from(tenths_u16) / 10.0)
+    }
 }
 
 /// An answer's status (FR-97).
@@ -506,6 +542,10 @@ pub struct TenderScore {
     pub wrong_flags: Vec<WrongFlag>,
     pub extra: Vec<Extra>,
     pub wrong_answers: Vec<WrongAnswer>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ocr: Option<OcrEvalMetrics>,
+    #[serde(skip)]
+    pub(crate) ocr_confidence_totals: OcrConfidenceTotals,
     #[serde(skip)]
     pub(crate) calibration_bucket: CalibrationBucket,
     #[serde(skip)]
@@ -671,6 +711,7 @@ pub fn score(golden: &GoldenTender, observed: &Observed) -> TenderScore {
         macro_f1_pct,
         per_department_f1,
     };
+    let (ocr, ocr_confidence_totals) = tally_ocr(golden, extracted, &paired);
     TenderScore {
         tender: golden.id.clone(),
         synthetic: golden.synthetic,
@@ -682,9 +723,235 @@ pub fn score(golden: &GoldenTender, observed: &Observed) -> TenderScore {
         wrong_flags,
         extra,
         wrong_answers: answers.wrong,
+        ocr,
+        ocr_confidence_totals,
         calibration_bucket: answers.calibration,
         dept_confusion,
     }
+}
+
+fn normalize_ws(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn fuzzy_words(text: &str) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for word in text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+        let normalized: String = word
+            .to_lowercase()
+            .chars()
+            .map(|c| match c {
+                'o' => '0',
+                'i' | 'l' => '1',
+                other => other,
+            })
+            .collect();
+        *counts.entry(normalized).or_insert(0) += 1;
+    }
+    counts
+}
+
+fn fuzzy_candidate(reference: &Reference, extracted: &[Extracted], already_paired: &[bool]) -> Option<usize> {
+    let want = fuzzy_words(&reference.quote);
+    let want_total: usize = want.values().sum();
+    extracted
+        .iter()
+        .zip(already_paired)
+        .enumerate()
+        .filter(|(_, (e, paired))| !**paired && e.document == reference.document && e.page == reference.page)
+        .filter_map(|(idx, (e, _))| {
+            let have = fuzzy_words(&e.quote);
+            let shared: usize = want.iter().map(|(w, n)| have.get(w).map_or(0, |m| (*n).min(*m))).sum();
+            let covered = Ratio::new(shared, want_total).at_least(MIN_COVERAGE);
+            let focused = Ratio::new(shared, have.values().sum()).at_least(MIN_FOCUS);
+            (covered && focused && shared > 0).then_some((shared, idx))
+        })
+        .max_by_key(|(shared, _)| *shared)
+        .map(|(_, idx)| idx)
+}
+
+fn count_bounded_occurrences(haystack: &str, needle: &str) -> usize {
+    if needle.is_empty() {
+        return 0;
+    }
+    let mut count = 0usize;
+    let mut offset = 0usize;
+    while let Some(rel) = haystack[offset..].find(needle) {
+        let start = offset + rel;
+        let end = start + needle.len();
+        let left_ok = haystack[..start].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+        let right_ok = haystack[end..].chars().next().is_none_or(|c| !c.is_alphanumeric());
+        if left_ok && right_ok {
+            count += 1;
+            offset = end;
+        } else {
+            let step = haystack[start..].chars().next().map_or(1, char::len_utf8);
+            offset = start + step;
+        }
+    }
+    count
+}
+
+fn split_unescaped_pipes(inner: &str) -> Vec<String> {
+    let mut cells = Vec::new();
+    let mut current = String::new();
+    let mut escaped = false;
+    for ch in inner.chars() {
+        if escaped {
+            if !matches!(ch, '|' | '\\') {
+                current.push('\\');
+            }
+            current.push(ch);
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == '|' {
+            cells.push(normalize_ws(&current));
+            current.clear();
+        } else {
+            current.push(ch);
+        }
+    }
+    if escaped {
+        current.push('\\');
+    }
+    cells.push(normalize_ws(&current));
+    cells
+}
+
+fn has_unescaped_closing_pipe(trimmed: &str) -> bool {
+    let Some(before_pipe) = trimmed.strip_suffix('|') else {
+        return false;
+    };
+    let trailing_backslashes = before_pipe.chars().rev().take_while(|&c| c == '\\').count();
+    trailing_backslashes.is_multiple_of(2)
+}
+
+fn parse_markdown_table_rows(text: &str) -> Vec<Vec<String>> {
+    text.lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if !trimmed.starts_with('|') || !has_unescaped_closing_pipe(trimmed) || trimmed.len() < 3 {
+                return None;
+            }
+            let inner = trimmed.strip_prefix('|')?.strip_suffix('|')?;
+            let cells = split_unescaped_pipes(inner);
+            let is_divider = !cells.is_empty()
+                && cells.iter().all(|c| {
+                    c.chars().filter(|&ch| ch == '-').count() >= 3 && c.chars().all(|ch| matches!(ch, '-' | ':' | ' '))
+                });
+            (!is_divider).then_some(cells)
+        })
+        .collect()
+}
+
+fn tally_ocr(
+    golden: &GoldenTender,
+    extracted: &[Extracted],
+    paired: &[Option<usize>],
+) -> (Option<OcrEvalMetrics>, OcrConfidenceTotals) {
+    let mut pages_readable = 0_u64;
+    let mut pages_ocr = 0usize;
+    let mut pages_unreadable = 0_u64;
+    let mut conf_totals = OcrConfidenceTotals::default();
+    let mut min_conf: Option<u8> = None;
+    let mut has_file_doc = false;
+
+    for doc in &golden.documents {
+        has_file_doc |= doc.from_file;
+        pages_readable += u64::try_from(doc.pages.len()).unwrap_or(u64::MAX);
+        pages_unreadable += u64::from(doc.readability.pages_unreadable);
+        for page in &doc.pages {
+            if page.ocr_used {
+                pages_ocr += 1;
+                if let Some(conf) = page.ocr_confidence {
+                    conf_totals.sum += u64::from(conf);
+                    conf_totals.count += 1;
+                    min_conf = Some(min_conf.map_or(conf, |cur| cur.min(conf)));
+                }
+            }
+        }
+    }
+    let pages_total = pages_readable.saturating_add(pages_unreadable);
+
+    if !has_file_doc && pages_ocr == 0 && pages_unreadable == 0 && golden.table_checks.is_empty() {
+        return (None, conf_totals);
+    }
+
+    let mut already_paired = vec![false; extracted.len()];
+    for idx in paired.iter().copied().flatten() {
+        if let Some(slot) = already_paired.get_mut(idx) {
+            *slot = true;
+        }
+    }
+
+    let mut fields_expected = 0usize;
+    let mut fields_exact = 0usize;
+    let mut corrupted = 0usize;
+    let mut caught = 0usize;
+
+    for (ref_idx, reference) in golden.requirements.iter().enumerate() {
+        let ref_fields = detect_critical_fields(&reference.quote);
+        if ref_fields.is_empty() {
+            continue;
+        }
+        let candidate_idx = paired.get(ref_idx).copied().flatten().or_else(|| {
+            let idx = fuzzy_candidate(reference, extracted, &already_paired)?;
+            if let Some(slot) = already_paired.get_mut(idx) {
+                *slot = true;
+            }
+            Some(idx)
+        });
+        let candidate = candidate_idx.and_then(|i| extracted.get(i));
+        let normalized_quote = candidate.map(|e| normalize_ws(&e.quote));
+        let flagged = candidate.is_some_and(|e| {
+            e.review_reasons.iter().any(|r| r == "critical_field_lookalike" || r == "low_ocr_confidence")
+        });
+        let mut remaining: BTreeMap<String, usize> = BTreeMap::new();
+        for field in ref_fields {
+            fields_expected += 1;
+            let expected_val = normalize_ws(&field.value);
+            let avail = remaining.entry(expected_val.clone()).or_insert_with(|| {
+                normalized_quote.as_deref().map_or(0, |q| count_bounded_occurrences(q, &expected_val))
+            });
+            if *avail > 0 {
+                *avail -= 1;
+                fields_exact += 1;
+            } else if candidate.is_some() {
+                corrupted += 1;
+                caught += usize::from(flagged);
+            }
+        }
+    }
+
+    let mut table_ok = 0usize;
+    let mut missed_table_checks = Vec::new();
+    for check in &golden.table_checks {
+        let want: Vec<String> = check.cells.iter().map(|cell| normalize_ws(cell)).collect();
+        let found = golden
+            .documents
+            .get(check.document)
+            .and_then(|doc| doc.pages.iter().find(|p| p.number == check.page))
+            .is_some_and(|page| parse_markdown_table_rows(&page.text).into_iter().any(|row| row == want));
+        if found {
+            table_ok += 1;
+        } else {
+            missed_table_checks.push(check.id.clone());
+        }
+    }
+
+    let metrics = OcrEvalMetrics {
+        pages_total,
+        pages_ocr,
+        pages_unreadable,
+        mean_ocr_confidence: conf_totals.mean(),
+        min_ocr_confidence: min_conf,
+        critical_fields: Ratio::new(fields_exact, fields_expected),
+        lookalike_corrupted_caught: Ratio::new(caught, corrupted),
+        table_rows: Ratio::new(table_ok, golden.table_checks.len()),
+        missed_table_checks,
+    };
+    (Some(metrics), conf_totals)
 }
 
 #[derive(Default)]

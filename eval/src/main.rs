@@ -1,4 +1,4 @@
-//! `kotev-eval --set smoke|full [--report <file.json>] [--golden <dir>] [--llama-url <http://127.0.0.1:PORT>] [--embed-url <http://127.0.0.1:PORT>] [--no-embed-cache] [--llama-timeout-secs <N>] [--verify-model <file.gguf>]`
+//! `kotev-eval --set smoke|full [--report <file.json>] [--golden <dir>] [--llama-url <http://127.0.0.1:PORT>] [--embed-url <http://127.0.0.1:PORT>] [--no-embed-cache] [--llama-timeout-secs <N>] [--verify-model <file.gguf>] [--worker | --worker-bin <path>] [--worker-timeout-secs <N>]`
 //!
 //! Runs a golden set through the engine, prints a table per tender and overall, writes the JSON
 //! report when asked, and exits 0 when every target is met, 1 when one is missed, and 2 when the
@@ -9,19 +9,22 @@
     reason = "a command-line tool reports to its terminal; it prints identifiers and numbers, never tender text"
 )]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use kotev_ai::{API_KEY_ENV, ApiKey, LlamaClient, ModelRole, Tier, model_for, verify_model};
-use kotev_app::ports::{Embedder, GenerationRequest, PortResult, TextGenerator};
+use kotev_app::ports::{DocumentParser, Embedder, GenerationRequest, ParsedDocument, PortResult, TextGenerator};
+use kotev_domain::tender::ReadabilityReport;
 use kotev_eval::golden::Set;
 use kotev_eval::score::{MissReason, Ratio, Scores, Target, TenderScore};
-use kotev_eval::{Report, evaluate_with_options};
+use kotev_eval::{EvalConfig, Report, evaluate_with_config};
+use kotev_worker_client::{WorkerClient, WorkerCommand};
 
-const USAGE: &str = "usage: kotev-eval --set smoke|full [--report <file.json>] [--golden <dir>] [--llama-url <http://127.0.0.1:PORT>] [--embed-url <http://127.0.0.1:PORT>] [--no-embed-cache] [--llama-timeout-secs <N>] [--verify-model <file.gguf>]";
+const USAGE: &str = "usage: kotev-eval --set smoke|full [--report <file.json>] [--golden <dir>] [--llama-url <http://127.0.0.1:PORT>] [--embed-url <http://127.0.0.1:PORT>] [--no-embed-cache] [--llama-timeout-secs <N>] [--verify-model <file.gguf>] [--worker | --worker-bin <path>] [--worker-timeout-secs <N>]";
 const DEFAULT_LLAMA_TIMEOUT_SECS: u64 = 60;
+const DEFAULT_WORKER_TIMEOUT_SECS: u64 = 300;
 
 struct Args {
     set: Set,
@@ -32,16 +35,33 @@ struct Args {
     use_embed_cache: bool,
     llama_timeout_secs: u64,
     verify_model: Option<PathBuf>,
+    use_worker: bool,
+    worker_bin: Option<PathBuf>,
+    worker_timeout_secs: u64,
+}
+
+fn parse_positive_u64(raw: &str, flag: &str) -> Result<u64, String> {
+    let parsed: u64 = raw.parse().map_err(|_| format!("{flag} must be a positive integer"))?;
+    if parsed == 0 {
+        return Err(format!("{flag} must be at least 1"));
+    }
+    Ok(parsed)
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
-    let (mut set, mut report, mut golden, mut llama_url, mut embed_url, mut verify_model) =
-        (None, None, None, None, None, None);
+    let (mut set, mut report, mut golden, mut llama_url, mut embed_url, mut verify_model, mut worker_bin) =
+        (None, None, None, None, None, None, None);
     let mut use_embed_cache = true;
+    let mut use_worker = false;
     let mut llama_timeout_secs = DEFAULT_LLAMA_TIMEOUT_SECS;
+    let mut worker_timeout_secs = DEFAULT_WORKER_TIMEOUT_SECS;
     while let Some(flag) = args.next() {
         if flag == "--no-embed-cache" {
             use_embed_cache = false;
+            continue;
+        }
+        if flag == "--worker" {
+            use_worker = true;
             continue;
         }
         let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
@@ -58,16 +78,14 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--llama-url" => llama_url = Some(value),
             "--embed-url" => embed_url = Some(value),
             "--verify-model" => verify_model = Some(PathBuf::from(value)),
-            "--llama-timeout-secs" => {
-                let parsed: u64 =
-                    value.parse().map_err(|_| String::from("--llama-timeout-secs must be a positive integer"))?;
-                if parsed == 0 {
-                    return Err(String::from("--llama-timeout-secs must be at least 1"));
-                }
-                llama_timeout_secs = parsed;
-            }
+            "--worker-bin" => worker_bin = Some(PathBuf::from(value)),
+            "--llama-timeout-secs" => llama_timeout_secs = parse_positive_u64(&value, "--llama-timeout-secs")?,
+            "--worker-timeout-secs" => worker_timeout_secs = parse_positive_u64(&value, "--worker-timeout-secs")?,
             _ => return Err(format!("unknown argument {flag}")),
         }
+    }
+    if use_worker && worker_bin.is_some() {
+        return Err(String::from("use either --worker or --worker-bin, not both"));
     }
     Ok(Args {
         set: set.ok_or_else(|| String::from("--set is required"))?,
@@ -78,6 +96,9 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         use_embed_cache,
         llama_timeout_secs,
         verify_model,
+        use_worker,
+        worker_bin,
+        worker_timeout_secs,
     })
 }
 
@@ -158,6 +179,94 @@ impl<E: Embedder> Embedder for CountingEmbedder<E> {
     }
 }
 
+struct CountingParser<P> {
+    inner: P,
+    docs: AtomicU64,
+    pages: AtomicU64,
+    ocr_pages: AtomicU64,
+    errors: AtomicU64,
+    total_ms: AtomicU64,
+}
+
+impl<P> CountingParser<P> {
+    const fn new(inner: P) -> Self {
+        Self {
+            inner,
+            docs: AtomicU64::new(0),
+            pages: AtomicU64::new(0),
+            ocr_pages: AtomicU64::new(0),
+            errors: AtomicU64::new(0),
+            total_ms: AtomicU64::new(0),
+        }
+    }
+}
+
+impl<P: DocumentParser> DocumentParser for CountingParser<P> {
+    fn preflight(&self, path: &Path) -> PortResult<ReadabilityReport> {
+        let started = Instant::now();
+        let outcome = self.inner.preflight(path);
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.total_ms.fetch_add(elapsed_ms, Ordering::Relaxed);
+        if outcome.is_err() {
+            self.errors.fetch_add(1, Ordering::Relaxed);
+        }
+        outcome
+    }
+
+    fn parse(&self, path: &Path) -> PortResult<ParsedDocument> {
+        self.docs.fetch_add(1, Ordering::Relaxed);
+        let started = Instant::now();
+        let outcome = self.inner.parse(path);
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.total_ms.fetch_add(elapsed_ms, Ordering::Relaxed);
+        match &outcome {
+            Ok(doc) => {
+                self.pages.fetch_add(u64::try_from(doc.pages.len()).unwrap_or(u64::MAX), Ordering::Relaxed);
+                let ocr = doc.pages.iter().filter(|p| p.ocr_used).count();
+                self.ocr_pages.fetch_add(u64::try_from(ocr).unwrap_or(u64::MAX), Ordering::Relaxed);
+            }
+            Err(_) => {
+                self.errors.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        outcome
+    }
+}
+
+fn discover_worker_command(explicit: Option<&Path>) -> Result<WorkerCommand, String> {
+    if let Some(bin) = explicit {
+        if !bin.is_file() {
+            return Err(String::from("--worker-bin must point to an existing worker executable"));
+        }
+        return Ok(WorkerCommand { program: bin.to_path_buf(), args: Vec::new() });
+    }
+    if let Some(env_bin) = std::env::var_os("KOTEV_WORKER") {
+        let path = PathBuf::from(env_bin);
+        if !path.is_file() {
+            return Err(String::from("KOTEV_WORKER does not point to an existing executable"));
+        }
+        return Ok(WorkerCommand { program: path, args: Vec::new() });
+    }
+    let cwd_worker = PathBuf::from("worker");
+    let manifest_worker = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../worker"));
+    let worker_dir = if cwd_worker.join("main.py").is_file() { cwd_worker } else { manifest_worker };
+    let main_py = std::env::var_os("KOTEV_WORKER_MAIN").map_or_else(|| worker_dir.join("main.py"), PathBuf::from);
+    if !main_py.is_file() {
+        return Err(String::from("worker entrypoint main.py was not found; pass --worker-bin or set KOTEV_WORKER"));
+    }
+    let venv_python = if cfg!(windows) {
+        worker_dir.join(".venv").join("Scripts").join("python.exe")
+    } else {
+        worker_dir.join(".venv").join("bin").join("python")
+    };
+    if !venv_python.is_file() {
+        return Err(String::from(
+            "worker virtual environment python was not found; sync worker/.venv or pass --worker-bin",
+        ));
+    }
+    Ok(WorkerCommand { program: venv_python, args: vec![main_py.into_os_string()] })
+}
+
 fn build_client(url: &str, flag: &str, timeout_secs: u64) -> Result<LlamaClient, String> {
     let raw_key = std::env::var(API_KEY_ENV).map_err(|_| format!("{API_KEY_ENV} must be set when using {flag}"))?;
     let key = ApiKey::new(raw_key).map_err(|error| error.to_string())?;
@@ -202,10 +311,29 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
+    let parser = if args.use_worker || args.worker_bin.is_some() {
+        match discover_worker_command(args.worker_bin.as_deref()) {
+            Ok(command) => {
+                let timeout = Duration::from_secs(args.worker_timeout_secs);
+                Some(CountingParser::new(WorkerClient::new(command, timeout).with_document_timeout(timeout)))
+            }
+            Err(problem) => {
+                eprintln!("{problem}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        None
+    };
     let generator: Option<&dyn TextGenerator> = model.as_ref().map(|m| m as &dyn TextGenerator);
     let emb: Option<&dyn Embedder> = embedder.as_ref().map(|e| e as &dyn Embedder);
+    let doc_parser: Option<&dyn DocumentParser> = parser.as_ref().map(|p| p as &dyn DocumentParser);
     let started = Instant::now();
-    let report = match evaluate_with_options(&args.golden, args.set, generator, emb, args.use_embed_cache) {
+    let report = match evaluate_with_config(
+        &args.golden,
+        args.set,
+        EvalConfig { model: generator, embedder: emb, parser: doc_parser, use_embed_cache: args.use_embed_cache },
+    ) {
         Ok(report) => report,
         Err(error) => {
             eprintln!("{error}");
@@ -214,26 +342,7 @@ fn main() -> ExitCode {
     };
     let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     print_report(&report);
-    if let Some(stats) = &model {
-        println!(
-            "kotev-eval: model calls={} ok={} errors={} total_ms={}",
-            stats.calls.load(Ordering::Relaxed),
-            stats.ok.load(Ordering::Relaxed),
-            stats.errors.load(Ordering::Relaxed),
-            stats.total_ms.load(Ordering::Relaxed),
-        );
-    }
-    if let Some(stats) = &embedder {
-        println!(
-            "kotev-eval: embedder cache={} calls={} texts={} ok={} errors={} total_ms={} run_ms={elapsed_ms}",
-            if args.use_embed_cache { "on" } else { "off" },
-            stats.calls.load(Ordering::Relaxed),
-            stats.texts.load(Ordering::Relaxed),
-            stats.ok.load(Ordering::Relaxed),
-            stats.errors.load(Ordering::Relaxed),
-            stats.total_ms.load(Ordering::Relaxed),
-        );
-    }
+    print_sidecar_stats(parser.as_ref(), model.as_ref(), embedder.as_ref(), args.use_embed_cache, elapsed_ms);
     if let Some(path) = &args.report {
         let written = serde_json::to_string_pretty(&report)
             .map_err(|e| e.to_string())
@@ -244,6 +353,47 @@ fn main() -> ExitCode {
         }
     }
     if report.passed { ExitCode::SUCCESS } else { ExitCode::from(1) }
+}
+
+fn print_sidecar_stats(
+    parser: Option<&CountingParser<WorkerClient>>,
+    model: Option<&CountingGenerator<LlamaClient>>,
+    embedder: Option<&CountingEmbedder<LlamaClient>>,
+    use_embed_cache: bool,
+    elapsed_ms: u64,
+) {
+    if let Some(stats) = parser {
+        let pages = stats.pages.load(Ordering::Relaxed);
+        let total_ms = stats.total_ms.load(Ordering::Relaxed);
+        let ms_per_page = total_ms.checked_div(pages).map_or_else(|| String::from("-"), |v| v.to_string());
+        println!(
+            "kotev-eval: worker docs={} pages={} ocr_pages={} errors={} total_ms={total_ms} ms_per_page={ms_per_page}",
+            stats.docs.load(Ordering::Relaxed),
+            pages,
+            stats.ocr_pages.load(Ordering::Relaxed),
+            stats.errors.load(Ordering::Relaxed),
+        );
+    }
+    if let Some(stats) = model {
+        println!(
+            "kotev-eval: model calls={} ok={} errors={} total_ms={}",
+            stats.calls.load(Ordering::Relaxed),
+            stats.ok.load(Ordering::Relaxed),
+            stats.errors.load(Ordering::Relaxed),
+            stats.total_ms.load(Ordering::Relaxed),
+        );
+    }
+    if let Some(stats) = embedder {
+        println!(
+            "kotev-eval: embedder cache={} calls={} texts={} ok={} errors={} total_ms={} run_ms={elapsed_ms}",
+            if use_embed_cache { "on" } else { "off" },
+            stats.calls.load(Ordering::Relaxed),
+            stats.texts.load(Ordering::Relaxed),
+            stats.ok.load(Ordering::Relaxed),
+            stats.errors.load(Ordering::Relaxed),
+            stats.total_ms.load(Ordering::Relaxed),
+        );
+    }
 }
 
 fn ratio(r: Ratio) -> String {
@@ -299,6 +449,19 @@ fn print_report(report: &Report) {
         st.calibration.brier_score,
         st.calibration.ece,
     );
+    if let Some(ocr) = &report.overall_ocr {
+        let mean_conf = ocr.mean_ocr_confidence.map_or_else(|| String::from("-"), |c| format!("{c:.1}"));
+        let min_conf = ocr.min_ocr_confidence.map_or_else(|| String::from("-"), |c| c.to_string());
+        println!(
+            "ocr: pages={}/{} unreadable={} conf_mean={mean_conf} conf_min={min_conf} critical_fields={} lookalike_caught={} table_rows={}",
+            ocr.pages_ocr,
+            ocr.pages_total,
+            ocr.pages_unreadable,
+            ratio(ocr.critical_fields),
+            ratio(ocr.lookalike_corrupted_caught),
+            ratio(ocr.table_rows),
+        );
+    }
     for tender in &report.tenders {
         print_misses(tender);
     }
@@ -338,6 +501,11 @@ fn print_misses(t: &TenderScore) {
             x.page,
             x.clause.as_deref().unwrap_or("-")
         );
+    }
+    if let Some(ocr) = &t.ocr
+        && !ocr.missed_table_checks.is_empty()
+    {
+        println!("{}: missed table checks: {}", t.tender, ocr.missed_table_checks.join(", "));
     }
     for a in &t.wrong_answers {
         println!(

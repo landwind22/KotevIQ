@@ -75,6 +75,37 @@ def degraded_scan(pdf: bytes, *, angle: float = 1.5) -> bytes:
     return pictures(pages)
 
 
+def photocopy_scan(pdf: bytes, *, angle: float = 2.0) -> bytes:
+    """Skewed, faded pages with light speckle noise resembling a low-quality office photocopy."""
+    from PIL import Image, ImageChops  # noqa: PLC0415 - comes with Docling
+
+    fade = [min(255, round(shade * 0.82 + 28)) for shade in range(256)]
+    noisy_pages = []
+    for page in images(pdf):
+        rotated = page.rotate(angle, expand=False, fillcolor=255).point(fade)
+        speckle = Image.effect_noise(rotated.size, 40).point(lambda v: 255 if v > 35 else 180)
+        noisy = ImageChops.darker(rotated, speckle)
+        assert noisy.tobytes() != rotated.tobytes(), "photocopy speckle must alter pixels"
+        noisy_pages.append(noisy)
+    return pictures(noisy_pages)
+
+
+def borderless_table_pdf() -> bytes:
+    """A single-page PDF with aligned BOQ columns and no ruled grid lines."""
+    rows = [
+        ("Item", "Description", "Quantity"),
+        ("1", "Flange gasket, 12 inch", "120"),
+        ("2", "Check valve", "14"),
+        ("3", "Temperature gauge", "32"),
+    ]
+    xs, ys = [72, 140, 380], [700, 670, 640, 610]
+    lines: list[Line] = [(72, 770, 11, "The supplier shall deliver the borderless schedule below.")]
+    lines += [
+        (x, y, 11, cell) for y, row in zip(ys, rows, strict=True) for x, cell in zip(xs, row, strict=True)
+    ]
+    return typed([lines])
+
+
 def pictures(pages: list[Any], dpi: int = 200) -> bytes:
     out = io.BytesIO()
     pages[0].save(out, "PDF", save_all=True, append_images=pages[1:], resolution=dpi)

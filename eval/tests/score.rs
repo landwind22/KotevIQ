@@ -37,6 +37,7 @@ fn extraction(n: u32, quote: &str) -> Extracted {
         department: Department::Hse,
         mandatory: true,
         pass_fail: false,
+        review_reasons: Vec::new(),
     }
 }
 
@@ -67,6 +68,9 @@ fn tender(requirements: Vec<Reference>, questions: Vec<GoldenQuestion>) -> Golde
         documents: vec![GoldenDocument {
             id: String::from("itt"),
             kind: GoldenDocKind::Main,
+            from_file: false,
+            readability: kotev_domain::tender::ReadabilityReport::default(),
+            ocr_provenance: None,
             pages: vec![ParsedPage {
                 number: page(1),
                 text: String::new(),
@@ -80,6 +84,7 @@ fn tender(requirements: Vec<Reference>, questions: Vec<GoldenQuestion>) -> Golde
         requirements,
         evidence: Vec::new(),
         questions,
+        table_checks: Vec::new(),
     }
 }
 
@@ -376,4 +381,44 @@ fn an_12_wilson_ci_calibration_macro_f1_and_cohens_kappa_are_exact() {
     assert_eq!(scored.statistics.calibration.sample_count, 2);
     assert!(scored.statistics.calibration.brier_score <= 0.02);
     assert_eq!(scored.statistics.macro_f1_pct, 100.0);
+}
+
+#[test]
+fn ocr_metrics_enforce_boundaries_multiplicity_and_non_stealing_fuzzy_pairing() {
+    let dup_ref = reference("R1", 1, "Hold ISO 9001 and renew ISO 9001 with 10 m cable.");
+    let iso14_ref = reference("R2", 1, ISO_14001);
+    let iso9_ref = reference("R3", 1, ISO_9001);
+    let mut golden = tender(vec![dup_ref, iso14_ref.clone(), iso9_ref], Vec::new());
+    golden.documents[0].pages[0].text =
+        "| A | B |\n| --- | --- |\n| - | - |\n| X \\| Y | 1 |\n| P | C:\\\\|\n".to_owned();
+    golden.documents[0].readability.pages_unreadable = 2;
+    golden.table_checks.push(kotev_eval::golden::TableCheck {
+        id: String::from("T_DASH"),
+        document: 0,
+        page: page(1),
+        cells: vec![String::from("-"), String::from("-")],
+    });
+    golden.table_checks.push(kotev_eval::golden::TableCheck {
+        id: String::from("T_PIPE"),
+        document: 0,
+        page: page(1),
+        cells: vec![String::from("X | Y"), String::from("1")],
+    });
+    golden.table_checks.push(kotev_eval::golden::TableCheck {
+        id: String::from("T_BSLASH"),
+        document: 0,
+        page: page(1),
+        cells: vec![String::from("P"), String::from("C:\\")],
+    });
+
+    let dup_corrupt = extraction(1, "Hold ISO 9001 and renew IS0 9OO1 with 10 mm cable.");
+    let observed = Observed { extracted: vec![dup_corrupt, exact(&iso14_ref)], answers: Vec::new() };
+    let scored = score(&golden, &observed);
+    let ocr = scored.ocr.expect("ocr metrics expected");
+    assert_eq!((ocr.pages_total, ocr.pages_unreadable), (3, 2));
+    // R1 expects ISO 9001 (x2) and 10 m (only 1 ISO 9001 matches; 10 mm fails boundary).
+    // R2 matches ISO 14001 exactly (1/1). R3 is unextracted and must not steal R2's extraction.
+    assert_eq!((ocr.critical_fields.part, ocr.critical_fields.whole), (2, 5));
+    assert_eq!((ocr.lookalike_corrupted_caught.part, ocr.lookalike_corrupted_caught.whole), (0, 2));
+    assert_eq!((ocr.table_rows.part, ocr.table_rows.whole), (3, 3));
 }

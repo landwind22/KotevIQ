@@ -17,6 +17,7 @@ path = "src/main.rs"
 kotev-domain.workspace = true
 kotev-app.workspace = true
 kotev-ai.workspace = true
+kotev-worker-client.workspace = true
 kotev-sectionalizer.workspace = true
 # The scripted `World` applies events through the real domain, the way the product does.
 kotev-testkit.workspace = true
