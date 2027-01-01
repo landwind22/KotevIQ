@@ -224,6 +224,20 @@ async fn open_source(core: State<'_, Core>, doc_id: String, page: u32) -> Result
 }
 
 #[tauri::command]
+async fn render_source_crop(
+    core: State<'_, Core>,
+    doc_id: String,
+    page: u32,
+    bbox: [u16; 4],
+    max_width: Option<u32>,
+) -> Result<WireReply, CommandError> {
+    let doc_id: DocId = parse(&doc_id)?;
+    let page = PageNo::new(page).ok_or(INVALID)?;
+    let bbox = kotev_app::ports::NormalizedBbox::new(bbox[0], bbox[1], bbox[2], bbox[3]).ok_or(INVALID)?;
+    on_core(core, move |app| app.render_source_crop(doc_id, page, bbox, max_width)).await
+}
+
+#[tauri::command]
 async fn this_pc(core: State<'_, Core>) -> Result<WireReply, CommandError> {
     on_core(core, App::this_pc).await
 }
@@ -1788,6 +1802,7 @@ fn build_commands() -> tauri_specta::Builder<tauri::Wry> {
         my_section,
         my_in_app_alerts,
         open_source,
+        render_source_crop,
         this_pc,
         pin_authority,
         first_recovery_kit,
@@ -2103,6 +2118,7 @@ mod tests {
         assert!(ts.contains("install_library_file"));
         assert!(ts.contains("search_mail_archive"));
         assert!(ts.contains("open_source"));
+        assert!(ts.contains("render_source_crop"));
         assert!(ts.contains("check_sms_health"));
         assert!(!ts.contains("ingest_document_text"));
     }
@@ -2244,7 +2260,7 @@ mod tests {
         let expected = app.source_page(doc_id.parse().unwrap(), kotev_domain::tender::PageNo::new(1).unwrap()).unwrap();
         let tauri_app = tauri::test::mock_builder()
             .manage(Core(app))
-            .invoke_handler(tauri::generate_handler![open_source])
+            .invoke_handler(tauri::generate_handler![open_source, render_source_crop])
             .build(tauri::generate_context!())
             .unwrap();
         let webview =
@@ -2256,6 +2272,14 @@ mod tests {
         assert_eq!(page["page"], 1);
         assert!(page["clauses"][0]["quote"].as_str().unwrap().contains("ISO 45001"), "{page}");
         assert!(page.get("path").is_none(), "{page}");
+
+        let bad_bbox = invoke(
+            &webview,
+            "render_source_crop",
+            serde_json::json!({ "docId": doc_id, "page": 1, "bbox": [500, 100, 500, 200], "maxWidth": 640 }),
+        )
+        .unwrap_err();
+        assert_eq!(bad_bbox["code"], "invalid");
 
         let refused = invoke(&webview, "open_source", serde_json::json!({ "docId": doc_id, "page": 0 })).unwrap_err();
         assert_eq!(refused["code"], "invalid");

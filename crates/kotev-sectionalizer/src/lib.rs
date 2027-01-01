@@ -22,6 +22,7 @@
 pub mod addendum;
 pub mod candidates;
 pub mod classify;
+pub mod critical_fields;
 pub mod extract;
 pub mod interrogate;
 pub mod layout;
@@ -35,6 +36,10 @@ mod vocabulary;
 pub use addendum::{AddendumDiff, AddendumScope, Change, diff_addendum};
 pub use candidates::{Candidate, Instruction, Scan, Strength, StripReason, Stripped, scan, scan_addendum};
 pub use classify::{Basis, Classification, ReviewReason, classify};
+pub use critical_fields::{
+    CriticalField, CriticalFieldKind, LOW_OCR_CONFIDENCE_THRESHOLD, MAX_CRITICAL_FIELDS_PER_CLAUSE,
+    detect_critical_fields,
+};
 pub use extract::{DropReason, Dropped, ExtractError, Extraction, extract, verify_quote};
 pub use interrogate::{
     Answer, AnswerStatus, ClauseVectorCache, Question, Source, answer, answer_with_embedder,

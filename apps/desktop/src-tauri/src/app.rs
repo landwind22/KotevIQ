@@ -2038,6 +2038,24 @@ impl App {
         readability: ReadabilityReport,
         model: Option<&dyn TextGenerator>,
     ) -> Result<(DocId, usize, usize), AppError> {
+        self.ingest_tender_document_input(TenderDocumentInput {
+            workpack_id,
+            file_name,
+            kind,
+            parsed,
+            readability,
+            model,
+            local_path: None,
+        })
+    }
+
+    /// Ingests a parsed tender document described by [`TenderDocumentInput`], optionally storing its
+    /// local file path strictly on this PC (never synced or sent over IPC).
+    pub fn ingest_tender_document_input(
+        &self,
+        input: TenderDocumentInput<'_>,
+    ) -> Result<(DocId, usize, usize), AppError> {
+        let TenderDocumentInput { workpack_id, file_name, kind, parsed, readability, model, local_path } = input;
         let doc_id: DocId = self.ids.next().into();
         // `parsed` holds only the pages that could be read.
         let pages =
@@ -2119,7 +2137,15 @@ impl App {
             min_confidence: prov.min_confidence,
             created_at: self.clock.now(),
         });
-        self.service.add_document(workpack_id, &actor, added_doc, event, &pages, ocr_run.as_ref())?;
+        let reviews = build_requirement_reviews(&event, &extracted.review, &extracted.critical_fields)?;
+        let source_path = local_path.and_then(Path::to_str);
+        let artifacts = kotev_app::ports::LocalDocumentArtifacts {
+            pages: &pages,
+            ocr_run: ocr_run.as_ref(),
+            reviews: &reviews,
+            source_path,
+        };
+        self.service.add_document(workpack_id, &actor, added_doc, event, &artifacts)?;
         for alert in &alerts {
             let _ = self.store.record_in_app_alert(alert);
         }
@@ -2336,12 +2362,75 @@ impl App {
     }
 }
 
+/// Inputs for [`App::ingest_tender_document_input`].
+pub struct TenderDocumentInput<'a> {
+    pub workpack_id: WorkpackId,
+    pub file_name: NonEmptyText,
+    pub kind: DocKind,
+    pub parsed: &'a ParsedDocument,
+    pub readability: ReadabilityReport,
+    pub model: Option<&'a dyn TextGenerator>,
+    pub local_path: Option<&'a Path>,
+}
+
+impl std::fmt::Debug for TenderDocumentInput<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TenderDocumentInput")
+            .field("workpack_id", &self.workpack_id)
+            .field("file_name", &self.file_name)
+            .field("kind", &self.kind)
+            .field("readability", &self.readability)
+            .field("has_model", &self.model.is_some())
+            .field("has_local_path", &self.local_path.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 pub(crate) struct GenerationTurn<'a>(&'a App);
 
 impl Drop for GenerationTurn<'_> {
     fn drop(&mut self) {
         self.0.active_generators.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+fn build_requirement_reviews(
+    event: &kotev_domain::event::RequirementsExtracted,
+    review_map: &BTreeMap<kotev_domain::ids::ReqId, BTreeSet<kotev_sectionalizer::ReviewReason>>,
+    critical_map: &BTreeMap<kotev_domain::ids::ReqId, Vec<kotev_sectionalizer::CriticalField>>,
+) -> Result<Vec<kotev_app::ports::StoredRequirementReview>, AppError> {
+    event
+        .requirements
+        .iter()
+        .filter_map(|req| {
+            let reasons: Vec<String> =
+                review_map.get(&req.req_id).map_or_default(|set| set.iter().map(|r| r.as_str().to_owned()).collect());
+            let fields = critical_map.get(&req.req_id).map_or(&[][..], Vec::as_slice);
+            if reasons.is_empty() && fields.is_empty() {
+                return None;
+            }
+            Some(serialize_critical_fields(fields).map(|critical_fields_json| {
+                kotev_app::ports::StoredRequirementReview { req_id: req.req_id, reasons, critical_fields_json }
+            }))
+        })
+        .collect()
+}
+
+fn serialize_critical_fields(fields: &[kotev_sectionalizer::CriticalField]) -> Result<String, AppError> {
+    let items: Vec<serde_json::Value> = fields
+        .iter()
+        .map(|field| {
+            serde_json::json!({
+                "kind": field.kind.as_str(),
+                "value": field.value,
+                "char_start": field.char_start,
+                "char_end": field.char_end,
+                "lookalike": field.lookalike,
+            })
+        })
+        .collect();
+    serde_json::to_string(&items)
+        .map_err(|_| AppError::Port(PortError::new(PortErrorKind::Invalid, "serialize critical fields")))
 }
 
 fn serialize_page_blocks(blocks: &[kotev_app::ports::PageBlock]) -> Option<String> {

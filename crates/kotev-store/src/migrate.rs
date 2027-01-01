@@ -49,6 +49,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Sql(include_str!("../migrations/0034_a_short_code_finds_a_vector.sql")),
     Migration::Rust(crate::index::reencode_chunk_codes),
     Migration::Sql(include_str!("../migrations/0036_ocr_provenance.sql")),
+    Migration::Sql(include_str!("../migrations/0037_extraction_review_and_source_path.sql")),
 ];
 
 pub(crate) fn to_latest(conn: &mut Connection) -> PortResult<()> {
@@ -518,5 +519,48 @@ mod tests {
         conn.execute("DELETE FROM source_file WHERE file_id = 'f1'", []).unwrap();
         let remaining: i64 = conn.query_row("SELECT count(*) FROM ocr_run", [], |r| r.get(0)).unwrap();
         assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn migration_0037_adds_requirement_review_and_tender_source_path() {
+        let mut conn = connection();
+        to_version(&mut conn, 36).unwrap();
+        to_latest(&mut conn).unwrap();
+        assert_eq!(version(&conn), i64::try_from(MIGRATIONS.len()).unwrap());
+        conn.execute(
+            "INSERT INTO requirement_review (tender_id, doc_id, req_id, reasons_json, critical_fields_json)
+             VALUES ('t1', 'd1', 'r1', '[\"low_ocr_confidence\"]', '[]')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO requirement_review (tender_id, doc_id, req_id, reasons_json, critical_fields_json)
+             VALUES ('t2', 'd1', 'r1', '[\"ocr_text\"]', '[]')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tender_source_path (tender_id, doc_id, local_path, doc_sha256)
+             VALUES ('t1', 'd1', '/local/tender.pdf', 'aa')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tender_source_path (tender_id, doc_id, local_path, doc_sha256)
+             VALUES ('t2', 'd1', '/local/decoy.pdf', 'bb')",
+            [],
+        )
+        .unwrap();
+        let review_count: i64 = conn
+            .query_row("SELECT count(*) FROM requirement_review WHERE tender_id = 't1' AND doc_id = 'd1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let path_count: i64 = conn
+            .query_row("SELECT count(*) FROM tender_source_path WHERE tender_id = 't1' AND doc_id = 'd1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!((review_count, path_count), (1, 1));
     }
 }

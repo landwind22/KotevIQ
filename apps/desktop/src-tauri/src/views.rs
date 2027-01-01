@@ -8,8 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::PoisonError;
 use std::time::Duration;
 
+use base64::Engine as _;
 use kotev_ai::{MANIFEST, ModelRole, Pin, Tier};
-use kotev_app::ports::{AuditLog as _, Embedder, LocalPolicy as _, ReadinessCalculator as _, WorkPackStore as _};
+use kotev_app::ports::{
+    AuditLog as _, Embedder, LocalPolicy as _, NormalizedBbox, ReadinessCalculator as _, WorkPackStore as _,
+};
 use kotev_crypto::directory::{DeviceStatus, DirectoryEntry};
 use kotev_deadline::plan::{Reminder, deadline_reminder_times};
 use kotev_domain::event::{ApprovalReleased, EventBody, ImportedForPolish, MissingItemOpened, MissingItemResolved};
@@ -289,6 +292,24 @@ pub struct SourcePage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CriticalFieldView {
+    pub kind: &'static str,
+    pub value: NonEmptyText,
+    pub lookalike: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SourceCropView {
+    pub doc_id: DocId,
+    pub page: PageNo,
+    pub bbox: [u16; 4],
+    pub width: u32,
+    pub height: u32,
+    pub sha256: Sha256Hex,
+    pub png_base64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SourceClauseView {
     pub req_id: ReqId,
     pub clause_ref: Option<String>,
@@ -296,6 +317,9 @@ pub struct SourceClauseView {
     pub counts: bool,
     pub is_gate: bool,
     pub status: RequirementStatus,
+    pub review_reasons: Vec<String>,
+    pub critical_fields: Vec<CriticalFieldView>,
+    pub crop_bbox: Option<[u16; 4]>,
 }
 
 /// Safe display view of one cited document page. Never carries a path (C-19).
@@ -312,6 +336,10 @@ pub struct SourcePageView {
     /// The words of the page itself, against which a reading of the AI can be checked. `None` on a PC that did not read
     /// the file, and for a lead, whose view of a page stops at the own clauses (C-11).
     pub page_text: Option<String>,
+    pub page_kind: Option<&'static str>,
+    pub page_ocr_used: bool,
+    pub page_ocr_confidence: Option<u8>,
+    pub can_render_crop: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -590,6 +618,8 @@ pub struct HeritageHitView {
     pub content_hash: Sha256Hex,
     /// Names the passage when the Bid Manager offers it to the Authority.
     pub passage_hash: Sha256Hex,
+    pub ocr_used: bool,
+    pub ocr_confidence: Option<u8>,
     pub rated_useful: Option<bool>,
     pub rated_forgotten: Option<bool>,
 }
@@ -617,6 +647,101 @@ const NOT_FOUND: CommandError = CommandError::new(ErrorCode::NotFound);
 const NOT_ALLOWED: CommandError = CommandError::new(ErrorCode::NotAllowed);
 const REFUSED: CommandError = CommandError::new(ErrorCode::Refused);
 const INVALID: CommandError = CommandError::new(ErrorCode::Invalid);
+const CORRUPT: CommandError = CommandError::new(ErrorCode::Corrupt);
+
+fn is_crop_capable_path(path: &std::path::Path) -> bool {
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    matches!(ext.as_str(), "pdf" | "png" | "jpg" | "jpeg" | "tif" | "tiff")
+}
+
+#[derive(serde::Deserialize)]
+struct StoredBlockSpan {
+    char_start: u32,
+    char_end: u32,
+    bbox: Option<[f64; 4]>,
+}
+
+fn parse_stored_blocks(raw: &str) -> Result<Vec<StoredBlockSpan>, CommandError> {
+    serde_json::from_str(raw).map_err(|_| CORRUPT)
+}
+
+fn parse_critical_field_views(raw: &str) -> Result<Vec<CriticalFieldView>, CommandError> {
+    #[derive(serde::Deserialize)]
+    struct StoredField {
+        kind: String,
+        value: String,
+        lookalike: bool,
+    }
+    let parsed: Vec<StoredField> = serde_json::from_str(raw).map_err(|_| CORRUPT)?;
+    parsed
+        .into_iter()
+        .map(|field| {
+            let kind = kotev_sectionalizer::CriticalFieldKind::parse(&field.kind).ok_or(CORRUPT)?.as_str();
+            let value = NonEmptyText::new(&field.value).map_err(|_| CORRUPT)?;
+            Ok(CriticalFieldView { kind, value, lookalike: field.lookalike })
+        })
+        .collect()
+}
+
+fn sha256_file_hex(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read as _;
+
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0_u8; 16 * 1024];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn unit_bbox_to_bp(raw: [f64; 4]) -> Option<[u16; 4]> {
+    let mut out = [0_u16; 4];
+    for (slot, value) in out.iter_mut().zip(raw) {
+        if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+            return None;
+        }
+        let scaled = (value * f64::from(NormalizedBbox::MAX)).round();
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "range-checked finite value in 0..=10_000"
+        )]
+        {
+            *slot = scaled as u16;
+        }
+    }
+    (out[0] < out[2] && out[1] < out[3]).then_some(out)
+}
+
+fn clause_crop_bbox(
+    quote: &str,
+    page_index: &kotev_sectionalizer::PageText,
+    blocks: &[StoredBlockSpan],
+) -> Option<[u16; 4]> {
+    let (raw_start, raw_end) = page_index.find_char_span(quote)?;
+    let char_start = u32::try_from(raw_start).ok()?;
+    let char_end = u32::try_from(raw_end).ok()?;
+    let mut union: Option<[u16; 4]> = None;
+    for block in blocks {
+        if block.char_start < char_end
+            && char_start < block.char_end
+            && let Some(raw_bbox) = block.bbox
+            && let Some(bp) = unit_bbox_to_bp(raw_bbox)
+        {
+            union = Some(match union {
+                None => bp,
+                Some([x0, y0, x1, y1]) => [x0.min(bp[0]), y0.min(bp[1]), x1.max(bp[2]), y1.max(bp[3])],
+            });
+        }
+    }
+    union
+}
 
 /// The saved scores as points of the chart: the one without the gates, or the one over everything.
 fn trend_of(snapshots: &[TenderReadinessPoint], by_others: bool) -> Result<Vec<ReadinessPointView>, CommandError> {
@@ -782,7 +907,8 @@ impl App {
         let opened = self.open_source(doc_id, page)?;
         let state = self.service.view(opened.workpack_id)?.state;
         let document = display_only(state.documents.get(&doc_id).ok_or(NOT_FOUND)?)?;
-        let allowed_reqs: Option<BTreeSet<ReqId>> = if actor.runs_the_bid() {
+        let runs_the_bid = actor.runs_the_bid();
+        let allowed_reqs: Option<BTreeSet<ReqId>> = if runs_the_bid {
             None
         } else {
             let mine = visible_requirements(&state, actor.key_id)?;
@@ -791,6 +917,18 @@ impl App {
             }
             Some(mine.into_iter().map(|r| r.req_id).collect())
         };
+        let reviews = self.store.requirement_reviews_for_doc(opened.workpack_id, doc_id)?;
+        let provenance = if runs_the_bid { self.store.tender_page_provenance(doc_id, page)? } else { None };
+        let can_render_crop = runs_the_bid
+            && self
+                .resolve_crop_candidates(opened.workpack_id, doc_id, &document.sha256)?
+                .into_iter()
+                .any(|path| path.is_file());
+        let parsed_blocks = match provenance.as_ref().and_then(|prov| prov.blocks_json.as_deref()) {
+            Some(raw) => parse_stored_blocks(raw)?,
+            None => Vec::new(),
+        };
+        let page_index = provenance.as_ref().map(|prov| kotev_sectionalizer::PageText::new(&prov.text));
         let clauses: Vec<SourceClauseView> = state
             .requirements
             .values()
@@ -799,16 +937,50 @@ impl App {
                     && (r.doc_id, r.page) == (doc_id, page)
                     && allowed_reqs.as_ref().is_none_or(|ids| ids.contains(&r.req_id))
             })
-            .map(|r| SourceClauseView {
-                req_id: r.req_id,
-                clause_ref: r.clause_ref.clone(),
-                quote: r.quote.clone(),
-                counts: r.counts(),
-                is_gate: r.is_gate(),
-                status: r.status,
+            .map(|r| {
+                let stored_review = reviews.get(&r.req_id);
+                let (review_reasons, critical_fields) = if let Some(rev) = stored_review {
+                    (rev.reasons.clone(), parse_critical_field_views(&rev.critical_fields_json)?)
+                } else {
+                    let detected = kotev_sectionalizer::detect_critical_fields(r.quote.as_str());
+                    let mut reasons = Vec::new();
+                    if detected.iter().any(|field| field.lookalike) {
+                        reasons.push("critical_field_lookalike".to_owned());
+                    }
+                    let fields = detected
+                        .into_iter()
+                        .filter_map(|field| {
+                            Some(CriticalFieldView {
+                                kind: field.kind.as_str(),
+                                value: NonEmptyText::new(&field.value).ok()?,
+                                lookalike: field.lookalike,
+                            })
+                        })
+                        .collect();
+                    (reasons, fields)
+                };
+                let crop_bbox = if can_render_crop {
+                    page_index.as_ref().and_then(|index| clause_crop_bbox(r.quote.as_str(), index, &parsed_blocks))
+                } else {
+                    None
+                };
+                Ok(SourceClauseView {
+                    req_id: r.req_id,
+                    clause_ref: r.clause_ref.clone(),
+                    quote: r.quote.clone(),
+                    counts: r.counts(),
+                    is_gate: r.is_gate(),
+                    status: r.status,
+                    review_reasons,
+                    critical_fields,
+                    crop_bbox,
+                })
             })
-            .collect();
-        let page_text = if actor.runs_the_bid() { self.store.tender_page(doc_id, page)? } else { None };
+            .collect::<Result<Vec<_>, CommandError>>()?;
+        let (page_text, page_kind, page_ocr_used, page_ocr_confidence) = match provenance {
+            Some(prov) => (Some(prov.text), Some(prov.page_kind.as_str()), prov.ocr_used, prov.ocr_confidence),
+            None => (None, None, false, None),
+        };
         let kind = match document.kind {
             DocKind::Main => "main",
             DocKind::Annex => "annex",
@@ -824,7 +996,88 @@ impl App {
             readability: document.readability,
             clauses,
             page_text,
+            page_kind,
+            page_ocr_used,
+            page_ocr_confidence,
+            can_render_crop,
         })
+    }
+
+    /// Renders a local source crop image for an Authority or Bid Manager (C-11, C-19).
+    /// Resolves paths strictly from encrypted local state and verifies SHA-256 before and after rendering.
+    pub fn render_source_crop(
+        &self,
+        doc_id: DocId,
+        page: PageNo,
+        bbox: NormalizedBbox,
+        max_width: Option<u32>,
+    ) -> Result<SourceCropView, CommandError> {
+        let actor = self.actor()?;
+        let opened = self.open_source(doc_id, page)?;
+        if !actor.runs_the_bid() {
+            return Err(NOT_ALLOWED);
+        }
+        if max_width.is_some_and(|w| !(64..=1_600).contains(&w)) {
+            return Err(INVALID);
+        }
+        let state = self.service.view(opened.workpack_id)?.state;
+        let document = display_only(state.documents.get(&doc_id).ok_or(NOT_FOUND)?)?;
+        let candidates = self.resolve_crop_candidates(opened.workpack_id, doc_id, &document.sha256)?;
+        let mut saw_hash_mismatch = false;
+        let mut chosen = None;
+        for candidate in candidates {
+            if !candidate.is_file() {
+                continue;
+            }
+            let Ok(actual) = sha256_file_hex(&candidate) else { continue };
+            if actual == document.sha256.as_str() {
+                chosen = Some(candidate);
+                break;
+            }
+            saw_hash_mismatch = true;
+        }
+        let Some(chosen_path) = chosen else {
+            return Err(if saw_hash_mismatch { CommandError::new(ErrorCode::Conflict) } else { NOT_FOUND });
+        };
+        let worker = self.worker_client().ok_or_else(|| CommandError::new(ErrorCode::Unavailable))?;
+        let rendered = worker.render_crop(&chosen_path, page, bbox, max_width)?;
+        let after = sha256_file_hex(&chosen_path).map_err(|_| CommandError::new(ErrorCode::Conflict))?;
+        if after != document.sha256.as_str() {
+            return Err(CommandError::new(ErrorCode::Conflict));
+        }
+        Ok(SourceCropView {
+            doc_id,
+            page,
+            bbox: [bbox.x0(), bbox.y0(), bbox.x1(), bbox.y1()],
+            width: rendered.width,
+            height: rendered.height,
+            sha256: rendered.sha256,
+            png_base64: base64::engine::general_purpose::STANDARD.encode(&rendered.png_bytes),
+        })
+    }
+
+    fn resolve_crop_candidates(
+        &self,
+        tender_id: WorkpackId,
+        doc_id: DocId,
+        expected_sha: &Sha256Hex,
+    ) -> Result<Vec<std::path::PathBuf>, CommandError> {
+        let mut out = Vec::new();
+        if let Some((stored_path, stored_sha)) = self.store.tender_source_path(tender_id, doc_id)?
+            && stored_sha == *expected_sha
+        {
+            let path = std::path::PathBuf::from(stored_path);
+            if is_crop_capable_path(&path) {
+                out.push(path);
+            }
+        }
+        for indexed in self.store.file_paths_with_hash(expected_sha)? {
+            let path = std::path::PathBuf::from(indexed);
+            if is_crop_capable_path(&path) && !out.contains(&path) {
+                out.push(path);
+            }
+        }
+        Ok(out)
     }
 
     /// Documents, milestones, deadline changes and readiness trend for Readiness Detail.
@@ -1421,6 +1674,8 @@ impl App {
                 semantic_rank: place.vector_rank,
                 content_hash: chunk.sha256.clone(),
                 passage_hash: passage_hash(&chunk.text)?,
+                ocr_used: chunk.ocr_used,
+                ocr_confidence: chunk.ocr_confidence,
                 rated_useful: rated.map(|(u, _)| u),
                 rated_forgotten: rated.map(|(_, f)| f),
             });

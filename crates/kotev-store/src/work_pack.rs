@@ -49,6 +49,10 @@ impl WorkPackStore for Store {
             project::write(&tx, commit.workpack_id, &commit.fold.state, (commit.readiness, commit.change))?;
             if let Some(pages) = &commit.pages {
                 archive::keep_pages(&tx, commit.workpack_id, pages)?;
+                archive::keep_requirement_reviews(&tx, commit.workpack_id, pages.doc_id, pages.reviews)?;
+                if let Some((local_path, doc_sha256)) = pages.source_path {
+                    archive::keep_tender_source_path(&tx, commit.workpack_id, pages.doc_id, local_path, doc_sha256)?;
+                }
                 if let Some(run) = pages.ocr_run {
                     archive::insert_ocr_run(
                         &tx,

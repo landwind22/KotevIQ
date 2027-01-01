@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use kotev_app::ports::{AuditLog, OwnHistory as _, ReadinessCalculator, WorkPackStore};
+use kotev_app::ports::{AuditLog, LocalDocumentArtifacts, OwnHistory as _, ReadinessCalculator, WorkPackStore};
 use kotev_app::service::MAX_PAYLOAD_BYTES;
 use kotev_app::{AppError, Notice, ReceiveReport};
 use kotev_domain::DomainError;
@@ -244,25 +244,26 @@ fn fr_06_a_document_and_its_requirements_are_stored_together_or_not_at_all() {
     let count = || (pc.store.events(wp).unwrap().len(), pc.store.records().unwrap().len());
     let (state, _) = pc.store.read_model(wp).unwrap();
     let gone = state.requirements.values().find(|req| req.is_live()).unwrap().req_id;
-    pc.service.add_document(wp, &actor, addendum(73), withdraw(&addendum(73), gone), &[], None).unwrap();
+    let none_artifacts = LocalDocumentArtifacts::default();
+    pc.service.add_document(wp, &actor, addendum(73), withdraw(&addendum(73), gone), &none_artifacts).unwrap();
     let before = count();
 
     // A clause that no longer counts refuses the requirements, and the document with them.
-    let refused = pc.service.add_document(wp, &actor, addendum(74), withdraw(&addendum(74), gone), &[], None);
+    let refused = pc.service.add_document(wp, &actor, addendum(74), withdraw(&addendum(74), gone), &none_artifacts);
     assert_eq!(refused.unwrap_err(), AppError::Domain(DomainError::Superseded));
     assert_eq!(count(), before);
     pc.store.fail_next_commit();
-    let failed = pc.service.add_document(wp, &actor, document(71), read(&document(71), Vec::new()), &[], None);
+    let failed = pc.service.add_document(wp, &actor, document(71), read(&document(71), Vec::new()), &none_artifacts);
     assert!(matches!(failed, Err(AppError::Port(_))), "{failed:?}");
     assert_eq!(count(), before);
 
-    pc.service.add_document(wp, &actor, document(71), read(&document(71), Vec::new()), &[], None).unwrap();
+    pc.service.add_document(wp, &actor, document(71), read(&document(71), Vec::new()), &none_artifacts).unwrap();
     assert_eq!(count(), (before.0 + 2, before.1 + 2), "two events, each with its audit entry");
     let (state, _) = pc.store.read_model(wp).unwrap();
     assert!(state.documents.contains_key(&document(71).doc_id) && state.requirements.contains_key(&requirement.req_id));
     // A cover letter holds no requirement, and that needs no second event.
     let none = RequirementsExtracted { requirements: Vec::new(), ..read(&document(72), Vec::new()) };
-    pc.service.add_document(wp, &actor, document(72), none, &[], None).unwrap();
+    pc.service.add_document(wp, &actor, document(72), none, &none_artifacts).unwrap();
     assert_eq!(count(), (before.0 + 3, before.1 + 3));
 }
 

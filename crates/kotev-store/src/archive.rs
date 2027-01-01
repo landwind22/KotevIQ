@@ -3,8 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use kotev_app::ports::{PageKind, PortError, PortErrorKind, PortResult, TenderPages};
-use kotev_domain::ids::{DocId, KeyId, Uuid7, WorkpackId};
+use kotev_app::ports::{PageKind, PortError, PortErrorKind, PortResult, StoredRequirementReview, TenderPages};
+use kotev_domain::ids::{DocId, KeyId, ReqId, Uuid7, WorkpackId};
 use kotev_domain::tender::{PageNo, Sha256Hex};
 use kotev_domain::time::UtcMillis;
 use rusqlite::{Connection, OptionalExtension as _, params};
@@ -97,6 +97,57 @@ pub(crate) fn keep_pages(conn: &Connection, tender_id: WorkpackId, document: &Te
             ])
             .map_err(db("save a tender page"))?;
     }
+    Ok(())
+}
+
+/// Keeps local requirement review reasons and critical fields for one document inside the commit that adds it.
+pub(crate) fn keep_requirement_reviews(
+    conn: &Connection,
+    tender_id: WorkpackId,
+    doc_id: DocId,
+    reviews: &[StoredRequirementReview],
+) -> PortResult<()> {
+    if reviews.is_empty() {
+        return Ok(());
+    }
+    let (tender_id, doc_id) = (tender_id.to_string(), doc_id.to_string());
+    let mut insert = conn
+        .prepare_cached(
+            "INSERT INTO requirement_review (tender_id, doc_id, req_id, reasons_json, critical_fields_json)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (tender_id, req_id) DO UPDATE SET
+                 doc_id = excluded.doc_id,
+                 reasons_json = excluded.reasons_json,
+                 critical_fields_json = excluded.critical_fields_json",
+        )
+        .map_err(db("save requirement reviews"))?;
+    for review in reviews {
+        let reasons_json = serde_json::to_string(&review.reasons)
+            .map_err(|_| PortError::new(PortErrorKind::Invalid, "reasons json"))?;
+        insert
+            .execute(params![tender_id, doc_id, review.req_id.to_string(), reasons_json, review.critical_fields_json])
+            .map_err(db("save a requirement review"))?;
+    }
+    Ok(())
+}
+
+/// Keeps the local filesystem path and content digest of an ingested tender document. Never syncs or crosses IPC.
+pub(crate) fn keep_tender_source_path(
+    conn: &Connection,
+    tender_id: WorkpackId,
+    doc_id: DocId,
+    local_path: &str,
+    doc_sha256: &Sha256Hex,
+) -> PortResult<()> {
+    conn.execute(
+        "INSERT INTO tender_source_path (tender_id, doc_id, local_path, doc_sha256)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (tender_id, doc_id) DO UPDATE SET
+             local_path = excluded.local_path,
+             doc_sha256 = excluded.doc_sha256",
+        params![tender_id.to_string(), doc_id.to_string(), local_path, doc_sha256.as_str()],
+    )
+    .map_err(db("save tender source path"))?;
     Ok(())
 }
 
@@ -307,7 +358,7 @@ impl Store {
         decode_ocr_runs(rows)
     }
 
-    /// Returns local OCR runs for one indexed source file ordered by `created_at, run_id`.
+    /// Returns local OCR runs for one source file ordered by `created_at, run_id`.
     pub fn ocr_runs_for_source_file(&self, file_id: Uuid7) -> PortResult<Vec<StoredOcrRun>> {
         let rows = self.with_read_conn(|conn| {
             let mut stmt = conn
@@ -324,6 +375,54 @@ impl Store {
             Ok(collected)
         })?;
         decode_ocr_runs(rows)
+    }
+
+    /// Reads local extraction review reasons and critical-field metadata for one tender document.
+    pub fn requirement_reviews_for_doc(
+        &self,
+        tender_id: WorkpackId,
+        doc_id: DocId,
+    ) -> PortResult<BTreeMap<ReqId, StoredRequirementReview>> {
+        const CORRUPT: PortError = PortError::new(PortErrorKind::Corrupt, "stored requirement review row");
+        let rows: Vec<(String, String, String)> = self.with_read_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT req_id, reasons_json, critical_fields_json
+                     FROM requirement_review WHERE tender_id = ?1 AND doc_id = ?2",
+                )
+                .map_err(db("read requirement reviews"))?;
+            stmt.query_map(params![tender_id.to_string(), doc_id.to_string()], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .and_then(Iterator::collect)
+            .map_err(db("read requirement reviews"))
+        })?;
+        let mut out = BTreeMap::new();
+        for (req_id, reasons_json, critical_fields_json) in rows {
+            let req_id: ReqId = req_id.parse().map_err(|_| CORRUPT)?;
+            let reasons: Vec<String> = serde_json::from_str(&reasons_json).map_err(|_| CORRUPT)?;
+            let fields: serde_json::Value = serde_json::from_str(&critical_fields_json).map_err(|_| CORRUPT)?;
+            if !fields.is_array() {
+                return Err(CORRUPT);
+            }
+            out.insert(req_id, StoredRequirementReview { req_id, reasons, critical_fields_json });
+        }
+        Ok(out)
+    }
+
+    /// Reads the locally stored file path and content digest of an ingested tender document.
+    pub fn tender_source_path(&self, tender_id: WorkpackId, doc_id: DocId) -> PortResult<Option<(String, Sha256Hex)>> {
+        const CORRUPT: PortError = PortError::new(PortErrorKind::Corrupt, "stored tender source path row");
+        let row: Option<(String, String)> = self.with_read_conn(|conn| {
+            conn.query_row(
+                "SELECT local_path, doc_sha256 FROM tender_source_path WHERE tender_id = ?1 AND doc_id = ?2",
+                params![tender_id.to_string(), doc_id.to_string()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(db("read tender source path"))
+        })?;
+        row.map(|(path, sha)| Ok((path, Sha256Hex::parse(&sha).map_err(|_| CORRUPT)?))).transpose()
     }
 
     /// Saves one Proven Set item for `key_id`.

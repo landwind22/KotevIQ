@@ -12,6 +12,7 @@ use thiserror::Error;
 
 use crate::candidates::{Candidate, Instruction, Scan, Stripped};
 use crate::classify::{ReviewReason, classify};
+use crate::critical_fields::{CriticalField, detect_critical_fields};
 use crate::text::PageText;
 
 /// Longer candidates are dropped: no tender sentence runs this long, but a parsing fault can.
@@ -46,6 +47,8 @@ pub struct Extraction {
     pub event: RequirementsExtracted,
     /// Why each flagged requirement needs the Bid Manager. Every low-confidence item is here.
     pub review: BTreeMap<ReqId, BTreeSet<ReviewReason>>,
+    /// High-consequence EPC values detected inside each emitted requirement quote.
+    pub critical_fields: BTreeMap<ReqId, Vec<CriticalField>>,
     pub stripped: Vec<Stripped>,
     pub dropped: Vec<Dropped>,
     /// Clauses an addendum says no longer apply.
@@ -80,6 +83,7 @@ pub fn extract(
     let fallback = *sections.values().next().ok_or(ExtractError::NoSections)?;
     let mut requirements = Vec::new();
     let mut review = BTreeMap::new();
+    let mut critical_fields = BTreeMap::new();
     let mut dropped = Vec::new();
     // Candidates come in page order, so one prepared page at a time is enough.
     let mut prepared: Option<(PageNo, Option<PageText>)> = None;
@@ -123,10 +127,15 @@ pub fn extract(
         if !class.review.is_empty() {
             review.insert(req_id, class.review);
         }
+        let fields = detect_critical_fields(requirements.last().map_or("", |r: &NewRequirement| r.quote.as_str()));
+        if !fields.is_empty() {
+            critical_fields.insert(req_id, fields);
+        }
     }
     Ok(Extraction {
         event: RequirementsExtracted { doc_id, requirements, superseded: Vec::new() },
         review,
+        critical_fields,
         stripped: scan.stripped.clone(),
         dropped,
         deletions: scan.deletions.clone(),

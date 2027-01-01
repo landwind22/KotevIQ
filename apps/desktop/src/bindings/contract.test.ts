@@ -256,6 +256,14 @@ describe("the bindings contract", () => {
     await expect(api.openSource({ docId: DocId.parse(ids.doc.itt), page: 14 })).rejects.toMatchObject({
       code: "not_allowed",
     });
+    await expect(
+      api.renderSourceCrop({
+        docId: DocId.parse(ids.doc.itt),
+        page: 21,
+        bbox: [0, 0, 5_000, 5_000],
+        maxWidth: 640,
+      }),
+    ).rejects.toMatchObject({ code: "not_allowed" });
   });
 
   it("enforces_decision_finality_on_already_decided_suggestions", async () => {

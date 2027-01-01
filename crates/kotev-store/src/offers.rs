@@ -182,6 +182,18 @@ impl Store {
         ids.iter().map(|id| id.parse().map_err(|_| corrupt())).collect()
     }
 
+    /// Returns local filesystem paths of indexed files matching this SHA-256 content hash.
+    pub fn file_paths_with_hash(&self, content: &Sha256Hex) -> PortResult<Vec<String>> {
+        self.with_read_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached("SELECT path FROM source_file WHERE sha256 = ?1 ORDER BY file_id")
+                .map_err(db("find file paths by content hash"))?;
+            stmt.query_map([content.as_str()], |row| row.get(0))
+                .and_then(Iterator::collect)
+                .map_err(db("find file paths by content hash"))
+        })
+    }
+
     /// The passages of the files on this PC that have this content, each with its whole text.
     pub fn passages_of(&self, content: &Sha256Hex) -> PortResult<Vec<crate::IndexedChunk>> {
         let rowids: Vec<i64> = self.with_read_conn(|conn| {

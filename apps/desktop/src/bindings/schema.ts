@@ -717,6 +717,36 @@ export const ThisPc = z.strictObject({
   fingerprint_code: FingerprintCode,
 });
 
+const PageKind = z.enum(["native", "scan", "garbled_text", "image"]);
+const CriticalFieldKind = z.enum([
+  "part_or_standard_code",
+  "monetary_or_percentage",
+  "quantity_or_unit",
+  "date_or_deadline",
+]);
+const CriticalField = z.strictObject({
+  kind: CriticalFieldKind,
+  value: NonEmptyText,
+  lookalike: z.boolean(),
+});
+export const NormalizedBbox = z
+  .tuple([
+    z.int().min(0).max(10_000),
+    z.int().min(0).max(10_000),
+    z.int().min(0).max(10_000),
+    z.int().min(0).max(10_000),
+  ])
+  .refine(([x0, y0, x1, y1]) => x0 < x1 && y0 < y1, "bbox must be non-degenerate");
+export const SourceCrop = z.strictObject({
+  doc_id: DocId,
+  page: PageNo,
+  bbox: NormalizedBbox,
+  width: z.int().min(1).max(1_600),
+  height: z.int().min(1).max(2_400),
+  sha256: Sha256Hex,
+  png_base64: z.string().min(1).max(2_800_000),
+});
+
 const SourceClause = z.strictObject({
   req_id: ReqId,
   clause_ref: z.string().nullable(),
@@ -724,6 +754,9 @@ const SourceClause = z.strictObject({
   counts: z.boolean(),
   is_gate: z.boolean(),
   status: RequirementStatus,
+  review_reasons: z.array(z.string()),
+  critical_fields: z.array(CriticalField),
+  crop_bbox: NormalizedBbox.nullable(),
 });
 
 export const SourcePage = z.strictObject({
@@ -737,6 +770,10 @@ export const SourcePage = z.strictObject({
   clauses: z.array(SourceClause),
   /** The words of the page itself. Null on a PC that did not read the file, and for a lead (C-11). */
   page_text: z.string().nullable(),
+  page_kind: PageKind.nullable(),
+  page_ocr_used: z.boolean(),
+  page_ocr_confidence: z.int().min(0).max(100).nullable(),
+  can_render_crop: z.boolean(),
 });
 
 const MilestoneView = z.strictObject({
@@ -1387,6 +1424,8 @@ const HeritageHit = z.strictObject({
   content_hash: Sha256Hex,
   /** Names the passage when the Bid Manager offers it to the Authority. */
   passage_hash: Sha256Hex,
+  ocr_used: z.boolean(),
+  ocr_confidence: z.int().min(0).max(100).nullable(),
   rated_useful: z.boolean().nullable(),
   rated_forgotten: z.boolean().nullable(),
 });
@@ -1944,6 +1983,8 @@ export type Department = z.infer<typeof Department>;
 export type RequirementStatus = z.infer<typeof RequirementStatus>;
 export type EvidenceForm = z.infer<typeof EvidenceForm>;
 export type Sha256Hex = z.infer<typeof Sha256Hex>;
+export type NormalizedBbox = z.infer<typeof NormalizedBbox>;
+export type SourceCrop = z.infer<typeof SourceCrop>;
 export type SourcePage = z.infer<typeof SourcePage>;
 export type ReadinessDetail = z.infer<typeof ReadinessDetail>;
 export type FinalPolish = z.infer<typeof FinalPolish>;

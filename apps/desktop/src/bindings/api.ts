@@ -57,6 +57,7 @@ import {
   MissingItem,
   type MissingItemId,
   ModeBStatus,
+  type NormalizedBbox,
   NotificationRoutes,
   NotificationSettings,
   type OfferedPassage,
@@ -89,6 +90,7 @@ import {
   SmsEnabled,
   SmsHealth,
   type SmsRouteKind,
+  SourceCrop,
   SourcePage,
   StandbyPc,
   SuggestionDraft,
@@ -140,6 +142,13 @@ export interface Api {
   myInAppAlerts(args: { tenderId: TenderId }): Promise<InAppAlert[]>;
   /** Opens a tender document at a page and returns its verified display view. Never carries a path. */
   openSource(args: { docId: DocId; page: PageNo }): Promise<SourcePage>;
+  /** Renders a bounded local PNG crop for an Authority or Bid Manager (C-11, C-19). */
+  renderSourceCrop(args: {
+    docId: DocId;
+    page: PageNo;
+    bbox: NormalizedBbox;
+    maxWidth: number | null;
+  }): Promise<SourceCrop>;
   thisPc(): Promise<ThisPc>;
   pinAuthority(args: { directory: ArrayBuffer; fingerprintCode: CodeSymbols }): Promise<void>;
   confirmRepin(args: { directory: ArrayBuffer; fingerprintCode: CodeSymbols }): Promise<void>;
@@ -525,6 +534,7 @@ export function createApi(raw: Transport): Api {
     mySection: (args) => call(transport, SectionWorkspace, "my_section", args),
     myInAppAlerts: (args) => call(transport, InAppAlertList, "my_in_app_alerts", args),
     openSource: (args) => call(transport, SourcePage, "open_source", args),
+    renderSourceCrop: (args) => call(transport, SourceCrop, "render_source_crop", args),
     thisPc: () => call(transport, ThisPc, "this_pc"),
     firstRecoveryKit: () => call(transport, RecoveryKit, "first_recovery_kit"),
     startOrganisation: async (args) => {
