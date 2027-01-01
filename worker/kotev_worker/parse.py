@@ -112,6 +112,9 @@ class Remembering:
         self._last = (digest, suffix, document)
         return document
 
+    def forget(self) -> None:
+        self._last = None
+
 
 class PageBuilder:
     """Collects pages, and the heading path in effect where each page's body text starts."""
@@ -173,7 +176,8 @@ class ParseResult(TypedDict):
 
 
 def preflight_file(path: str, backends: Sequence[Backend]) -> PreflightResult:
-    _, document = _read_document(path, backends)
+    suffix, backend = _select_backend(path, backends)
+    _, document = _read_with_backend(path, suffix, backend)
     return {
         "pages_scanned": sum(page.scanned for page in document.pages),
         "pages_unreadable": sum(page.text is None for page in document.pages),
@@ -183,27 +187,38 @@ def preflight_file(path: str, backends: Sequence[Backend]) -> PreflightResult:
 
 
 def parse_file(path: str, backends: Sequence[Backend]) -> ParseResult:
-    data, document = _read_document(path, backends)
-    if document.password_protected:
-        raise Refusal("password_protected")
-    readable = [(page, page.text) for page in document.pages if page.text is not None]
-    if document.pages and not readable:
-        raise Refusal("unreadable")
-    return {
-        "sha256": hashlib.sha256(data).hexdigest(),
-        "pages": [_page_result(page, text) for page, text in readable],
-        "margins": document.margins,
-    }
+    suffix, backend = _select_backend(path, backends)
+    try:
+        data, document = _read_with_backend(path, suffix, backend)
+        if document.password_protected:
+            raise Refusal("password_protected")
+        readable = [(page, page.text) for page in document.pages if page.text is not None]
+        if document.pages and not readable:
+            raise Refusal("unreadable")
+        return {
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "pages": [_page_result(page, text) for page, text in readable],
+            "margins": document.margins,
+        }
+    finally:
+        if isinstance(backend, Remembering):
+            backend.forget()
 
 
-def _read_document(path: str, backends: Sequence[Backend]) -> tuple[bytes, Document]:
+def _select_backend(path: str, backends: Sequence[Backend]) -> tuple[str, Backend]:
     suffix = PurePath(path).suffix.lower()
     backend = next((b for b in backends if suffix in b.suffixes), None)
     if backend is None:
         raise Refusal("unsupported_format")
+    return suffix, backend
+
+
+def _read_with_backend(path: str, suffix: str, backend: Backend) -> tuple[bytes, Document]:
     data = _read_bounded(path)
     document = backend.read(data, suffix, time.monotonic() + READ_SECONDS)
     if len(document.pages) > MAX_PAGES:
+        if isinstance(backend, Remembering):
+            backend.forget()
         raise Refusal("too_large")
     return data, document
 

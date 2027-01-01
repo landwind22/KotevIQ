@@ -35,7 +35,9 @@ come from the specification; measured figures appear in [Quantitative analyses](
 - Each model file is pinned by size and SHA-256 in `crates/kotev-ai/src/manifest.rs`. A file
   whose hash is not pinned refuses to load. Today `Qwen3-8B-Q4_K_M.gguf` (16 GB tier) and
   `bge-m3-q8_0.gguf` (embeddings) are pinned; the remaining two generation entries stay unset until
-  benchmarked and cleared. The models of the parsing worker are pinned in `worker/models.json`.
+  benchmarked and cleared. The models of the parsing worker are pinned in `worker/models.json` and
+  verified fail-closed at startup in `worker/kotev_worker/verify_models.py`
+  ([ADR-0102](adr/ADR-0102-worker-model-verification-network-denial-and-compute-arbiter.md)).
 - Licences, suppliers and hashes are recorded in the AI bill of materials,
   [`governance/ai_risk_manifest.yaml`](../governance/ai_risk_manifest.yaml), and the licence
   rule is [ADR-0011](adr/ADR-0011-model-and-data-licences.md).

@@ -7,6 +7,7 @@ from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, co
 
 root = Path(SPECPATH)
 schemas = [(str(p), "schema") for p in sorted((root / "schema").glob("*.json"))]
+manifest = [(str(root / "models.json"), ".")]
 # From fetch_models.py. A build without them, such as one without Docling, does not open PDFs.
 models = [(str(root / "models"), "models")] if (root / "models").is_dir() else []
 
@@ -27,7 +28,7 @@ a = Analysis(
     [str(root / "main.py")],
     pathex=[str(root)],
     binaries=reader_libraries,
-    datas=schemas + models + reader_files,
+    datas=schemas + manifest + models + reader_files,
     hiddenimports=[
         "kotev_worker.builtin",
         "kotev_worker.docling_backend",
@@ -35,6 +36,7 @@ a = Analysis(
         "kotev_worker.parse",
         "kotev_worker.pii",
         "kotev_worker.rpc",
+        "kotev_worker.verify_models",
         *reader_modules,
     ],
     hookspath=[],

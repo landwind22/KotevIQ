@@ -772,6 +772,7 @@ impl App {
             return Err(INVALID);
         }
         self.clear_interrogation_cache();
+        let _ = self.stop_worker();
         self.store.close_for_good(told)?;
         for name in [
             crate::secrets::SecretName::StoreKey,

@@ -10,7 +10,7 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard};
 use std::time::Duration;
 
@@ -504,6 +504,7 @@ pub struct App {
     /// The generation server answers one request at a time. A request that waited there would use up its own
     /// time limit, so it waits here.
     pub(crate) model_turn: Mutex<()>,
+    active_generators: AtomicUsize,
     /// The release reads the accepted suggestions, and the bid is ready a while later. What the Authority decides
     /// meanwhile, in the other window, waits here and then finds the bid released.
     pub(crate) bid_text: Mutex<()>,
@@ -526,6 +527,7 @@ pub struct App {
     /// Held while a line of the archive is read and written.
     pub(crate) archive: Mutex<()>,
     worker_command: Option<WorkerCommand>,
+    worker_slot: OnceLock<Arc<WorkerClient>>,
     indexing: SharedByRuns,
     require_disk_encryption: bool,
     pub(crate) store: Arc<Store>,
@@ -621,10 +623,7 @@ impl App {
         let place = open_place(&config.workpack_dir, settings.as_ref(), &identity, &platform.clock)?;
         let library_notice_url = settings.as_ref().and_then(|s| s.library_notice_url.clone());
         let embedder_url = settings.as_ref().and_then(|s| s.embedder_url.clone());
-        let generator_url = settings
-            .as_ref()
-            .and_then(|s| s.generator_url.clone())
-            .or_else(|| std::env::var("KOTEV_LLAMA_URL").ok().filter(|v| !v.trim().is_empty()));
+        let generator_url = initial_generator_url(settings.as_ref());
         let worker_command = settings.as_ref().and_then(Settings::worker).or_else(discover_bundled_worker);
         let require_disk_encryption = settings.and_then(|s| s.require_disk_encryption).unwrap_or(false);
         if require_disk_encryption && !check_disk_encryption(&config.data_dir, true).encrypted {
@@ -658,6 +657,7 @@ impl App {
             mode_a_key: Mutex::new(None),
             interrogation_cache: Mutex::default(),
             model_turn: Mutex::new(()),
+            active_generators: AtomicUsize::new(0),
             bid_text: Mutex::new(()),
             what_is_held: Mutex::new(()),
             intake: Mutex::new(()),
@@ -668,6 +668,7 @@ impl App {
             blind_draw: Mutex::default(),
             archive: Mutex::new(()),
             worker_command,
+            worker_slot: OnceLock::new(),
             indexing: SharedByRuns::default(),
             require_disk_encryption,
             store,
@@ -1539,11 +1540,35 @@ impl App {
         self.store.is_sealed()
     }
 
-    /// Creates a `WorkerClient` when a parsing worker executable is configured in `settings.json`.
-    pub fn worker_client(&self) -> Option<WorkerClient> {
-        self.worker_command
-            .clone()
-            .map(|cmd| WorkerClient::new(cmd, Duration::from_secs(60)).with_document_timeout(DOCUMENT_TIMEOUT))
+    /// Returns the shared `WorkerClient` when a parsing worker executable is configured in
+    /// `settings.json` or discovered via `discover_bundled_worker`.
+    pub fn worker_client(&self) -> Option<Arc<WorkerClient>> {
+        let cmd = self.worker_command.as_ref()?;
+        let client = self.worker_slot.get_or_init(|| {
+            let idle = crate::mode_a::worker_idle_timeout_for(crate::mode_a::detected_hardware_tier());
+            Arc::new(
+                WorkerClient::new(cmd.clone(), Duration::from_secs(60))
+                    .with_document_timeout(DOCUMENT_TIMEOUT)
+                    .with_idle_timeout(idle),
+            )
+        });
+        Some(Arc::clone(client))
+    }
+
+    /// Stops the shared parsing worker subprocess if one is alive; returns `true` only when a live
+    /// child was stopped.
+    pub fn stop_worker(&self) -> bool {
+        self.worker_slot.get().is_some_and(|worker| worker.stop_worker())
+    }
+
+    /// Stops the shared parsing worker subprocess without blocking on an active request.
+    fn try_stop_worker(&self) -> bool {
+        self.worker_slot.get().is_some_and(|worker| worker.try_stop_worker())
+    }
+
+    /// Evicts the shared parsing worker subprocess when it has been idle past its RAM-tier timeout.
+    pub fn evict_idle_worker(&self) -> bool {
+        self.worker_slot.get().is_some_and(|worker| worker.evict_if_idle())
     }
 
     /// Offline activation challenge code carrying only `key_id` and `DeviceHash` (FR-70).
@@ -1628,7 +1653,12 @@ impl App {
     /// PC runs on its battery or the app is `closing`, and the next run goes on from there (UC-03).
     pub fn index_heritage_folders_while_idle(&self, closing: &AtomicBool) -> PortResult<IndexSummary> {
         self.index_folders_until(
-            &|| closing.load(Ordering::Relaxed) || self.user_recently_active() || indexing_paused_on_battery(),
+            &|| {
+                closing.load(Ordering::Relaxed)
+                    || self.user_recently_active()
+                    || indexing_paused_on_battery()
+                    || self.generation_conflicts_with_worker()
+            },
             Some(15),
         )
     }
@@ -1647,7 +1677,7 @@ impl App {
             embedder.as_ref().map(|(e, pid)| crate::analytics::TelemetryEmbedder::new(e, self, *pid));
         let summary = index_selected_folders(
             self.store.as_ref(),
-            worker.as_ref().map(|w| w as &dyn kotev_app::ports::DocumentParser),
+            worker.as_deref().map(|w| w as &dyn kotev_app::ports::DocumentParser),
             measured_embedder.as_ref().map(|e| e as &dyn kotev_app::ports::Embedder),
             self.ids.as_ref(),
             now,
@@ -1681,6 +1711,9 @@ impl App {
 
     /// Re-indexes one changed heritage file and re-runs matches for open requirements (E-08).
     pub fn index_changed_heritage_file(&self, path: &std::path::Path) -> PortResult<IndexSummary> {
+        if self.generation_conflicts_with_worker() {
+            return Ok(IndexSummary::default());
+        }
         let now = self.clock.now();
         let worker = self.worker_client();
         let embedder = self.embedder_client();
@@ -1688,7 +1721,7 @@ impl App {
             embedder.as_ref().map(|(e, pid)| crate::analytics::TelemetryEmbedder::new(e, self, *pid));
         let summary = crate::indexer::index_changed_file(
             self.store.as_ref(),
-            worker.as_ref().map(|w| w as &dyn kotev_app::ports::DocumentParser),
+            worker.as_deref().map(|w| w as &dyn kotev_app::ports::DocumentParser),
             measured_embedder.as_ref().map(|e| e as &dyn kotev_app::ports::Embedder),
             self.ids.as_ref(),
             now,
@@ -1765,13 +1798,31 @@ impl App {
         self.interrogation_cache.lock().unwrap_or_else(PoisonError::into_inner).clear_all();
     }
 
+    fn seal_locked_store(&self) -> PortResult<bool> {
+        let was_sealed = self.store.is_sealed();
+        self.clear_interrogation_cache();
+        self.store.seal_connection()?;
+        Ok(!was_sealed)
+    }
+
+    fn stop_worker_on_lock(&self, just_sealed: bool) {
+        if just_sealed {
+            let _ = self.stop_worker();
+        } else {
+            let _ = self.try_stop_worker();
+        }
+    }
+
     /// Current passcode lock status with idle timeout check (FR-74).
     pub fn app_lock_status(&self) -> PortResult<AppLockStatus> {
-        let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let status = lock.status(self.clock.now());
-        if status.locked {
-            self.clear_interrogation_cache();
-            self.store.seal_connection()?;
+        let (status, sealed_transition) = {
+            let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let status = lock.status(self.clock.now());
+            let transition = if status.locked { Some(self.seal_locked_store()?) } else { None };
+            (status, transition)
+        };
+        if let Some(just_sealed) = sealed_transition {
+            self.stop_worker_on_lock(just_sealed);
         }
         Ok(status)
     }
@@ -1779,10 +1830,12 @@ impl App {
     /// Passive lock check for background polling (e.g. `sync_status`): enforces idle expiry
     /// without extending the idle timer (FR-74).
     pub fn check_unlocked(&self) -> Result<(), crate::error::CommandError> {
-        let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
-        if lock.status(self.clock.now()).locked {
-            self.clear_interrogation_cache();
-            self.store.seal_connection()?;
+        let sealed_transition = {
+            let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            if lock.status(self.clock.now()).locked { Some(self.seal_locked_store()?) } else { None }
+        };
+        if let Some(just_sealed) = sealed_transition {
+            self.stop_worker_on_lock(just_sealed);
             return Err(crate::error::CommandError::new(crate::error::ErrorCode::Denied));
         }
         Ok(())
@@ -1792,28 +1845,42 @@ impl App {
     /// for user-initiated commands (FR-74).
     pub fn ensure_unlocked(&self) -> Result<(), crate::error::CommandError> {
         let now = self.clock.now();
-        let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
-        if lock.status(now).locked {
-            self.clear_interrogation_cache();
-            self.store.seal_connection()?;
+        let sealed_transition = {
+            let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            if lock.status(now).locked {
+                Some(self.seal_locked_store()?)
+            } else {
+                lock.touch(now);
+                None
+            }
+        };
+        if let Some(just_sealed) = sealed_transition {
+            self.stop_worker_on_lock(just_sealed);
             return Err(crate::error::CommandError::new(crate::error::ErrorCode::Denied));
         }
-        lock.touch(now);
         Ok(())
     }
 
     pub fn configure_app_lock(&self, passcode: &str, timeout_minutes: u32) -> PortResult<AppLockStatus> {
         let now = self.clock.now();
-        let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
-        if lock.status(now).locked {
-            self.clear_interrogation_cache();
-            self.store.seal_connection()?;
-            return Err(PortError::new(PortErrorKind::Denied, "unlock before changing passcode"));
+        let outcome = {
+            let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            if lock.status(now).locked {
+                Err(self.seal_locked_store()?)
+            } else {
+                let applied_timeout =
+                    configure_passcode(self.secrets.as_ref(), passcode, timeout_minutes, self.entropy.as_ref())?;
+                lock.mark_configured(applied_timeout, now);
+                Ok(lock.status(now))
+            }
+        };
+        match outcome {
+            Ok(status) => Ok(status),
+            Err(just_sealed) => {
+                self.stop_worker_on_lock(just_sealed);
+                Err(PortError::new(PortErrorKind::Denied, "unlock before changing passcode"))
+            }
         }
-        let applied_timeout =
-            configure_passcode(self.secrets.as_ref(), passcode, timeout_minutes, self.entropy.as_ref())?;
-        lock.mark_configured(applied_timeout, now);
-        Ok(lock.status(now))
     }
 
     pub fn unlock_app(&self, passcode: &str) -> PortResult<bool> {
@@ -1832,12 +1899,15 @@ impl App {
     }
 
     pub fn lock_app_now(&self) -> PortResult<AppLockStatus> {
-        let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
-        lock.lock_now();
-        let status = lock.status(self.clock.now());
-        if status.locked {
-            self.clear_interrogation_cache();
-            self.store.seal_connection()?;
+        let (status, sealed_transition) = {
+            let mut lock = self.passcode_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            lock.lock_now();
+            let status = lock.status(self.clock.now());
+            let transition = if status.locked { Some(self.seal_locked_store()?) } else { None };
+            (status, transition)
+        };
+        if let Some(just_sealed) = sealed_transition {
+            self.stop_worker_on_lock(just_sealed);
         }
         Ok(status)
     }
@@ -1852,6 +1922,7 @@ impl App {
     /// this PC's list for as long as one of them is left, so each sync goes on with it.
     fn clear_shredded(&self, workpack_id: WorkpackId) -> PortResult<Cleared> {
         self.interrogation_cache.lock().unwrap_or_else(PoisonError::into_inner).remove(workpack_id);
+        let _ = self.stop_worker();
         let files = purge_release_files(&self.data_dir, workpack_id);
         let unlisted = self.place.destroy_unlisted_keys(workpack_id);
         let listed = self.sync.destroy_grants(workpack_id, self.place.is_hosted());
@@ -2171,11 +2242,30 @@ impl App {
         Some((LlamaClient::new(&url?, key, Duration::from_secs(60)).ok()?, pid))
     }
 
+    /// Tracks one active local generation turn and evicts the parsing worker on RAM-constrained tiers.
+    pub(crate) fn begin_generation(&self) -> GenerationTurn<'_> {
+        self.begin_generation_for_tier(crate::mode_a::detected_hardware_tier())
+    }
+
+    pub(crate) fn begin_generation_for_tier(&self, tier: kotev_ai::Tier) -> GenerationTurn<'_> {
+        self.active_generators.fetch_add(1, Ordering::AcqRel);
+        if crate::mode_a::worker_conflicts_with_generator(tier) {
+            let _ = self.stop_worker();
+        }
+        GenerationTurn(self)
+    }
+
+    pub(crate) fn generation_conflicts_with_worker(&self) -> bool {
+        self.active_generators.load(Ordering::Acquire) > 0
+            && crate::mode_a::worker_conflicts_with_generator(crate::mode_a::detected_hardware_tier())
+    }
+
     /// None while no local model runs. `timeout` bounds each whole request.
     pub(crate) fn generator_client(&self, timeout: Duration) -> Option<(LlamaClient, Option<u32>)> {
         let (url, pid) = self.generator_url.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let key = ApiKey::new(self.mode_a_secret()?).ok()?;
-        Some((LlamaClient::new(&url?, key, timeout).ok()?, pid))
+        let client = LlamaClient::new(&url?, key, timeout).ok()?;
+        Some((client, pid))
     }
 
     pub(crate) fn last_synced_at(&self) -> PortResult<Option<UtcMillis>> {
@@ -2207,6 +2297,20 @@ impl App {
         }
         Ok(())
     }
+}
+
+pub(crate) struct GenerationTurn<'a>(&'a App);
+
+impl Drop for GenerationTurn<'_> {
+    fn drop(&mut self) {
+        self.0.active_generators.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn initial_generator_url(settings: Option<&Settings>) -> Option<String> {
+    settings
+        .and_then(|s| s.generator_url.clone())
+        .or_else(|| std::env::var("KOTEV_LLAMA_URL").ok().filter(|v| !v.trim().is_empty()))
 }
 
 /// Runs `ceremony` with the key that two shares rebuild, when it is the key of one of `kits`. The key is wiped when

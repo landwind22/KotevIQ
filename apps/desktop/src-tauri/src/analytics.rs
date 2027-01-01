@@ -223,6 +223,7 @@ fn parse_proc_status_rss_mib(status: &str) -> Option<u32> {
 impl<G: TextGenerator + ?Sized> TextGenerator for TelemetryGenerator<'_, G> {
     fn generate_json(&self, request: &GenerationRequest) -> PortResult<String> {
         let _turn = self.app.model_turn.lock().unwrap_or_else(PoisonError::into_inner);
+        let _generation = self.app.begin_generation();
         let started = Instant::now();
         let in_tokens = approx_tokens(&request.system) + approx_tokens(&request.user);
         let result = self.inner.generate_json(request);
@@ -744,5 +745,46 @@ mod tests {
             assert!(gen_row.peak_rss_mib.is_some());
             assert!(emb_row.peak_rss_mib.is_some());
         }
+    }
+
+    #[test]
+    fn generation_turn_evicts_worker_only_on_conflicting_ram_tiers() {
+        use kotev_app::ports::DocumentParser as _;
+
+        let root = tempfile::tempdir().unwrap();
+        let workpack_dir = root.path().join("workpack");
+        std::fs::create_dir(&workpack_dir).unwrap();
+        let app = App::open(
+            &crate::app::Config { data_dir: root.path().join("data"), workpack_dir },
+            crate::app::Platform {
+                secrets: std::sync::Arc::new(crate::secrets::MemorySecretStore::default()),
+                clock: std::sync::Arc::new(kotev_testkit::fakes::ManualClock::at(kotev_testkit::fixtures::ts(
+                    "2027-02-01T08:00:00Z",
+                ))),
+                ids: std::sync::Arc::new(kotev_testkit::fakes::SeqIds::from(2_000)),
+                entropy: std::sync::Arc::new(kotev_crypto::OsEntropy),
+                time_zone: kotev_testkit::fixtures::tz("Africa/Lagos"),
+            },
+        )
+        .unwrap();
+        let worker = app.worker_client().expect("worker should be configured");
+        let sample = root.path().join("sample.txt");
+        std::fs::write(&sample, "The contractor shall supply ISO 9001.").unwrap();
+
+        let _ = worker.preflight(&sample).unwrap();
+        assert!(worker.is_worker_running());
+        let turn_32 = app.begin_generation_for_tier(kotev_ai::Tier::Ram32Gb);
+        assert!(worker.is_worker_running(), "32 GiB tier must keep worker running during generation");
+        drop(turn_32);
+
+        let turn_16 = app.begin_generation_for_tier(kotev_ai::Tier::Ram16Gb);
+        assert!(!worker.is_worker_running(), "16 GiB tier must evict worker during generation");
+        drop(turn_16);
+
+        let _ = worker.preflight(&sample).unwrap();
+        assert!(worker.is_worker_running());
+        let turn_8 = app.begin_generation_for_tier(kotev_ai::Tier::Ram8Gb);
+        assert!(!worker.is_worker_running(), "8 GiB tier must evict worker during generation");
+        drop(turn_8);
     }
 }

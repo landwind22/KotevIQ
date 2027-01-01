@@ -24,13 +24,14 @@ from functools import cache
 from pathlib import Path
 from typing import Any, Final
 
-from kotev_worker import ocr
+from kotev_worker import ocr, verify_models
 from kotev_worker.parse import MAX_PAGES, Document, PageBuilder, Refusal, margin_lines
 
 OFFICE_SUFFIXES: Final = frozenset({".pptx", ".xlsx", ".html", ".htm"})
 IMAGE_SUFFIXES: Final = frozenset({".png", ".jpg", ".jpeg", ".tif", ".tiff"})
 MODEL_SUFFIXES: Final = IMAGE_SUFFIXES | {".pdf"}
 MODELS: Final = Path(__file__).resolve().parent.parent / "models"
+MAX_IMAGE_PIXELS: Final = 40_000_000
 
 # A PDF is read a few pages at a time. The last part starts before the time is up and ends within
 # PART_SECONDS, inside the 30 minutes that the app gives one file.
@@ -52,7 +53,17 @@ NO_INK_MODES: Final = frozenset({3, 7})  # PDF text rendering modes: invisible, 
 def available() -> tuple[DoclingBackend, ...]:
     if importlib.util.find_spec("docling") is None:
         return ()
-    return (DoclingBackend(MODELS if MODELS.is_dir() else None),)
+    if not MODELS.is_dir():
+        return (DoclingBackend(None),)
+    reason: verify_models.VerificationReason | None = None
+    try:
+        verified = verify_models.verify_folder(MODELS)
+    except verify_models.ModelVerificationError as err:
+        reason = err.reason
+    if reason is not None:
+        logging.getLogger("kotev_worker").error("worker model verification failed: %s", reason)
+        return (DoclingBackend(None),)
+    return (DoclingBackend(MODELS, manifest_sha256=verified.manifest_sha256),)
 
 
 @dataclass(frozen=True)
@@ -63,8 +74,9 @@ class Part:
 
 
 class DoclingBackend:
-    def __init__(self, models: Path | None) -> None:
+    def __init__(self, models: Path | None, *, manifest_sha256: str | None = None) -> None:
         self._models = models
+        self.manifest_sha256 = manifest_sha256
         self._converters: dict[bool, Any] = {}
         # Docling's own log lines can quote document text; stderr must not carry any.
         logging.getLogger("docling").setLevel(logging.CRITICAL)
@@ -80,12 +92,19 @@ class DoclingBackend:
             return self._read_pdf(data, until)
         if time.monotonic() > until:
             return Document.unreadable()
+        if suffix in IMAGE_SUFFIXES and not _image_fits_pixel_budget(data):
+            return Document.unreadable()
         result = self._convert(data, suffix, scan=suffix in IMAGE_SUFFIXES)
         if result is None:
             return Document.unreadable()
         pages = _Pages()
         last = max(len(result.document.pages), 1)
-        pages.add(result, last, read=None, blank=lambda number: _is_blank(_frame(data, suffix, number)))
+        pages.add(
+            result,
+            last,
+            read=None,
+            blank=lambda number: _is_image_frame_blank(data, suffix, number),
+        )
         return pages.document()
 
     def _read_pdf(self, data: bytes, until: float) -> Document:
@@ -117,6 +136,7 @@ class DoclingBackend:
     def _convert(self, data: bytes, suffix: str, *, scan: bool, part: Part | None = None) -> Any:
         from docling.datamodel.base_models import ConversionStatus, DocumentStream  # noqa: PLC0415 - optional
 
+        _apply_image_pixel_cap()
         if scan not in self._converters:
             self._converters[scan] = _converter(self._models, scan=scan)
         # A fixed name: the user's file name never reaches Docling or its logs.
@@ -202,14 +222,41 @@ def _render(pdf: Any, number: int) -> Any:
     return page.render(scale=INK_SIDE / max(page.get_width(), page.get_height(), 1.0)).to_pil()
 
 
-def _frame(data: bytes, suffix: str, number: int) -> Any:
+def _apply_image_pixel_cap() -> Any:
     from PIL import Image  # noqa: PLC0415 - comes with Docling
 
+    Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+    return Image
+
+
+def _image_fits_pixel_budget(data: bytes) -> bool:
+    image_mod = _apply_image_pixel_cap()
+    try:
+        with image_mod.open(io.BytesIO(data)) as image:
+            frame_count = max(int(getattr(image, "n_frames", 1)), 1)
+            if frame_count > MAX_PAGES:
+                return False
+            for index in range(frame_count):
+                if index > 0:
+                    image.seek(index)
+                width, height = image.size
+                if width * height > MAX_IMAGE_PIXELS:
+                    return False
+    except (image_mod.DecompressionBombError, image_mod.UnidentifiedImageError, OSError, EOFError):
+        return False
+    return True
+
+
+def _is_image_frame_blank(data: bytes, suffix: str, number: int) -> bool:
     if suffix not in IMAGE_SUFFIXES:
-        return Image.new("L", (1, 1))
-    image = Image.open(io.BytesIO(data))
-    image.seek(number - 1)
-    return image
+        return True
+    image_mod = _apply_image_pixel_cap()
+    try:
+        with image_mod.open(io.BytesIO(data)) as image:
+            image.seek(number - 1)
+            return _is_blank(image)
+    except (image_mod.DecompressionBombError, image_mod.UnidentifiedImageError, OSError, EOFError):
+        return False
 
 
 def _is_blank(image: Any) -> bool:

@@ -212,12 +212,14 @@ impl WindowTick {
             let mut indexing: Option<JoinHandle<()>> = None;
             loop {
                 if app.check_unlocked().is_ok() {
+                    let _ = app.evict_idle_worker();
                     let owned = if routes.is_empty() { app.configured_notification_routes() } else { routes.clone() };
                     let live: Vec<(Route, &dyn NotificationRoute)> =
                         owned.iter().map(|(route, sender)| (*route, sender.as_ref())).collect();
                     app.pass(&live, &addresses);
                     // On a thread of its own, because one long PDF takes minutes and a reminder must not wait.
-                    if indexing.as_ref().is_none_or(JoinHandle::is_finished) {
+                    if indexing.as_ref().is_none_or(JoinHandle::is_finished) && !app.generation_conflicts_with_worker()
+                    {
                         let (app, closing) = (Arc::clone(&app), Arc::clone(&closing));
                         let index = move || drop(app.index_heritage_folders_while_idle(&closing));
                         indexing = thread::Builder::new().name("kotev-indexing".into()).spawn(index).ok();

@@ -149,10 +149,18 @@ risks:
       - owasp_llm03_a_model_of_the_wrong_size_is_refused_before_hashing
       - owasp_llm03_an_unset_hash_refuses_to_load_instead_of_skipping_the_check
       - owasp_llm03_cli_refuses_tampered_model_file_when_verify_model_is_given
+      - test_owasp_llm03_worker_valid_manifest_verifies_and_returns_digest
+      - test_owasp_llm03_worker_tampered_model_refused
+      - test_owasp_llm03_worker_wrong_size_refused_before_hashing
+      - test_owasp_llm03_worker_missing_file_and_symlink_escape_refused
+      - test_owasp_llm03_docling_available_fails_closed_on_tampered_model
     status: >-
       check built and verified on real 5.03 GB Qwen3-8B-Q4_K_M.gguf (16 GB tier) and 634.6 MB
-      bge-m3-q8_0.gguf (embeddings, ADR-0057) in crates/kotev-ai/src/manifest.rs; 8 GB and 32 GB
-      generation models remain unpinned and pack signing is not built
+      bge-m3-q8_0.gguf (embeddings, ADR-0057) in crates/kotev-ai/src/manifest.rs, and at worker
+      startup across all 8 worker/models.json entries (SHA-256 on all 8, byte size before hashing
+      on the 2 .safetensors files) in worker/kotev_worker/verify_models.py (ADR-0102); 8 GB and
+      32 GB generation models remain unpinned, 6 worker entries still omit bytes, and pack signing
+      is not built
 
   - id: AIR-07
     title: A model licence that the product cannot honour

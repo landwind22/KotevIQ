@@ -10,7 +10,7 @@ use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use kotev_ai::{API_KEY_ENV, ModelRole, Tier, llama_server_args, model_for, verify_model};
@@ -88,7 +88,7 @@ impl ModelServers {
     pub fn start_if_ready(&self, data_dir: &Path) -> Option<ModeAStart> {
         let binary = find_llama_server()?;
         let models = data_dir.join("models");
-        let tier = detect_system_ram_bytes().map_or(Tier::Ram16Gb, Tier::for_ram_bytes);
+        let tier = detected_hardware_tier();
         let generation =
             tier.fallback_order().iter().find_map(|&candidate| verified(&models, ModelRole::Generation(candidate)));
         let embedding = verified(&models, ModelRole::Embedding);
@@ -146,6 +146,23 @@ impl ModelServers {
         }
         false
     }
+}
+
+pub(crate) fn detected_hardware_tier() -> Tier {
+    static TIER: OnceLock<Tier> = OnceLock::new();
+    *TIER.get_or_init(|| detect_system_ram_bytes().map_or(Tier::Ram16Gb, Tier::for_ram_bytes))
+}
+
+pub(crate) const fn worker_idle_timeout_for(tier: Tier) -> Duration {
+    match tier {
+        Tier::Ram8Gb => Duration::from_secs(60),
+        Tier::Ram16Gb => Duration::from_secs(120),
+        Tier::Ram32Gb => Duration::from_secs(300),
+    }
+}
+
+pub(crate) const fn worker_conflicts_with_generator(tier: Tier) -> bool {
+    matches!(tier, Tier::Ram8Gb | Tier::Ram16Gb)
 }
 
 fn detect_system_ram_bytes() -> Option<u64> {
@@ -231,6 +248,16 @@ mod tests {
         assert_eq!(parse_meminfo_ram_bytes(sample), Some(16_384_000 * 1024));
         assert_eq!(parse_meminfo_ram_bytes("MemFree: 100 kB\n"), None);
         assert_eq!(parse_meminfo_ram_bytes("MemTotal: bad kB\n"), None);
+    }
+
+    #[test]
+    fn tier_policy_sets_idle_timeouts_and_generator_mutual_exclusion() {
+        assert_eq!(worker_idle_timeout_for(Tier::Ram8Gb), Duration::from_secs(60));
+        assert_eq!(worker_idle_timeout_for(Tier::Ram16Gb), Duration::from_secs(120));
+        assert_eq!(worker_idle_timeout_for(Tier::Ram32Gb), Duration::from_secs(300));
+        assert!(worker_conflicts_with_generator(Tier::Ram8Gb));
+        assert!(worker_conflicts_with_generator(Tier::Ram16Gb));
+        assert!(!worker_conflicts_with_generator(Tier::Ram32Gb));
     }
 
     #[cfg(unix)]
