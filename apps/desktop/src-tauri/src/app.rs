@@ -431,12 +431,14 @@ const MAX_CACHED_WORKPACKS: usize = 16;
 struct InterrogationCache {
     epoch: u64,
     clock_seq: u64,
+    dim: Option<usize>,
     workpacks: BTreeMap<WorkpackId, (u64, ClauseVectorCache)>,
 }
 
 impl InterrogationCache {
     fn clear_all(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
+        self.dim = None;
         self.workpacks.clear();
     }
 
@@ -466,8 +468,9 @@ impl InterrogationCache {
         let Some(new_dim) = incoming.dimension() else {
             return;
         };
-        if self.workpacks.values().any(|(_, c)| c.dimension().is_some_and(|d| d != new_dim)) {
+        if self.dim != Some(new_dim) {
             self.epoch = self.epoch.wrapping_add(1);
+            self.dim = Some(new_dim);
             self.workpacks.clear();
         }
         self.clock_seq = self.clock_seq.wrapping_add(1);
@@ -2685,21 +2688,15 @@ mod tests {
         assert!(at(Some(10 * 60_000 + 1)).raises_n_19());
     }
 
-    #[test]
-    fn c_08_interrogation_cache_evicts_lru_drops_stale_epoch_and_removes_shredded_workpack() {
-        struct UnitEmbedder;
-        struct Dim3Embedder;
-        impl kotev_app::ports::Embedder for UnitEmbedder {
+    fn sample_clause_cache(dim: usize) -> (kotev_domain::ids::ReqId, ClauseVectorCache) {
+        struct FixedDimEmbedder(usize);
+        impl kotev_app::ports::Embedder for FixedDimEmbedder {
             fn embed(&self, texts: &[&str]) -> PortResult<Vec<Vec<f32>>> {
-                Ok(vec![vec![1.0, 0.0]; texts.len()])
+                let mut vec = vec![0.0_f32; self.0];
+                vec[0] = 1.0;
+                Ok(vec![vec; texts.len()])
             }
         }
-        impl kotev_app::ports::Embedder for Dim3Embedder {
-            fn embed(&self, texts: &[&str]) -> PortResult<Vec<Vec<f32>>> {
-                Ok(vec![vec![1.0, 0.0, 0.0]; texts.len()])
-            }
-        }
-        let wp = |n: u8| WorkpackId::from_bytes([n; 32]);
         let req_id = kotev_domain::ids::ReqId::from(Uuid7::from_parts(1, &[1; 10]));
         let req = kotev_domain::tender::Requirement {
             req_id,
@@ -2726,16 +2723,25 @@ mod tests {
             extracted_at: UtcMillis::new(0).unwrap(),
         };
         let state = TenderState { requirements: BTreeMap::from([(req_id, req)]), ..TenderState::default() };
-        let mut populated = ClauseVectorCache::new();
+        let mut cache = ClauseVectorCache::new();
         let today = kotev_domain::time::PlainDate::new(2027, 2, 1).unwrap();
         let _ = answer_question_with_embedder_cached(
             &state,
             Question::Text("Must work be done locally?"),
             today,
-            Some(&UnitEmbedder),
-            Some(&mut populated),
+            Some(&FixedDimEmbedder(dim)),
+            Some(&mut cache),
         );
+        (req_id, cache)
+    }
+
+    #[test]
+    fn c_08_interrogation_cache_evicts_lru_drops_stale_epoch_and_removes_shredded_workpack() {
+        let wp = |n: u8| WorkpackId::from_bytes([n; 32]);
+        let (req_id, populated) = sample_clause_cache(2);
+        let (_, dim3) = sample_clause_cache(3);
         assert_eq!(populated.len(), 1);
+        assert_eq!(dim3.dimension(), Some(3));
 
         let mut cache = InterrogationCache::default();
         let keep = BTreeSet::from([req_id]);
@@ -2762,15 +2768,6 @@ mod tests {
         assert!(cache.workpacks.contains_key(&wp(1)), "recently used wp(1) must stay cached");
         assert!(!cache.workpacks.contains_key(&wp(2)), "oldest wp(2) must be evicted");
 
-        let mut dim3 = ClauseVectorCache::new();
-        let _ = answer_question_with_embedder_cached(
-            &state,
-            Question::Text("Must work be done locally?"),
-            today,
-            Some(&Dim3Embedder),
-            Some(&mut dim3),
-        );
-        assert_eq!(dim3.dimension(), Some(3));
         let (pre_swap_epoch, _) = cache.snapshot_subset(wp(1), &keep);
         cache.merge_if_current(pre_swap_epoch, wp(1), &dim3);
         assert_eq!(cache.workpacks.len(), 1, "dim change must clear stale workpacks");
@@ -2788,5 +2785,15 @@ mod tests {
 
         cache.clear_all();
         assert!(cache.workpacks.is_empty());
+
+        let (epoch_a, _) = cache.snapshot_subset(wp(1), &keep);
+        let (epoch_b, _) = cache.snapshot_subset(wp(1), &keep);
+        cache.merge_if_current(epoch_b, wp(1), &dim3);
+        cache.merge_if_current(epoch_a, wp(1), &populated);
+        assert_eq!(
+            cache.workpacks.get(&wp(1)).and_then(|(_, c)| c.dimension()),
+            Some(3),
+            "stale concurrent merge from empty cache must not restore old dimension"
+        );
     }
 }
