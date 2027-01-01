@@ -104,7 +104,7 @@ def test_fr_106_the_letterhead_of_a_pdf_is_kept_apart_from_its_pages(
     assert all("hot work permits" in page["text"] for page in parsed["pages"])
 
 
-def test_fr_01_a_table_keeps_each_figure_in_its_row(backend: parse.Backend, tmp_path: Path) -> None:
+def _ruled_table_pdf() -> bytes:
     rows = [
         ("Item", "Description", "Quantity"),
         ("1", "Steel pipe, 12 inch", "340"),
@@ -118,7 +118,11 @@ def test_fr_01_a_table_keeps_each_figure_in_its_row(backend: parse.Backend, tmp_
         for y, row in zip(ys, rows, strict=False)
         for x, cell in zip(xs, row, strict=False)
     ]
-    _, pages = read(backend, tmp_path, "boq.pdf", pdf_samples.typed([lines], pdf_samples.grid(xs, ys)))
+    return pdf_samples.typed([lines], pdf_samples.grid(xs, ys))
+
+
+def test_fr_01_a_table_keeps_each_figure_in_its_row(backend: parse.Backend, tmp_path: Path) -> None:
+    _, pages = read(backend, tmp_path, "boq.pdf", _ruled_table_pdf())
     table = [
         [cell.strip() for cell in line.split("|")[1:-1]] for line in pages[0].splitlines() if "|" in line
     ]
@@ -143,6 +147,33 @@ def test_fr_80_a_scan_is_read_and_says_so(
     assert report["ocr_confidence"] is not None
     assert report["ocr_confidence"] >= 80
     assert expected in pages[0].replace("\N{RIGHT SINGLE QUOTATION MARK}", "'")
+
+
+def test_fr_80_a_skewed_faded_french_scan_preserves_accents_and_clauses(
+    backend: parse.Backend, tmp_path: Path
+) -> None:
+    data = pdf_samples.degraded_scan(pdf_samples.typed([FRENCH]))
+    report, pages = read(backend, tmp_path, "fr_degraded.pdf", data)
+    assert (report["pages_unreadable"], report["pages_scanned"]) == (0, 1)
+    assert report["ocr_confidence"] is not None
+    assert report["ocr_confidence"] >= 70
+    text = pages[0].replace("\N{RIGHT SINGLE QUOTATION MARK}", "'")
+    for expected in ("Qualité et sécurité", "présenter", "délai d'exécution", "ISO 9001"):
+        assert expected in text, text
+
+
+def test_fr_80_a_scanned_ruled_table_keeps_its_rows_and_figures(
+    backend: parse.Backend, tmp_path: Path
+) -> None:
+    report, pages = read(backend, tmp_path, "boq_scan.pdf", pdf_samples.scanned(_ruled_table_pdf()))
+    assert (report["pages_unreadable"], report["pages_scanned"]) == (0, 1)
+    assert report["ocr_confidence"] is not None
+    assert report["ocr_confidence"] >= 70
+    table = [
+        [cell.strip() for cell in line.split("|")[1:-1]] for line in pages[0].splitlines() if "|" in line
+    ]
+    assert ["1", "Steel pipe, 12 inch", "340"] in table, pages[0]
+    assert ["2", "Gate valve", "18"] in table, pages[0]
 
 
 def test_fr_80_a_photo_among_scans_is_unreadable_and_the_blank_back_of_a_sheet_is_not(

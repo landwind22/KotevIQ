@@ -3,14 +3,16 @@
 //! decoy gets "not found".
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use kotev_app::ports::{Embedder, PortError, PortErrorKind, PortResult};
 use kotev_domain::ids::ReqId;
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::{
     Confidence, EvidenceRef, NonEmptyText, PageNo, Requirement, RequirementKind, RequirementStatus, Supersession,
     Weight,
 };
-use kotev_sectionalizer::{AnswerStatus, Question, Source, answer};
+use kotev_sectionalizer::{AnswerStatus, Question, Source, answer, answer_with_embedder};
 use kotev_testkit::fixtures::{date, evidence, id, ts};
 
 fn requirement(n: u64, clause: &str, page: u32, quote: &str) -> Requirement {
@@ -425,4 +427,269 @@ fn t_wrong_met_ocr_space_join_recovers_split_word_without_crossing_punctuation()
     let turn_over =
         state(vec![met(requirement(1, "9.2", 2, "The Contractor shall turn over the keys on completion."))]);
     assert_eq!(asked(&turn_over, "What is the minimum turnover?"), NOT_FOUND);
+}
+
+struct StubEmbedder {
+    calls: AtomicUsize,
+    vectors: Vec<Vec<f32>>,
+    fail: bool,
+}
+
+impl StubEmbedder {
+    fn returning(vectors: Vec<Vec<f32>>) -> Self {
+        Self { calls: AtomicUsize::new(0), vectors, fail: false }
+    }
+
+    fn failing() -> Self {
+        Self { calls: AtomicUsize::new(0), vectors: Vec::new(), fail: true }
+    }
+}
+
+impl Embedder for StubEmbedder {
+    fn embed(&self, texts: &[&str]) -> PortResult<Vec<Vec<f32>>> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        if self.fail {
+            return Err(PortError::new(PortErrorKind::Unavailable, "offline"));
+        }
+        Ok(self.vectors.iter().take(texts.len()).cloned().collect())
+    }
+}
+
+fn ask_hybrid(
+    state: &TenderState,
+    question: &str,
+    embedder: &dyn Embedder,
+) -> (Option<ReqId>, AnswerStatus, Confidence) {
+    let reply = answer_with_embedder(state, Question::Text(question), date(TODAY), Some(embedder));
+    (reply.req_id, reply.status, reply.confidence)
+}
+
+#[test]
+fn fr_97_hybrid_fallback_resolves_paraphrase_at_low_confidence() {
+    let s = state(vec![
+        met(requirement(1, "4.1", 3, "The supplier shall maintain an accredited calibration laboratory.")),
+        met(requirement(2, "4.2", 4, "The supplier shall publish quarterly community newsletters.")),
+    ]);
+    assert_eq!(asked(&s, "Who maintains the metrology lab?"), NOT_FOUND);
+    let emb = StubEmbedder::returning(vec![vec![1.0, 0.0], vec![0.9, 0.1], vec![0.1, 0.9]]);
+    let reply = ask_hybrid(&s, "Who maintains the metrology lab?", &emb);
+    assert_eq!(reply, (Some(id(1)), AnswerStatus::Met, Confidence::Low));
+    assert_eq!(emb.calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn t_wrong_met_hybrid_hard_gates_block_cosine_one_decoys_without_calling_embedder() {
+    let s = state(vec![
+        met(requirement(1, "4.1", 3, "The Contractor shall hold ISO 9001 certification.")),
+        met(requirement(2, "4.2", 4, "The Contractor shall provide a bid bond.")),
+        met(requirement(3, "5.5", 6, "Pressure safety valves removed for overhaul must be tested and recertified.")),
+    ]);
+    let emb = StubEmbedder::returning(vec![vec![1.0, 0.0], vec![1.0, 0.0], vec![1.0, 0.0], vec![1.0, 0.0]]);
+    for decoy in [
+        "Do we need ISO 14001 certification?",
+        "Must we submit a performance bond?",
+        "Must the pressure safety valves come from an approved manufacturer?",
+        "?",
+    ] {
+        assert_eq!(ask_hybrid(&s, decoy, &emb), NOT_FOUND, "{decoy}");
+    }
+    assert_eq!(emb.calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn uc_14_hybrid_refuses_close_margin_and_look_alike_rivals() {
+    let s = state(vec![
+        met(requirement(1, "4.1", 3, "The Contractor shall maintain facility alpha.")),
+        met(requirement(2, "4.2", 4, "The Contractor shall maintain facility beta.")),
+    ]);
+    let close = StubEmbedder::returning(vec![vec![1.0, 0.0], vec![0.80, 0.60], vec![0.76, 0.649_92]]);
+    assert_eq!(ask_hybrid(&s, "Which depot stays open?", &close), NOT_FOUND);
+
+    let look_alike = state(vec![
+        met(requirement(1, "5.1", 4, "The Supplier must hold ISO 27001 certification for hosting.")),
+        met(requirement(2, "5.2", 4, "The Supplier must hold ISO 22301 certification for hosting.")),
+    ]);
+    let rival = StubEmbedder::returning(vec![vec![1.0, 0.0], vec![0.85, 0.526_78], vec![0.77, 0.638_04]]);
+    assert_eq!(ask_hybrid(&look_alike, "Which hosting approval applies?", &rival), NOT_FOUND);
+}
+
+#[test]
+fn uc_14_hybrid_degrades_to_not_found_on_error_or_malformed_vectors() {
+    let s = state(vec![met(requirement(1, "4.1", 3, "The supplier shall maintain a workshop."))]);
+    let cases = [
+        ("offline", StubEmbedder::failing()),
+        ("wrong-count", StubEmbedder::returning(vec![vec![1.0, 0.0]])),
+        ("dim-mismatch", StubEmbedder::returning(vec![vec![1.0, 0.0], vec![1.0]])),
+        ("non-finite", StubEmbedder::returning(vec![vec![f32::NAN, 0.0], vec![1.0, 0.0]])),
+        ("zero-norm", StubEmbedder::returning(vec![vec![0.0, 0.0], vec![1.0, 0.0]])),
+    ];
+    for (label, emb) in &cases {
+        assert_eq!(ask_hybrid(&s, "Who runs the depot?", emb), NOT_FOUND, "{label}");
+    }
+}
+
+struct BatchRecordingEmbedder {
+    batch_sizes: std::sync::Mutex<Vec<usize>>,
+    second_dim: usize,
+}
+
+impl Embedder for BatchRecordingEmbedder {
+    fn embed(&self, texts: &[&str]) -> PortResult<Vec<Vec<f32>>> {
+        let mut sizes = self.batch_sizes.lock().unwrap();
+        let batch_index = sizes.len();
+        sizes.push(texts.len());
+        let dim = if batch_index == 0 { 2 } else { self.second_dim };
+        Ok(texts
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                let mut v = vec![0.0_f32; dim];
+                v[0] = if batch_index == 0 && i == 0 {
+                    1.0
+                } else if batch_index == 0 && i == 1 {
+                    0.95
+                } else {
+                    0.2
+                };
+                if dim > 1 {
+                    v[1] = if batch_index == 0 && i == 0 {
+                        0.0
+                    } else if batch_index == 0 && i == 1 {
+                        0.3
+                    } else {
+                        0.98
+                    };
+                }
+                v
+            })
+            .collect())
+    }
+}
+
+#[test]
+fn uc_14_hybrid_batches_multiple_requests_handles_oversized_quote_and_rejects_dim_drift() {
+    let clauses: Vec<Requirement> = (1_u64..=10)
+        .map(|n| {
+            met(requirement(
+                n,
+                &format!("4.{n}"),
+                u32::try_from(n).unwrap(),
+                &format!("The supplier shall inspect valve {n}."),
+            ))
+        })
+        .collect();
+    let multi = BatchRecordingEmbedder { batch_sizes: std::sync::Mutex::new(Vec::new()), second_dim: 2 };
+    assert_eq!(
+        ask_hybrid(&state(clauses.clone()), "Who checks equipment?", &multi),
+        (Some(id(1)), AnswerStatus::Met, Confidence::Low)
+    );
+    assert_eq!(*multi.batch_sizes.lock().unwrap(), vec![8, 3]);
+
+    let drift = BatchRecordingEmbedder { batch_sizes: std::sync::Mutex::new(Vec::new()), second_dim: 3 };
+    assert_eq!(ask_hybrid(&state(clauses), "Who checks equipment?", &drift), NOT_FOUND);
+    assert_eq!(*drift.batch_sizes.lock().unwrap(), vec![8, 3]);
+
+    let oversized_quote = format!("The supplier shall maintain {}", "x".repeat(6_200));
+    let byte_split = state(vec![
+        met(requirement(1, "4.1", 1, &oversized_quote)),
+        met(requirement(2, "4.2", 2, "The supplier shall inspect a depot.")),
+    ]);
+    let split_emb = BatchRecordingEmbedder { batch_sizes: std::sync::Mutex::new(Vec::new()), second_dim: 2 };
+    assert_eq!(ask_hybrid(&byte_split, "Who checks equipment?", &split_emb), NOT_FOUND);
+    assert_eq!(*split_emb.batch_sizes.lock().unwrap(), vec![1, 1, 1]);
+}
+
+#[test]
+fn fr_97_personnel_kind_concepts_answer_generic_role_questions() {
+    for (clause, question) in [
+        ("The project manager shall have ten years of experience.", "What experience must the manager have?"),
+        ("The safety officer shall inspect the site daily.", "What must the officer inspect daily?"),
+        ("The site engineer shall sign every inspection sheet.", "What must the engineer sign?"),
+        ("The site superintendent shall inspect the site daily.", "What must the superintendent inspect daily?"),
+    ] {
+        let s = state(vec![met(requirement(1, "4.1", 1, clause))]);
+        assert_eq!(asked(&s, question), (Some(id(1)), AnswerStatus::Met, Confidence::High), "{question}");
+    }
+    for (clause, question) in [
+        ("The safety officer shall inspect the site.", "What must the manager inspect?"),
+        ("The HSE manager shall inspect the site.", "What must the officer inspect?"),
+        ("The safety adviser shall inspect the site.", "What must the manager inspect?"),
+        ("The safety adviser shall inspect the site.", "What must the officer inspect?"),
+        ("The project director shall inspect the site.", "What must the manager inspect?"),
+    ] {
+        let s = state(vec![met(requirement(1, "4.1", 1, clause))]);
+        assert_eq!(asked(&s, question), NOT_FOUND, "{clause} vs {question}");
+    }
+    let competition = state(vec![
+        met(requirement(1, "4.1", 1, "The safety officer shall attend the weekly meeting.")),
+        met(requirement(2, "4.2", 2, "The project manager shall attend the weekly meeting.")),
+    ]);
+    assert_eq!(
+        asked(&competition, "Must the manager attend the weekly meeting?"),
+        (Some(id(2)), AnswerStatus::Met, Confidence::High)
+    );
+}
+
+#[test]
+fn t_wrong_met_compound_kind_excludes_document_heads_and_french_tail_nouns() {
+    let emb = StubEmbedder::returning(vec![vec![1.0, 0.0], vec![1.0, 0.0]]);
+    for (clause, question) in [
+        ("The Contractor shall submit an HSE plan for the site.", "Do we need a hydrotest plan for the site?"),
+        ("The Contractor shall maintain a safety policy on site.", "Do we need a privacy policy on site?"),
+        ("The Contractor shall maintain safety policies on site.", "Do we need a privacy policy on site?"),
+        ("The Contractor shall maintain safety policies on site.", "Do we need privacy policies on site?"),
+        (
+            "The Tenderer shall hold building contractor licences for the site.",
+            "Do we need an operating licence for the site?",
+        ),
+        ("The Contractor shall submit a quality plan for the site.", "Do we need a hydrotest plan for the site?"),
+    ] {
+        let s = state(vec![met(requirement(1, "4.1", 1, clause))]);
+        assert_eq!(asked(&s, question), NOT_FOUND, "{question}");
+        assert_eq!(ask_hybrid(&s, question, &emb), NOT_FOUND, "{question}");
+    }
+    assert_eq!(emb.calls.load(Ordering::Relaxed), 0);
+
+    for (clause, question) in [
+        ("Le soumissionnaire doit fournir une garantie de soumission.", "Quelle est la date de soumission ?"),
+        ("Le soumissionnaire doit fournir une caution de soumission.", "Quelle est la date de soumission ?"),
+    ] {
+        let s = state(vec![met(requirement(1, "4.1", 1, clause))]);
+        assert_eq!(asked(&s, question), NOT_FOUND, "{question}");
+    }
+
+    for (clause, question, expected_conf) in [
+        (
+            "The planning engineer shall prepare a plan for the site.",
+            "Do we need a detailed plan for the site?",
+            Confidence::Low,
+        ),
+        (
+            "The Contractor shall submit a reporting structure and a report for the site.",
+            "Do we need a detailed report for the site?",
+            Confidence::Low,
+        ),
+        (
+            "The Contractor shall submit a quality plan for the site.",
+            "Do we need a quality plan for the site?",
+            Confidence::High,
+        ),
+    ] {
+        let s = state(vec![met(requirement(1, "4.1", 1, clause))]);
+        assert_eq!(asked(&s, question), (Some(id(1)), AnswerStatus::Met, expected_conf), "{question}");
+    }
+}
+
+#[test]
+fn t_wrong_met_si_units_are_hard_gated_across_rules_and_hybrid_while_preserving_synonyms() {
+    let kv = state(vec![met(requirement(1, "4.1", 1, "The generator shall be rated 35 kV."))]);
+    let emb = StubEmbedder::returning(vec![vec![1.0, 0.0], vec![1.0, 0.0]]);
+    for question in ["Must the generator be rated 35 MW?", "For the generator, must it be rated 35 MW?"] {
+        assert_eq!(asked(&kv, question), NOT_FOUND, "{question}");
+        assert_eq!(ask_hybrid(&kv, question, &emb), NOT_FOUND, "{question}");
+    }
+    assert_eq!(emb.calls.load(Ordering::Relaxed), 0);
+
+    let mw = state(vec![met(requirement(1, "4.2", 1, "The generator shall be rated 35 megawatts."))]);
+    assert_eq!(asked(&mw, "Must the generator be rated 35 MW?"), (Some(id(1)), AnswerStatus::Met, Confidence::Low));
 }

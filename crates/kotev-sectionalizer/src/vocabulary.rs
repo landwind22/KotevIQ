@@ -20,6 +20,8 @@ pub(crate) enum Role {
     Topic,
     /// What the question wants to know about the thing: how much, how long, to which standard.
     Detail,
+    /// A physical unit that must match across equivalent spellings without inflating subject weight.
+    Unit,
 }
 
 impl Role {
@@ -27,8 +29,12 @@ impl Role {
         match self {
             Self::Subject => 2.0,
             Self::Topic => 1.0,
-            Self::Detail => 0.5,
+            Self::Detail | Self::Unit => 0.5,
         }
+    }
+
+    pub(crate) const fn is_detail(self) -> bool {
+        matches!(self, Self::Detail | Self::Unit)
     }
 }
 
@@ -40,22 +46,31 @@ pub(crate) struct Concept {
     pub(crate) broader: &'static [&'static str],
     /// The first phrase also names the concept.
     pub(crate) phrases: &'static [&'static str],
+    pub(crate) keep_head: bool,
 }
 
 const fn subject(phrases: &'static [&'static str]) -> Concept {
-    Concept { role: Role::Subject, broader: &[], phrases }
+    Concept { role: Role::Subject, broader: &[], phrases, keep_head: false }
 }
 
 const fn kind_of(broader: &'static [&'static str], phrases: &'static [&'static str]) -> Concept {
-    Concept { role: Role::Subject, broader, phrases }
+    Concept { role: Role::Subject, broader, phrases, keep_head: false }
+}
+
+const fn person_kind(broader: &'static [&'static str], phrases: &'static [&'static str]) -> Concept {
+    Concept { role: Role::Subject, broader, phrases, keep_head: true }
 }
 
 const fn topic(phrases: &'static [&'static str]) -> Concept {
-    Concept { role: Role::Topic, broader: &[], phrases }
+    Concept { role: Role::Topic, broader: &[], phrases, keep_head: false }
 }
 
 const fn detail(phrases: &'static [&'static str]) -> Concept {
-    Concept { role: Role::Detail, broader: &[], phrases }
+    Concept { role: Role::Detail, broader: &[], phrases, keep_head: false }
+}
+
+const fn unit(phrases: &'static [&'static str]) -> Concept {
+    Concept { role: Role::Unit, broader: &[], phrases, keep_head: false }
 }
 
 /// The concept a pass/fail requirement holds, whatever its words.
@@ -93,7 +108,8 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     subject(&["limitation of liability", "limit of liability", "liability cap", "cap on liability", "liability limit"]),
 
     // The company.
-    subject(&["power of attorney", "letter of authority", "letter of authorisation", "authority to sign", "authorised to sign", "signing authority", "board resolution", "pouvoir du mandataire", "procuration", "habilitation à signer"]),
+    topic(&["authority", "authorisation", "authorization", "habilitation"]),
+    kind_of(&["authority"], &["power of attorney", "letter of authority", "letter of authorisation", "authority to sign", "authorised to sign", "signing authority", "board resolution", "pouvoir du mandataire", "procuration", "habilitation à signer"]),
     subject(&["certificate of incorporation", "incorporation", "company registration", "business registration", "certificate of registration", "registration certificate", "business licence", "trading licence", "trade licence", "articles of association", "memorandum of association"]),
     subject(&["contractor licence", "contractor registration", "contractor class", "contractor grade", "contractor classification", "building licence", "construction licence"]),
     subject(&["supplier registration", "vendor registration", "supplier database", "vendor list", "prequalification", "registered supplier", "approved supplier list"]),
@@ -113,7 +129,7 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     subject(&["data protection", "personal data", "data privacy", "gdpr"]),
     subject(&["intellectual property", "copyright", "patent"]),
     subject(&["local office", "local agent", "local branch", "local representative", "branch office", "registered office", "office in country", "in country office"]),
-    subject(&["local content", "national content", "in country value", "icv", "local participation", "local labour", "local worker", "local workforce", "local citizen", "local people", "local staff", "local community", "local employment", "local hire", "citizen", "national workforce", "indigenous", "host community"]),
+    subject(&["local content", "national content", "in country value", "icv", "local participation", "local labour", "local worker", "local workforce", "local citizen", "local people", "local staff", "local community", "local employment", "local hire", "citizen", "national workforce", "indigenous", "host community", "host county", "host region", "contenu local"]),
 
     // Bonds and guarantees.
     topic(&["security", "bond", "guarantee", "surety", "surety bond", "bank guarantee", "standby letter of credit"]),
@@ -157,18 +173,19 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     topic(&["key personnel", "key staff", "key people", "project team", "proposed team", "nominee"]),
     subject(&["cv", "curriculum vitae", "resume", "résumé"]),
     topic(&["qualification", "degree", "diploma", "chartered", "professional registration"]),
-    kind_of(&["people"], &["project manager", "project director"]),
-    kind_of(&["people"], &["site manager", "construction manager", "site agent", "site superintendent"]),
-    kind_of(&["people"], &["site engineer", "resident engineer"]),
-    kind_of(&["people"], &["contract manager", "contracts manager", "account manager"]),
-    kind_of(&["people", "hse"], &["hse manager", "hse officer", "hse adviser", "hse advisor", "hse supervisor", "safety manager", "safety officer", "safety adviser", "safety advisor", "safety supervisor", "health and safety manager", "health and safety officer"]),
-    kind_of(&["people"], &["quality manager", "qa manager", "qc manager", "qa qc manager", "quality assurance manager", "quality control manager"]),
-    kind_of(&["people"], &["planning engineer", "planner"]),
-    kind_of(&["people"], &["design manager", "lead designer", "design lead"]),
+    person_kind(&["people"], &["project manager", "project director"]),
+    person_kind(&["people"], &["site manager", "construction manager", "site agent", "site superintendent"]),
+    person_kind(&["people"], &["site engineer", "resident engineer"]),
+    person_kind(&["people"], &["contract manager", "contracts manager", "account manager"]),
+    person_kind(&["people", "hse"], &["hse manager", "hse officer", "hse adviser", "hse advisor", "hse supervisor", "safety manager", "safety officer", "safety adviser", "safety advisor", "safety supervisor", "health and safety manager", "health and safety officer"]),
+    person_kind(&["people"], &["quality manager", "qa manager", "qc manager", "qa qc manager", "quality assurance manager", "quality control manager"]),
+    person_kind(&["people"], &["planning engineer", "planner"]),
+    person_kind(&["people"], &["design manager", "lead designer", "design lead"]),
     topic(&["train", "teach", "instruct", "training course", "induction", "familiarisation", "knowledge transfer"]),
-    detail(&["people", "person", "personnel", "staff", "employee", "worker", "workforce", "labour", "crew", "manpower", "team"]),
+    detail(&["people", "person", "personnel", "staff", "employee", "worker", "workforce", "labour", "crew", "manpower", "team", "operator", "opérateur"]),
+    detail(&["full time", "dedicated", "temps plein", "dédié"]),
     subject(&["organisation chart", "organization chart", "organisational chart", "org chart", "organogram", "organisation structure", "reporting structure"]),
-    kind_of(&["people"], &["apprentice", "apprenticeship", "trainee", "intern"]),
+    person_kind(&["people"], &["apprentice", "apprenticeship", "trainee", "intern"]),
     topic(&["employ", "hire", "recruit", "take on"]),
     subject(&["expatriate", "visa", "immigration", "foreign worker"]),
 
@@ -225,6 +242,7 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     subject(&["material certificate", "mill certificate", "material test certificate", "material traceability"]),
     subject(&["manufacturer authorisation", "authorised dealer", "authorised distributor"]),
     topic(&["manufacturer", "maker", "producer", "oem"]),
+    kind_of(&["manufacturer"], &["approved manufacturer", "approved manufacturers list", "approved vendor", "approved vendor list", "named manufacturer", "aml", "avl", "fabricant agréé", "fournisseur agréé"]),
     topic(&["inspect", "check", "examine"]),
 
     // Engineering, construction and handover.
@@ -244,7 +262,7 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     subject(&["spare part", "spare", "replacement part"]),
     topic(&["generator", "standby generator", "standby power", "emergency power", "backup power", "back up power", "ups"]),
     topic(&["outage", "shutdown", "shut down", "switch off", "power failure", "power cut", "mains failure", "blackout", "isolation"]),
-    topic(&["wheelchair", "disabled", "disability", "disabled access", "wheelchair access"]),
+    subject(&["wheelchair", "disabled", "disability", "disabled access", "wheelchair access"]),
     topic(&["horizontal directional drilling", "hdd", "directional drilling", "trenchless"]),
     topic(&["pressure safety valve", "safety valve", "relief valve", "pressure relief valve", "psv", "prv"]),
     topic(&["pipe", "piping", "pipework", "line pipe"]),
@@ -258,7 +276,8 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     // Everyday words for the same idea.
     topic(&["notice", "advance notice", "prior notice", "in advance", "beforehand", "notice period", "préavis"]),
     topic(&["existing", "existant", "existante"]),
-    subject(&["service life", "design life", "working life", "useful life", "operating life", "durée de vie"]),
+    subject(&["service life", "design life", "working life", "useful life", "operating life", "lifespan", "expected life", "designed to last", "durée de vie"]),
+    topic(&["equipment", "plant", "machinery", "apparatus", "kit", "équipement", "matériel"]),
     subject(&["mechanical and electrical", "electromechanical", "electrical plant", "electrical equipment", "mechanical plant", "électromécanique"]),
     topic(&["procure", "purchase", "buy", "acquérir"]),
     topic(&["record", "log", "enter"]),
@@ -280,6 +299,11 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     detail(&[QUANTITY, "how much", "how big", "how large", "what size", "what amount", "what percentage", "what share", "what proportion", "percent", "per cent", "amount", "size", "number", "value", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "twelve", "fifteen", "twenty", "thirty", "forty", "fifty", "hundred", "million"]),
     detail(&["how long", "how soon", "how quickly", "how fast", "how early", "by when", "when", "what date", "hour", "day", "week", "month", "year", "date", "calendar"]),
     detail(&["deadline", "closing date", "closing time", "due date", "submission date", "submission deadline", "cut off", "cutoff"]),
+    unit(&["kilowatt hour", "kwh"]),
+    unit(&["megawatt", "mw"]),
+    unit(&["kilovolt", "kv"]),
+    unit(&["kilometre", "kilometer", "km"]),
+    unit(&["megapascal", "mpa"]),
     detail(&["standard", "code of practice", "specification", "in accordance with", "comply with", "iso", "iec", "api", "asme", "astm", "bs", "en", "ansi", "ieee", "nfpa"]),
 ];
 

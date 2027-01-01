@@ -10,12 +10,12 @@
 //!    evidence. The domain refuses a "met" without unexpired evidence, so "met" is earned here
 //!    exactly as it is in the product. Evidence for a requirement the engine did not extract has
 //!    nowhere to go and is not attached.
-//! 5. Each golden question is asked in the asker's own words through `answer`, on `asked_on`.
+//! 5. Each golden question is asked in the asker's own words through `answer_with_embedder`, on `asked_on`.
 
 use std::collections::BTreeMap;
 
 use jiff::tz::TimeZone;
-use kotev_app::ports::{ParsedDocument, TextGenerator};
+use kotev_app::ports::{Embedder, ParsedDocument, TextGenerator};
 use kotev_domain::DomainError;
 use kotev_domain::event::{
     DeadlineConfirmed, DocumentAdded, EventBody, ManifestEntry, ManifestPublished, SectionSeed, TenderCreated,
@@ -25,7 +25,7 @@ use kotev_domain::org::Department;
 use kotev_domain::tender::{DocKind, EvidenceForm, EvidenceRef, ReadabilityReport, RequirementStatus, Sha256Hex};
 use kotev_domain::time::UtcMillis;
 use kotev_sectionalizer::{
-    ExtractError, Question, answer, diff_addendum, draft_tender_record, extract, scan, scan_addendum,
+    ExtractError, Question, answer_with_embedder, diff_addendum, draft_tender_record, extract, scan, scan_addendum,
 };
 use kotev_testkit::World;
 use kotev_testkit::fakes::SeqIds;
@@ -53,6 +53,15 @@ pub enum RunError {
 /// runs, and is what CI measures until a local model runs there. A real `TextGenerator` plugs in
 /// here unchanged.
 pub fn run_tender(golden: &GoldenTender, model: Option<&dyn TextGenerator>) -> Result<Observed, RunError> {
+    run_tender_with_embedder(golden, model, None)
+}
+
+/// Runs `golden` with an optional local embedder for gated semantic question fallback.
+pub fn run_tender_with_embedder(
+    golden: &GoldenTender,
+    model: Option<&dyn TextGenerator>,
+    embedder: Option<&dyn Embedder>,
+) -> Result<Observed, RunError> {
     let mut world = World::new();
     world.now = morning_of(golden.received_on)?;
     let sections = create_tender(&mut world)?;
@@ -139,7 +148,7 @@ pub fn run_tender(golden: &GoldenTender, model: Option<&dyn TextGenerator>) -> R
         .questions
         .iter()
         .map(|q| {
-            let reply = answer(&state, Question::Text(&q.ask), golden.asked_on);
+            let reply = answer_with_embedder(&state, Question::Text(&q.ask), golden.asked_on, embedder);
             Asked {
                 status: match reply.status {
                     kotev_sectionalizer::AnswerStatus::Met => Status::Met,

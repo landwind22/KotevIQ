@@ -72,14 +72,18 @@ What works today, and what does not:
   in-memory Sia simulation (`KOTEV_STORE=sia-sim`), and production Sia `S3d` / `renterd` gateway
   storage (`KOTEV_STORE=sia` / `sia-s3d`, [ADR-0056](docs/adr/ADR-0056-decentralized-work-pack-blob-storage-via-sia-sdk-behind-workpack-api.md),
   [ADR-0058](docs/adr/ADR-0058-milestones-1-to-4-pilot-wiring-security-eval-and-sia-ga-hardening.md)).
-- **Evaluation harness progress (`eval/README.md`).** On the three synthetic tenders (keyword
-  fallback, no model), mandatory recall is **100%** (`108/108`), `23/23` decoys are answered
-  `"not found"`, and there are `0` confident wrong `"met"` answers. Overall synthetic answer
-  accuracy is **`93.8%` (`76/81`)**, while `t03` remains below its 90% per-tender target at
-  **`80.8%` (`21/26`, exit `1`)**, and two external open-access World Bank tenders (EN/FR, outside
-  git) score **`84.4%` (`27/32`)** answers and **`97.0%` (`32/33`)** mandatory recall (exit `1`,
+- **Evaluation harness progress (`eval/README.md`).** On the three synthetic tenders, mandatory
+  recall is **100%** (`108/108`), `23/23` decoys are answered `"not found"`, and there are `0`
+  confident wrong `"met"` answers. Without a model, overall synthetic answer accuracy is
+  **`95.1%` (`77/81`)** (`t03` at **`84.6%` (`22/26`)**, exit `1`). With the stateless,
+  gate-protected local `bge-m3-q8_0.gguf` fallback (`--embed-url`), all 5 synthetic repeats pass
+  at **`97.5%` (`79/81`)** with `t03` at **`92.3%` (`24/26`, exit `0`)** and `0` new leaks on the
+  60-decoy check (`57/60`). Two external open-access World Bank tenders (EN/FR, outside git, prior
+  zero-model run) score **`84.4%` (`27/32`)** answers and **`97.0%` (`32/33`)** mandatory recall
+  (exit `1`,
   [ADR-0061](docs/adr/ADR-0061-match-a-question-to-its-clause-by-concept-and-word-root-and-leave-embeddings-out.md),
-  [ADR-0099](docs/adr/ADR-0099-rotated-binary-codes-continuous-cpu-pacing-telemetry-and-linear-pii.md)).
+  [ADR-0099](docs/adr/ADR-0099-rotated-binary-codes-continuous-cpu-pacing-telemetry-and-linear-pii.md),
+  [ADR-0100](docs/adr/ADR-0100-gated-hybrid-question-matching-and-degraded-scan-ocr-verification.md)).
   Live local CPU runs with `Qwen3-8B-Q4_K_M.gguf` and `bge-m3-q8_0.gguf`, rotated short-code
   benchmarks, and the live-verified standards matrix are documented in `eval/README.md`,
   `docs/MODEL_CARD.md`, and

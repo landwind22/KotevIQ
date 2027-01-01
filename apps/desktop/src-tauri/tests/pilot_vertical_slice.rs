@@ -63,6 +63,65 @@ fn c_11_department_lead_cannot_open_operations_overview_or_interrogate_other_dep
 }
 
 #[test]
+fn c_11_hybrid_embedder_never_receives_other_departments_clauses() {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+
+    let team = Team::enrolled();
+    let wp = open_tender(&team);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let captured = Arc::new(Mutex::new(Vec::<String>::new()));
+    let captured_srv = Arc::clone(&captured);
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut raw = Vec::new();
+        let mut buf = [0_u8; 4096];
+        let header_end = loop {
+            let n = stream.read(&mut buf).unwrap();
+            assert!(n > 0, "unexpected EOF reading embedding request");
+            raw.extend_from_slice(&buf[..n]);
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let headers = String::from_utf8_lossy(&raw[..header_end]).to_ascii_lowercase();
+        let content_len: usize =
+            headers.lines().find_map(|line| line.strip_prefix("content-length:")).unwrap().trim().parse().unwrap();
+        while raw.len() < header_end + content_len {
+            let n = stream.read(&mut buf).unwrap();
+            assert!(n > 0, "unexpected EOF reading embedding body");
+            raw.extend_from_slice(&buf[..n]);
+        }
+        let body = String::from_utf8(raw[header_end..header_end + content_len].to_vec()).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let count = parsed["input"].as_array().unwrap().len();
+        captured_srv.lock().unwrap().push(body);
+        let data: Vec<_> =
+            (0..count).map(|index| serde_json::json!({"index": index, "embedding": [1.0, 0.0]})).collect();
+        let reply = serde_json::json!({ "data": data }).to_string();
+        let http = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            reply.len(),
+            reply
+        );
+        stream.write_all(http.as_bytes()).unwrap();
+    });
+
+    team.hse_lead.app().attach_mode_a(None, None, Some(format!("http://{addr}")), "c11-test-key".to_owned());
+    let _ = team.hse_lead.app().interrogate_tender_view(wp, "Who supervises workplace precautions?").unwrap();
+    server.join().unwrap();
+
+    let bodies = captured.lock().unwrap();
+    assert_eq!(bodies.len(), 1);
+    let lowered = bodies[0].to_ascii_lowercase();
+    assert!(lowered.contains("iso 45001"), "expected HSE clause in request body: {lowered}");
+    assert!(!lowered.contains("naira"), "Finance clause leaked to embedder: {lowered}");
+    assert!(!lowered.contains("bid security"), "Finance clause leaked to embedder: {lowered}");
+}
+
+#[test]
 fn e_03_addendum_intake_diffs_clauses_and_raises_n_08() {
     let team = Team::enrolled();
     let wp = open_tender(&team);

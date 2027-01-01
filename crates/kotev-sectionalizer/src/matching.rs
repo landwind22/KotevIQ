@@ -9,10 +9,10 @@
 //!
 //! - every number and unknown acronym of the question, because an ISO 14001 clause does not answer
 //!   a question about ISO 27001;
-//! - every particular thing the first part of the question names ([`Role::Subject`]), because a bid
-//!   bond clause does not answer a question about a performance bond;
-//! - no other kind of a document that both name, when the vocabulary knows neither kind ("a lifting
-//!   certificate" against "a calibration certificate").
+//! - every particular thing the first part of the question names ([`Role::Subject`]) and every
+//!   physical unit ([`Role::Unit`]);
+//! - no other kind of a document that both name, including document nouns inside multi-word
+//!   concepts ("a lifting certificate" against "a calibration certificate").
 //!
 //! A term that few clauses hold weighs more than one that many hold. A particular thing weighs twice
 //! an ordinary term, and what the asker wants to know about it ("how long") or an everyday word
@@ -25,10 +25,14 @@
 //!
 //! Only a question whose every content word stands in the clause is matched at high confidence. A
 //! match that rests on a synonym or a word root is always low, and so marked for review.
+//!
+//! When rules return `None` and a local embedder is supplied, the fallback ranks only clauses that
+//! already pass every hard refusal gate above and accepts a winner solely at low confidence.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::LazyLock;
 
+use kotev_app::ports::Embedder;
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::{Confidence, Requirement};
 
@@ -51,6 +55,11 @@ const QUALIFYING: f64 = 0.5;
 const PHRASE_REACH: usize = 2;
 /// How many words without meaning may stand between two words of a vocabulary phrase.
 const MAX_GAP: usize = 3;
+const SEMANTIC_MIN_SCORE: f64 = 0.62;
+const SEMANTIC_MIN_MARGIN: f64 = 0.06;
+const SEMANTIC_LOOK_ALIKE_WINDOW: f64 = 0.10;
+const MAX_EMBED_TEXTS: usize = 8;
+const MAX_EMBED_BYTES: usize = 6_000;
 
 /// Acronyms that name the tender itself.
 const FRAMING_ACRONYMS: &[&str] = &["rfp", "itt", "rfq", "itb"];
@@ -259,8 +268,7 @@ struct AskedTerm {
 struct Asked {
     /// Each term once.
     terms: Vec<AskedTerm>,
-    /// The particular things the first part of the question names.
-    subjects: Vec<Term>,
+    required_terms: Vec<Term>,
     /// Numbers, and acronyms the vocabulary does not know, in lowercase.
     exact: Vec<String>,
     sequence: Vec<Option<Term>>,
@@ -272,7 +280,7 @@ fn read_question(question: &str) -> Asked {
     let units = read_units(&text);
     let mut asked = Asked {
         terms: Vec::new(),
-        subjects: Vec::new(),
+        required_terms: Vec::new(),
         exact: Vec::new(),
         sequence: Vec::new(),
         content: content_words(question).into_iter().collect(),
@@ -297,10 +305,10 @@ fn read_question(question: &str) -> Asked {
                     words: span.iter().filter(|w| !w.is_light()).map(|w| Term::Root(w.root.clone())).collect(),
                 }),
             }
-            if role == Role::Subject && first_part {
-                asked.subjects.push(term.clone());
+            if (role == Role::Subject && first_part) || role == Role::Unit {
+                asked.required_terms.push(term.clone());
             }
-            named |= role != Role::Detail;
+            named |= !role.is_detail();
         }
         // "PPE" may be spelt out in the clause. A number may not be missing from it: a clause that
         // asks for some safety management system does not say that ISO 45001 is held.
@@ -319,14 +327,15 @@ fn read_question(question: &str) -> Asked {
 
 struct Clause<'s> {
     req: &'s Requirement,
-    /// Every concept the clause names, with the wider ones, and every word root.
     holds: BTreeSet<Term>,
+    literal_roots: BTreeSet<Term>,
+    compound_doc_kinds: BTreeMap<String, BTreeSet<Term>>,
     words: Vec<String>,
     content: BTreeSet<String>,
     sequence: Vec<Option<Term>>,
 }
 
-fn insert_ocr_joined_terms(text: &[Word], holds: &mut BTreeSet<Term>) {
+fn insert_ocr_joined_terms(text: &[Word], holds: &mut BTreeSet<Term>, literal_roots: &mut BTreeSet<Term>) {
     for pair in text.windows(2) {
         if !pair[0].ends_part
             && !pair[0].is_light()
@@ -337,6 +346,7 @@ fn insert_ocr_joined_terms(text: &[Word], holds: &mut BTreeSet<Term>) {
             let joined = format!("{}{}", pair[0].lower, pair[1].lower);
             if joined.chars().count() >= 6 {
                 let r = root(&joined);
+                literal_roots.insert(Term::Root(r.clone()));
                 holds.insert(Term::Root(r.clone()));
                 if let Some(phrases) = VOCABULARY.by_first.get(&r) {
                     for phrase in phrases.iter().filter(|p| p.roots.len() == 1 && p.roots[0] == r) {
@@ -354,7 +364,28 @@ fn insert_ocr_joined_terms(text: &[Word], holds: &mut BTreeSet<Term>) {
 fn read_clause(req: &Requirement) -> Clause<'_> {
     let quote = req.quote.as_str();
     let text = read_words(quote);
-    let sequence: Vec<Option<Term>> = read_units(&text).into_iter().map(|unit| unit.term).collect();
+    let units = read_units(&text);
+    let mut compound_kind_words = BTreeSet::new();
+    let mut compound_doc_kinds: BTreeMap<String, BTreeSet<Term>> = BTreeMap::new();
+    for unit in &units {
+        if let Some(Term::Concept(at)) = unit.term
+            && unit.to - unit.from > 1
+            && let Some(concept) = CONCEPTS.get(at)
+        {
+            if !concept.broader.is_empty() {
+                let stop = if concept.keep_head { unit.to.saturating_sub(1) } else { unit.to };
+                compound_kind_words.extend(unit.from..stop);
+            }
+            if !concept.keep_head {
+                for word in text.get(unit.from..unit.to).unwrap_or_default() {
+                    if is_document_noun(&word.lower) {
+                        compound_doc_kinds.entry(word.root.clone()).or_default().insert(Term::Concept(at));
+                    }
+                }
+            }
+        }
+    }
+    let sequence: Vec<Option<Term>> = units.into_iter().map(|unit| unit.term).collect();
     let mut holds: BTreeSet<Term> = sequence.iter().flatten().cloned().collect();
     let wider = holds.iter().filter_map(|term| match term {
         Term::Concept(at) => VOCABULARY.broader.get(*at),
@@ -362,8 +393,14 @@ fn read_clause(req: &Requirement) -> Clause<'_> {
     });
     let wider: Vec<Term> = wider.flatten().map(|at| Term::Concept(*at)).collect();
     holds.extend(wider);
-    holds.extend(text.iter().map(|word| Term::Root(word.root.clone())));
-    insert_ocr_joined_terms(&text, &mut holds);
+    let mut literal_roots: BTreeSet<Term> = text.iter().map(|word| Term::Root(word.root.clone())).collect();
+    holds.extend(
+        text.iter()
+            .enumerate()
+            .filter(|(idx, _)| !compound_kind_words.contains(idx))
+            .map(|(_, word)| Term::Root(word.root.clone())),
+    );
+    insert_ocr_joined_terms(&text, &mut holds, &mut literal_roots);
     // The requirement's own flags answer "are we thrown out without it?" and "is it optional?".
     let known = [(REJECTED, req.pass_fail), (OPTIONAL, !req.mandatory), (QUANTITY, states_a_number(&text))];
     holds.extend(
@@ -372,6 +409,8 @@ fn read_clause(req: &Requirement) -> Clause<'_> {
     Clause {
         req,
         holds,
+        literal_roots,
+        compound_doc_kinds,
         words: text.into_iter().map(|word| word.lower).collect(),
         content: content_words(quote).into_iter().collect(),
         sequence,
@@ -386,7 +425,7 @@ fn kinds_of<'t>(sequence: &'t [Option<Term>], document: &Term) -> BTreeSet<&'t T
         let before = sequence.get(..at).unwrap_or_default().iter().rev().take(3);
         kinds.extend(before.map_while(Option::as_ref).take_while(|term| match term {
             Term::Root(word) => !word.chars().any(|c| c.is_ascii_digit()),
-            Term::Concept(_) => term.role() != Role::Detail,
+            Term::Concept(_) => !term.role().is_detail(),
         }));
     }
     kinds
@@ -400,13 +439,35 @@ fn other_kind(asked: &Asked, clause: &Clause<'_>) -> bool {
         let Term::Root(word) = term else {
             return false;
         };
-        if !clause.holds.contains(term) || !DOCUMENT_ROOTS.contains(word) {
+        if !DOCUMENT_ROOTS.contains(word) {
+            return false;
+        }
+        let compound_named = clause.compound_doc_kinds.get(word);
+        if !clause.holds.contains(term) && compound_named.is_none() {
             return false;
         }
         let wanted = kinds_of(&asked.sequence, term);
-        let named = kinds_of(&clause.sequence, term);
+        let mut named = kinds_of(&clause.sequence, term);
+        if let Some(extra) = compound_named {
+            named.extend(extra.iter());
+        }
         !wanted.iter().all(|kind| clause.holds.contains(*kind)) && !named.iter().all(|kind| wanted.contains(*kind))
     })
+}
+
+fn is_document_noun(word: &str) -> bool {
+    if DOCUMENT_NOUNS.contains(&word) {
+        return true;
+    }
+    if let Some(base) = word.strip_suffix("ies")
+        && word.len() > 4
+        && DOCUMENT_NOUNS.contains(&format!("{base}y").as_str())
+    {
+        return true;
+    }
+    word.strip_suffix('s')
+        .filter(|_| word.len() > 3 && !word.ends_with("ss"))
+        .is_some_and(|singular| DOCUMENT_NOUNS.contains(&singular))
 }
 
 static DOCUMENT_ROOTS: LazyLock<BTreeSet<String>> =
@@ -420,7 +481,7 @@ fn shared_phrases(asked: &[Option<Term>], clause: &[Option<Term>]) -> usize {
     let clause: Vec<&Term> = clause.iter().flatten().collect();
     asked
         .windows(2)
-        .filter(|pair| pair.iter().all(|term| term.role() != Role::Detail))
+        .filter(|pair| pair.iter().all(|term| !term.role().is_detail()))
         .filter(|pair| {
             clause.iter().enumerate().any(|(at, term)| {
                 *term == pair[0] && clause.iter().skip(at + 1).take(PHRASE_REACH).any(|next| *next == pair[1])
@@ -442,6 +503,118 @@ fn count(n: usize) -> f64 {
     f64::from(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
+fn passes_hard_gates(asked: &Asked, clause: &Clause<'_>) -> bool {
+    asked.exact.iter().all(|word| clause.words.contains(word))
+        && asked.required_terms.iter().all(|required| clause.holds.contains(required))
+        && !other_kind(asked, clause)
+}
+
+fn cosine_similarity(a: &[f32], b: &[f32]) -> Option<f64> {
+    if a.len() != b.len() || a.is_empty() {
+        return None;
+    }
+    let (mut dot, mut norm_a, mut norm_b) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (&x, &y) in a.iter().zip(b) {
+        let (xf, yf) = (f64::from(x), f64::from(y));
+        dot += xf * yf;
+        norm_a += xf * xf;
+        norm_b += yf * yf;
+    }
+    if norm_a <= 0.0 || norm_b <= 0.0 {
+        return None;
+    }
+    let sim = dot / (norm_a.sqrt() * norm_b.sqrt());
+    sim.is_finite().then_some(sim)
+}
+
+fn embed_in_batches(embedder: &dyn Embedder, texts: &[&str]) -> Option<Vec<Vec<f32>>> {
+    let mut all: Vec<Vec<f32>> = Vec::with_capacity(texts.len());
+    let mut expected_dim: Option<usize> = None;
+    let mut start = 0;
+    while start < texts.len() {
+        let mut end = start;
+        let mut bytes = 0_usize;
+        while end < texts.len() && end - start < MAX_EMBED_TEXTS {
+            let len = texts.get(end)?.len();
+            if end > start && bytes.saturating_add(len) > MAX_EMBED_BYTES {
+                break;
+            }
+            bytes = bytes.saturating_add(len);
+            end += 1;
+        }
+        let batch = texts.get(start..end)?;
+        let vectors = embedder.embed(batch).ok()?;
+        if vectors.len() != batch.len() {
+            return None;
+        }
+        for vec in &vectors {
+            if vec.is_empty() || !vec.iter().all(|v| v.is_finite()) {
+                return None;
+            }
+            match expected_dim {
+                None => expected_dim = Some(vec.len()),
+                Some(dim) if vec.len() != dim => return None,
+                Some(_) => {}
+            }
+        }
+        all.extend(vectors);
+        start = end;
+    }
+    Some(all)
+}
+
+fn semantic_match<'s>(
+    state: &'s TenderState,
+    question: &str,
+    embedder: &dyn Embedder,
+) -> Option<(&'s Requirement, Confidence)> {
+    let asked = read_question(question);
+    if asked.terms.is_empty() {
+        return None;
+    }
+    let clauses: Vec<Clause<'_>> = state
+        .requirements
+        .values()
+        .filter(|req| req.is_live())
+        .map(read_clause)
+        .filter(|clause| passes_hard_gates(&asked, clause))
+        .collect();
+    if clauses.is_empty() {
+        return None;
+    }
+    let mut texts: Vec<&str> = Vec::with_capacity(clauses.len() + 1);
+    texts.push(question);
+    texts.extend(clauses.iter().map(|clause| clause.req.quote.as_str()));
+    let vectors = embed_in_batches(embedder, &texts)?;
+    let (question_vec, clause_vecs) = vectors.split_first()?;
+    let mut ranked: Vec<(&Clause<'_>, f64)> = clauses
+        .iter()
+        .zip(clause_vecs)
+        .map(|(clause, vec)| Some((clause, cosine_similarity(question_vec, vec)?)))
+        .collect::<Option<Vec<_>>>()?;
+    ranked.sort_by(|(a, sim_a), (b, sim_b)| {
+        sim_b.total_cmp(sim_a).then(a.req.page.cmp(&b.req.page)).then(a.req.req_id.cmp(&b.req.req_id))
+    });
+    let (best, best_sim) = *ranked.first()?;
+    if best_sim < SEMANTIC_MIN_SCORE {
+        return None;
+    }
+    if let Some((_, runner_up_sim)) = ranked.get(1)
+        && best_sim - runner_up_sim < SEMANTIC_MIN_MARGIN
+    {
+        return None;
+    }
+    if ranked
+        .iter()
+        .skip(1)
+        .take_while(|(_, sim)| best_sim - sim <= SEMANTIC_LOOK_ALIKE_WINDOW)
+        .any(|(rival, _)| look_alike(best, rival))
+    {
+        return None;
+    }
+    Some((best.req, Confidence::Low))
+}
+
 /// The clause the question is about, if the rules can tell, and how sure they are.
 pub(crate) fn best_match<'s>(state: &'s TenderState, question: &str) -> Option<(&'s Requirement, Confidence)> {
     let asked = read_question(question);
@@ -458,13 +631,11 @@ pub(crate) fn best_match<'s>(state: &'s TenderState, question: &str) -> Option<(
     let whole: f64 = weights.iter().map(|(_, weight)| weight).sum();
     let mut scored: Vec<(&Clause<'_>, f64, usize)> = clauses
         .iter()
-        .filter(|clause| asked.exact.iter().all(|word| clause.words.contains(word)))
-        .filter(|clause| asked.subjects.iter().all(|subject| clause.holds.contains(subject)))
-        .filter(|clause| !other_kind(&asked, clause))
+        .filter(|clause| passes_hard_gates(&asked, clause))
         .filter_map(|clause| {
             let held = || weights.iter().filter(|(asked, _)| clause.holds.contains(&asked.term));
             let share = held().map(|(_, weight)| weight).sum::<f64>() / whole;
-            let about_it = held().any(|(asked, _)| asked.term.role() != Role::Detail);
+            let about_it = held().any(|(asked, _)| !asked.term.role().is_detail());
             (about_it && share - MIN_COVERAGE > ROUNDING)
                 .then(|| (clause, share, shared_phrases(&asked.sequence, &clause.sequence)))
         })
@@ -500,7 +671,7 @@ pub(crate) fn best_match<'s>(state: &'s TenderState, question: &str) -> Option<(
             .terms
             .iter()
             .filter(|a| clause.holds.contains(&a.term))
-            .all(|a| a.words.iter().all(|w| clause.holds.contains(w)))
+            .all(|a| a.words.iter().all(|w| clause.literal_roots.contains(w)))
     };
     if (!own_words(best) && (!rivals.is_empty() || close_rivals.iter().any(|rival| own_words(rival))))
         || rivals.iter().any(|rival| look_alike(best, rival) || !own_words(rival))
@@ -509,6 +680,14 @@ pub(crate) fn best_match<'s>(state: &'s TenderState, question: &str) -> Option<(
     }
     let certain = close_rivals.is_empty() && asked.content.is_subset(&best.content);
     Some((best.req, if certain { Confidence::High } else { Confidence::Low }))
+}
+
+pub(crate) fn best_match_with_embedder<'s>(
+    state: &'s TenderState,
+    question: &str,
+    embedder: Option<&dyn Embedder>,
+) -> Option<(&'s Requirement, Confidence)> {
+    best_match(state, question).or_else(|| embedder.and_then(|e| semantic_match(state, question, e)))
 }
 
 #[cfg(test)]

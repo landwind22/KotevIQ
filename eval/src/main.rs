@@ -1,4 +1,4 @@
-//! `kotev-eval --set smoke|full [--report <file.json>] [--golden <dir>] [--llama-url <http://127.0.0.1:PORT>] [--llama-timeout-secs <N>] [--verify-model <file.gguf>]`
+//! `kotev-eval --set smoke|full [--report <file.json>] [--golden <dir>] [--llama-url <http://127.0.0.1:PORT>] [--embed-url <http://127.0.0.1:PORT>] [--llama-timeout-secs <N>] [--verify-model <file.gguf>]`
 //!
 //! Runs a golden set through the engine, prints a table per tender and overall, writes the JSON
 //! report when asked, and exits 0 when every target is met, 1 when one is missed, and 2 when the
@@ -15,12 +15,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use kotev_ai::{API_KEY_ENV, ApiKey, LlamaClient, ModelRole, Tier, model_for, verify_model};
-use kotev_app::ports::{GenerationRequest, PortResult, TextGenerator};
+use kotev_app::ports::{Embedder, GenerationRequest, PortResult, TextGenerator};
 use kotev_eval::golden::Set;
 use kotev_eval::score::{MissReason, Ratio, Scores, Target, TenderScore};
-use kotev_eval::{Report, evaluate};
+use kotev_eval::{Report, evaluate_with_embedder};
 
-const USAGE: &str = "usage: kotev-eval --set smoke|full [--report <file.json>] [--golden <dir>] [--llama-url <http://127.0.0.1:PORT>] [--llama-timeout-secs <N>] [--verify-model <file.gguf>]";
+const USAGE: &str = "usage: kotev-eval --set smoke|full [--report <file.json>] [--golden <dir>] [--llama-url <http://127.0.0.1:PORT>] [--embed-url <http://127.0.0.1:PORT>] [--llama-timeout-secs <N>] [--verify-model <file.gguf>]";
 const DEFAULT_LLAMA_TIMEOUT_SECS: u64 = 60;
 
 struct Args {
@@ -28,12 +28,14 @@ struct Args {
     report: Option<PathBuf>,
     golden: PathBuf,
     llama_url: Option<String>,
+    embed_url: Option<String>,
     llama_timeout_secs: u64,
     verify_model: Option<PathBuf>,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
-    let (mut set, mut report, mut golden, mut llama_url, mut verify_model) = (None, None, None, None, None);
+    let (mut set, mut report, mut golden, mut llama_url, mut embed_url, mut verify_model) =
+        (None, None, None, None, None, None);
     let mut llama_timeout_secs = DEFAULT_LLAMA_TIMEOUT_SECS;
     while let Some(flag) = args.next() {
         let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
@@ -48,6 +50,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--report" => report = Some(PathBuf::from(value)),
             "--golden" => golden = Some(PathBuf::from(value)),
             "--llama-url" => llama_url = Some(value),
+            "--embed-url" => embed_url = Some(value),
             "--verify-model" => verify_model = Some(PathBuf::from(value)),
             "--llama-timeout-secs" => {
                 let parsed: u64 =
@@ -65,6 +68,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         report,
         golden: golden.unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/golden"))),
         llama_url,
+        embed_url,
         llama_timeout_secs,
         verify_model,
     })
@@ -108,12 +112,49 @@ impl<G: TextGenerator> TextGenerator for CountingGenerator<G> {
     }
 }
 
-fn build_model(url: &str, timeout_secs: u64) -> Result<CountingGenerator<LlamaClient>, String> {
-    let raw_key =
-        std::env::var(API_KEY_ENV).map_err(|_| format!("{API_KEY_ENV} must be set when using --llama-url"))?;
+struct CountingEmbedder<E> {
+    inner: E,
+    calls: AtomicU64,
+    ok: AtomicU64,
+    errors: AtomicU64,
+    texts: AtomicU64,
+    total_ms: AtomicU64,
+}
+
+impl<E> CountingEmbedder<E> {
+    const fn new(inner: E) -> Self {
+        Self {
+            inner,
+            calls: AtomicU64::new(0),
+            ok: AtomicU64::new(0),
+            errors: AtomicU64::new(0),
+            texts: AtomicU64::new(0),
+            total_ms: AtomicU64::new(0),
+        }
+    }
+}
+
+impl<E: Embedder> Embedder for CountingEmbedder<E> {
+    fn embed(&self, texts: &[&str]) -> PortResult<Vec<Vec<f32>>> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        self.texts.fetch_add(u64::try_from(texts.len()).unwrap_or(u64::MAX), Ordering::Relaxed);
+        let started = Instant::now();
+        let outcome = self.inner.embed(texts);
+        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.total_ms.fetch_add(elapsed_ms, Ordering::Relaxed);
+        if outcome.is_ok() {
+            self.ok.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.errors.fetch_add(1, Ordering::Relaxed);
+        }
+        outcome
+    }
+}
+
+fn build_client(url: &str, flag: &str, timeout_secs: u64) -> Result<LlamaClient, String> {
+    let raw_key = std::env::var(API_KEY_ENV).map_err(|_| format!("{API_KEY_ENV} must be set when using {flag}"))?;
     let key = ApiKey::new(raw_key).map_err(|error| error.to_string())?;
-    let client = LlamaClient::new(url, key, Duration::from_secs(timeout_secs)).map_err(|error| error.to_string())?;
-    Ok(CountingGenerator::new(client))
+    LlamaClient::new(url, key, Duration::from_secs(timeout_secs)).map_err(|error| error.to_string())
 }
 
 fn main() -> ExitCode {
@@ -125,8 +166,18 @@ fn main() -> ExitCode {
         }
     };
     let model = match args.llama_url.as_deref() {
-        Some(url) => match build_model(url, args.llama_timeout_secs) {
-            Ok(client) => Some(client),
+        Some(url) => match build_client(url, "--llama-url", args.llama_timeout_secs) {
+            Ok(client) => Some(CountingGenerator::new(client)),
+            Err(problem) => {
+                eprintln!("{problem}");
+                return ExitCode::from(2);
+            }
+        },
+        None => None,
+    };
+    let embedder = match args.embed_url.as_deref() {
+        Some(url) => match build_client(url, "--embed-url", args.llama_timeout_secs) {
+            Ok(client) => Some(CountingEmbedder::new(client)),
             Err(problem) => {
                 eprintln!("{problem}");
                 return ExitCode::from(2);
@@ -145,18 +196,31 @@ fn main() -> ExitCode {
         }
     }
     let generator: Option<&dyn TextGenerator> = model.as_ref().map(|m| m as &dyn TextGenerator);
-    let report = match evaluate(&args.golden, args.set, generator) {
+    let emb: Option<&dyn Embedder> = embedder.as_ref().map(|e| e as &dyn Embedder);
+    let started = Instant::now();
+    let report = match evaluate_with_embedder(&args.golden, args.set, generator, emb) {
         Ok(report) => report,
         Err(error) => {
             eprintln!("{error}");
             return ExitCode::from(2);
         }
     };
+    let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     print_report(&report);
     if let Some(stats) = &model {
         println!(
             "kotev-eval: model calls={} ok={} errors={} total_ms={}",
             stats.calls.load(Ordering::Relaxed),
+            stats.ok.load(Ordering::Relaxed),
+            stats.errors.load(Ordering::Relaxed),
+            stats.total_ms.load(Ordering::Relaxed),
+        );
+    }
+    if let Some(stats) = &embedder {
+        println!(
+            "kotev-eval: embedder calls={} texts={} ok={} errors={} total_ms={} run_ms={elapsed_ms}",
+            stats.calls.load(Ordering::Relaxed),
+            stats.texts.load(Ordering::Relaxed),
             stats.ok.load(Ordering::Relaxed),
             stats.errors.load(Ordering::Relaxed),
             stats.total_ms.load(Ordering::Relaxed),

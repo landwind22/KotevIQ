@@ -1,4 +1,4 @@
-//! CLI tests for `kotev-eval --llama-url` loopback enforcement and request counting.
+//! CLI tests for `kotev-eval --llama-url` and `--embed-url` loopback enforcement and request counting.
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "a panic in a test is a failed assertion")]
 
 use std::io::{Read as _, Write as _};
@@ -130,4 +130,23 @@ fn cli_refuses_malformed_llama_api_key_without_leaking_secret() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(!stderr.contains(secret) && !stdout.contains(secret), "secret leaked to output");
+}
+
+#[test]
+fn fr_71_cli_refuses_non_loopback_or_unkeyed_embed_url() {
+    let out = Command::new(eval_bin())
+        .args(["--set", "smoke", "--embed-url", "http://192.0.2.1:8080"])
+        .env("LLAMA_API_KEY", "test-session-key")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("loopback"));
+
+    let missing_key = Command::new(eval_bin())
+        .args(["--set", "smoke", "--embed-url", "http://127.0.0.1:18090"])
+        .env_remove("LLAMA_API_KEY")
+        .output()
+        .unwrap();
+    assert_eq!(missing_key.status.code(), Some(2), "stderr: {}", String::from_utf8_lossy(&missing_key.stderr));
+    assert!(String::from_utf8_lossy(&missing_key.stderr).contains("LLAMA_API_KEY"));
 }
