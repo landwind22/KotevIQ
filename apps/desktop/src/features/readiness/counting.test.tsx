@@ -362,15 +362,16 @@ describe("How the score is worked out", () => {
 
   it("fr_42_each_point_of_the_trend_says_what_moved_the_score", async () => {
     await renderApp({ path: READINESS });
-    const label = await screen.findByText("QA/QC and Core published");
+    const label = await screen.findByText("Compliance Rail snapshot #3");
     const point = label.closest("li")?.textContent;
     expect(point).toContain("from the work of the team");
     expect(point).toContain("from documents that expired");
     expect(point).toContain("because what counts has changed");
     expect(point).toContain("7 met, 2 in part, 3 open.");
-    expect(screen.getByText("Extraction complete").closest("li")?.textContent).toContain(
+    expect(screen.getByText("Compliance Rail snapshot #1").closest("li")?.textContent).toContain(
       "An earlier formula made this score.",
     );
+    expect(screen.getByText("Latest Compliance Rail pass")).toBeTruthy();
   });
 
   it("c_04_an_answer_without_its_document_counts_half", async () => {

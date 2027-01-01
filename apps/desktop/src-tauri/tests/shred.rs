@@ -585,9 +585,9 @@ fn holds(team: &Team, workpack_id: WorkpackId) -> Vec<bool> {
     team.pcs().iter().map(|pc| pc.app().holds_key(workpack_id, 1).unwrap()).collect()
 }
 
-fn warnings(team: &Team, workpack_id: WorkpackId) -> Vec<String> {
+fn warnings(team: &Team, workpack_id: WorkpackId) -> Vec<kotev_desktop::alert_detail::AlertDetail> {
     let alerts = team.authority.app().operations_overview(workpack_id).unwrap().in_app_alerts;
-    alerts.into_iter().filter(|alert| alert.code == "N-18").map(|alert| alert.summary).collect()
+    alerts.into_iter().filter(|alert| alert.code == "N-18").map(|alert| alert.detail).collect()
 }
 
 /// Nobody asks for anything here: the open windows warn, ask, confirm and delete.
@@ -602,11 +602,19 @@ fn fr_23_the_window_warns_for_a_week_and_then_deletes_a_closed_tender_on_every_p
 
     team.set_clocks("2027-04-20T09:00:00Z");
     pass_each(&team);
-    assert_eq!(warnings(&team, workpack_id), Vec::<String>::new(), "more than a week is left");
+    assert!(warnings(&team, workpack_id).is_empty(), "more than a week is left");
     team.set_clocks("2027-04-25T11:00:00Z");
     pass_each(&team);
     let warned = warnings(&team, workpack_id);
-    assert!(warned.len() == 1 && warned[0].contains("2027-05-02"), "{warned:?}");
+    assert_eq!(warned.len(), 1);
+    assert!(
+        matches!(
+            &warned[0],
+            kotev_desktop::alert_detail::AlertDetail::RetentionEnding { ends_on, auto_delete: true, .. }
+                if *ends_on == kotev_testkit::fixtures::date("2027-05-02")
+        ),
+        "{warned:?}"
+    );
     team.set_clocks("2027-05-02T09:59:00Z");
     pass_each(&team);
     assert_eq!(holds(&team, workpack_id), [true; 4], "the retention period runs for one more minute");
@@ -651,7 +659,12 @@ fn fr_23_a_tender_the_authoritys_pc_opened_says_that_only_two_shares_delete_it()
     team.set_clocks("2028-01-09T09:00:00Z");
     pass_each(&team);
     assert!(!authority.operations_overview(workpack_id).unwrap().retention.by_itself);
-    assert!(warnings(&team, workpack_id)[0].contains("two recovery shares"));
+    let warned = warnings(&team, workpack_id);
+    assert_eq!(warned.len(), 1);
+    assert!(
+        matches!(&warned[0], kotev_desktop::alert_detail::AlertDetail::RetentionEnding { auto_delete: false, .. }),
+        "{warned:?}"
+    );
     let requests = team.authority.store().events_of_type(workpack_id, "TenderShredRequested").unwrap();
     assert!(requests.is_empty(), "no request that nobody can confirm");
     assert_eq!(holds(&team, workpack_id), [true; 4]);

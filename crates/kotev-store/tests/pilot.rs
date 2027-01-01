@@ -135,11 +135,24 @@ fn fr_105_and_in_app_alerts_deduplicate_and_aggregate_per_department() {
         code: "N-09".into(),
         recipient_key: Some(id(1)),
         summary: "Missing item overdue".into(),
+        detail_json: None,
         created_at: ts("2027-02-20T09:00:00Z"),
         acknowledged_at: None,
         dedupe_key: "N-09/req-1".into(),
     };
+    let structured = InAppAlert {
+        alert_id: id(41),
+        tender_id: Some(wp),
+        code: "N-07".into(),
+        recipient_key: None,
+        summary: "N-07".into(),
+        detail_json: Some(r#"{"kind":"mandatory_gate_open"}"#.into()),
+        created_at: ts("2027-02-20T10:00:00Z"),
+        acknowledged_at: None,
+        dedupe_key: "N-07/wp".into(),
+    };
     assert!(t.store.record_in_app_alert(&alert).unwrap());
     assert!(!t.store.record_in_app_alert(&alert).unwrap(), "duplicate dedupe_key is skipped");
-    assert_eq!(t.store.in_app_alerts(Some(wp)).unwrap(), vec![alert]);
+    assert!(t.store.record_in_app_alert(&structured).unwrap());
+    assert_eq!(t.store.in_app_alerts(Some(wp)).unwrap(), vec![structured, alert]);
 }

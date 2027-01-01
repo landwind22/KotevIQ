@@ -8,6 +8,7 @@ use std::path::Path;
 
 use kotev_app::ports::LocalPolicy as _;
 use kotev_domain::ids::WorkpackId;
+use kotev_domain::org::Department;
 use kotev_domain::time::UtcMillis;
 use kotev_store::{ProvenSetHandover, ProvenSetItem, TenderOutcome};
 use serde::Serialize;
@@ -31,12 +32,13 @@ pub struct WinDraftView {
     pub summary: String,
     pub themes: Vec<String>,
     pub sources: Vec<String>,
+    pub unread: Vec<Department>,
 }
 
 /// Hits from a local mailbox. No path is returned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MailHit {
-    pub subject: String,
+    pub subject: Option<String>,
     pub excerpt: String,
 }
 
@@ -92,7 +94,8 @@ impl App {
             return Err(NOT_ALLOWED);
         }
         let (_, state) = self.tender(tender_id)?;
-        let mut sources = self.draft_texts(tender_id, &state)?.texts;
+        let drafts = self.draft_texts(tender_id, &state)?;
+        let mut sources = drafts.texts;
         // What we wrote about a lost bid is no theme for a win.
         for entry in self.store.success_logs()?.into_iter().filter(|e| e.outcome == TenderOutcome::Won) {
             if !entry.debrief.trim().is_empty() {
@@ -100,7 +103,7 @@ impl App {
             }
             sources.push(entry.title);
         }
-        Ok(win_draft(&sources))
+        Ok(win_draft(&sources, drafts.unread))
     }
 
     /// FR-17: search a local mailbox file. The path stays in Rust.
@@ -175,7 +178,7 @@ impl App {
     }
 }
 
-fn win_draft(sources: &[String]) -> WinDraftView {
+fn win_draft(sources: &[String], unread: Vec<Department>) -> WinDraftView {
     let mut sentences = Vec::new();
     for source in sources {
         for sentence in source.split(['.', '\n']) {
@@ -188,7 +191,7 @@ fn win_draft(sources: &[String]) -> WinDraftView {
     sentences.dedup();
     let summary = sentences.iter().take(3).cloned().collect::<Vec<_>>().join(". ");
     let themes = sentences.iter().take(5).cloned().collect();
-    WinDraftView { summary, themes, sources: sources.to_vec() }
+    WinDraftView { summary, themes, sources: sources.to_vec(), unread }
 }
 
 fn search_mbox(bytes: &[u8], query: &str) -> Vec<MailHit> {
@@ -196,7 +199,7 @@ fn search_mbox(bytes: &[u8], query: &str) -> Vec<MailHit> {
     let query = query.to_ascii_lowercase();
     let mut hits = Vec::new();
     for message in text.split("\nFrom ") {
-        let subject = header(message, "Subject:").unwrap_or_else(|| "(no subject)".to_owned());
+        let subject = header(message, "Subject:").filter(|s| !s.is_empty());
         if message.to_ascii_lowercase().contains(&query) {
             hits.push(MailHit { excerpt: excerpt(message, &query), subject });
         }
@@ -214,4 +217,19 @@ fn excerpt(text: &str, query: &str) -> String {
     let at = lower.find(&query).unwrap_or(0);
     let start_chars = lower.get(..at).map_or(0, |prefix| prefix.chars().count()).saturating_sub(40);
     text.chars().skip(start_chars).take(120).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::search_mbox;
+
+    #[test]
+    fn fr_17_search_mbox_returns_none_when_subject_is_missing_or_blank() {
+        let mbox = b"From a@example.test\nBody mentions pipeline.\nFrom b@example.test\nSubject:   \nAnother pipeline note.\nFrom c@example.test\nSubject: Bid clarification\nPipeline annex.\n";
+        let hits = search_mbox(mbox, "pipeline");
+        assert_eq!(hits.len(), 3);
+        assert_eq!(hits[0].subject, None);
+        assert_eq!(hits[1].subject, None);
+        assert_eq!(hits[2].subject.as_deref(), Some("Bid clarification"));
+    }
 }

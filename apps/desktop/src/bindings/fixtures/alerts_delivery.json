@@ -13,7 +13,9 @@
     {
       "alert_id": "01a0c45f-ae41-7241-8000-0000000f4241",
       "code": "N-01",
-      "label": "Submission deadline reminder",
+      "subject": {
+        "kind": "deadline"
+      },
       "scheduled_at": 1803481200000,
       "channel": "in_app",
       "recipient_person": "Authority",
@@ -28,7 +30,9 @@
     {
       "alert_id": "01a0c45f-ae42-7242-8000-0000000f4242",
       "code": "N-01",
-      "label": "Submission deadline reminder",
+      "subject": {
+        "kind": "deadline"
+      },
       "scheduled_at": 1804086000000,
       "channel": "in_app",
       "recipient_person": "Authority",
@@ -43,7 +47,9 @@
     {
       "alert_id": "01a0c45f-ae43-7243-8000-0000000f4243",
       "code": "N-01",
-      "label": "Submission deadline reminder",
+      "subject": {
+        "kind": "deadline"
+      },
       "scheduled_at": 1804431600000,
       "channel": "in_app",
       "recipient_person": "Authority",
@@ -58,7 +64,9 @@
     {
       "alert_id": "01a0c45f-ae44-7244-8000-0000000f4244",
       "code": "N-01",
-      "label": "Submission deadline reminder",
+      "subject": {
+        "kind": "deadline"
+      },
       "scheduled_at": 1804604400000,
       "channel": "in_app",
       "recipient_person": "Authority",
@@ -73,7 +81,9 @@
     {
       "alert_id": "01a0c45f-ae45-7245-8000-0000000f4245",
       "code": "N-01",
-      "label": "Submission deadline reminder",
+      "subject": {
+        "kind": "deadline"
+      },
       "scheduled_at": 1804658400000,
       "channel": "in_app",
       "recipient_person": "Authority",

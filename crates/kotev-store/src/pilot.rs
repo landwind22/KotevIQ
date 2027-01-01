@@ -74,6 +74,7 @@ pub struct InAppAlert {
     pub code: String,
     pub recipient_key: Option<KeyId>,
     pub summary: String,
+    pub detail_json: Option<String>,
     pub created_at: UtcMillis,
     pub acknowledged_at: Option<UtcMillis>,
     pub dedupe_key: String,
@@ -270,8 +271,8 @@ impl Store {
             let inserted = conn
                 .execute(
                     "INSERT INTO in_app_alert
-                        (alert_id, tender_id, code, recipient_key, summary, created_at, acknowledged_at, dedupe_key)
-                     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+                        (alert_id, tender_id, code, recipient_key, summary, created_at, acknowledged_at, dedupe_key, detail_json)
+                     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
                      WHERE ?2 IS NULL OR NOT EXISTS (SELECT 1 FROM shredded_work_pack WHERE workpack_id = ?2)
                      ON CONFLICT (dedupe_key) DO NOTHING",
                     params![
@@ -283,6 +284,7 @@ impl Store {
                         alert.created_at.get(),
                         alert.acknowledged_at.map(UtcMillis::get),
                         alert.dedupe_key,
+                        alert.detail_json,
                     ],
                 )
                 .map_err(db("record an in-app alert"))?;
@@ -295,7 +297,7 @@ impl Store {
         self.with_conn(|conn| {
             let mut stmt = conn
                 .prepare_cached(
-                    "SELECT alert_id, tender_id, code, recipient_key, summary, created_at, acknowledged_at, dedupe_key
+                    "SELECT alert_id, tender_id, code, recipient_key, summary, created_at, acknowledged_at, dedupe_key, detail_json
                      FROM in_app_alert
                      WHERE (?1 IS NULL OR tender_id = ?1 OR tender_id IS NULL)
                      ORDER BY created_at DESC",
@@ -312,18 +314,21 @@ impl Store {
                         row.get::<_, i64>(5)?,
                         row.get::<_, Option<i64>>(6)?,
                         row.get::<_, String>(7)?,
+                        row.get::<_, Option<String>>(8)?,
                     ))
                 })
                 .map_err(db("read in-app alerts"))?;
             let mut out = Vec::new();
             for row in rows {
-                let (aid, t, code, rkey, summary, created, ack, dedupe) = row.map_err(db("read an alert"))?;
+                let (aid, t, code, rkey, summary, created, ack, dedupe, detail_json) =
+                    row.map_err(db("read an alert"))?;
                 out.push(InAppAlert {
                     alert_id: aid.parse().map_err(|_| corrupt("alert_id"))?,
                     tender_id: t.map(|s| s.parse().map_err(|_| corrupt("alert tender_id"))).transpose()?,
                     code,
                     recipient_key: rkey.map(|s| s.parse().map_err(|_| corrupt("alert recipient_key"))).transpose()?,
                     summary,
+                    detail_json,
                     created_at: UtcMillis::new(created).map_err(|_| corrupt("alert created_at"))?,
                     acknowledged_at: opt_ts(ack)?,
                     dedupe_key: dedupe,

@@ -114,6 +114,10 @@ fn a_pc_that_holds_the_tender(store: &Arc<Store>, world: &World) -> VersionId {
             code: "N-09".into(),
             recipient_key: None,
             summary: String::from_utf8(ALERT_SECRET.to_vec()).unwrap(),
+            detail_json: Some(
+                r#"{"kind":"missing_item_due","brief":"alert-detail-secret-xyz","due_at":1804690800000,"due_tz":"Africa/Lagos"}"#
+                    .into(),
+            ),
             created_at: now(),
             acknowledged_at: None,
             dedupe_key: "N-09/shred-test".into(),
@@ -192,7 +196,7 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
     let version = a_pc_that_holds_the_tender(&temp.store, &world);
     let pc = service(temp.store.clone(), now());
     let tender_key = key(world.workpack_id, 0xa7);
-    let secrets: [&[u8]; 12] = [
+    let secrets: [&[u8]; 13] = [
         TITLE,
         QUOTE,
         PAGE,
@@ -200,6 +204,7 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
         SEALED,
         ENVELOPE,
         ALERT_SECRET,
+        b"alert-detail-secret-xyz",
         b"ocr-block-secret-xyz",
         b"ocr-run-secret-xyz",
         b"review-secret-xyz",
@@ -261,6 +266,7 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
                 code: "N-09".into(),
                 recipient_key: None,
                 summary: "Should not be stored after shred".into(),
+                detail_json: None,
                 created_at: now(),
                 acknowledged_at: None,
                 dedupe_key: "N-09/after-shred".into(),

@@ -269,6 +269,12 @@ describe("Pilot metrics screen", () => {
     for (const language of ["en", "fr"] as const) {
       const world = releasedWorld();
       const { missingKeys, unmount } = await renderApp({ path: PILOT, language, world });
+      if (language === "fr") {
+        expect(await screen.findByText(/Aucune évaluation pilote réelle/)).toBeTruthy();
+        expect(screen.getByText(/Génération locale \(palier 16\sGo\)/)).toBeTruthy();
+        expect(screen.getByText(/5,43\stok\/s en médiane/)).toBeTruthy();
+        expect(screen.getAllByText(/Non épinglé\s:/)).toHaveLength(2);
+      }
       await expectNoAxeViolations();
       expect(missingKeys).toEqual([]);
       unmount();

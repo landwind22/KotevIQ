@@ -3,12 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { ids, leadWorld, recomputeWorldReadiness, releaseSampleBid, SAMPLE_NOW } from "../../bindings/memory";
 import { SAMPLE_LIBRARY } from "../../bindings/sample-library";
+import { TzName, UtcMillis } from "../../bindings/schema";
 import { addRequirements, answer, expectNoAxeViolations, renderApp } from "../../test/render";
 
 describe("Section workspace", () => {
   it("n_11_a_department_lead_sees_the_review_alert_on_their_section", async () => {
     await renderApp({ world: leadWorld() });
-    expect(await screen.findByText("Review the approved release for this tender")).toBeTruthy();
+    expect(await screen.findByText(/Review the approved release for /)).toBeTruthy();
   });
 
   it("fr_15_the_lead_sees_what_is_missing_marks_it_as_asked_for_and_reads_why_it_was_waived", async () => {
@@ -48,15 +49,26 @@ describe("Section workspace", () => {
     if (!mine || !section) throw new Error("fixture changed");
     for (const line of section.readiness?.lines ?? []) line.score = "full";
     for (const requirement of section.requirements) requirement.status = "met";
-    world.sectionAlerts = [{ code: "N-09", summary: `Still missing: ${mine.brief}`, created_at: SAMPLE_NOW }];
+    world.sectionAlerts = [
+      {
+        code: "N-09",
+        detail: {
+          kind: "missing_item_due",
+          brief: mine.brief,
+          due_at: UtcMillis.parse(SAMPLE_NOW + 86_400_000),
+          due_tz: TzName.parse("Africa/Lagos"),
+        },
+        created_at: SAMPLE_NOW,
+      },
+    ];
     await renderApp({ world });
     const requirements = within(await screen.findByRole("region", { name: "Your requirements" }));
     expect(requirements.getByText(/Everything here is due by the client’s submission deadline/)).toBeTruthy();
-    expect(screen.getByText(`Still missing: ${mine.brief}`)).toBeTruthy();
+    expect(screen.getByText(new RegExp(`Still missing, due .*: ${mine.brief}`))).toBeTruthy();
 
     world.sectionAlerts = [];
     await user.click(requirements.getByRole("button", { name: `Mark as asked for: ${mine.brief}` }));
-    await waitFor(() => expect(screen.queryByText(`Still missing: ${mine.brief}`)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(new RegExp(`Still missing, due .*: ${mine.brief}`))).toBeNull());
   });
 
   it("uc_03_a_lead_chooses_the_folders_of_past_bids_and_then_finds_passages", async () => {

@@ -783,11 +783,16 @@ const MilestoneView = z.strictObject({
   department: Department.nullable(),
 });
 
+const ReadinessPointLabel = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("snapshot"), number: z.int().min(1) }),
+  z.strictObject({ kind: z.literal("latest_pass") }),
+]);
+
 const ReadinessPoint = z.strictObject({
   at: UtcMillis,
   basis_points: BasisPoints,
   gate_open: z.int().min(0),
-  label: NonEmptyText,
+  label: ReadinessPointLabel,
   /** Why the score moved since the point before. The parts add up to the whole move. */
   change: z.strictObject({ scope_bp: z.int(), expired_bp: z.int(), work_bp: z.int() }).nullable(),
   /** None for a point from before the app counted them. */
@@ -801,7 +806,7 @@ const DeadlineChangeView = z.strictObject({
   from_tz: TzName,
   to_at: UtcMillis,
   to_tz: TzName,
-  reason: NonEmptyText,
+  reason: NonEmptyText.nullable(),
   changed_at: UtcMillis,
 });
 
@@ -1169,10 +1174,17 @@ const AlertChannel = z.enum(["in_app", "os", "ics", "email", "push", "sms"]);
 const AlertScheduleStatus = z.enum(["scheduled", "sent", "delivered", "failed", "deferred_quiet", "cancelled"]);
 const DeliveryOutcome = z.enum(["sent", "delivered", "failed", "escalated_desk"]);
 
+const ScheduledAlertSubject = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("deadline") }),
+  z.strictObject({ kind: z.literal("milestone"), name: NonEmptyText.nullable() }),
+  z.strictObject({ kind: z.literal("clock_skew"), offset_minutes: z.int() }),
+  z.strictObject({ kind: z.literal("sync_contested"), unchecked: z.int().min(0) }),
+]);
+
 const ScheduledAlert = z.strictObject({
   alert_id: AlertId,
   code: AlertCode,
-  label: NonEmptyText,
+  subject: ScheduledAlertSubject,
   scheduled_at: UtcMillis,
   channel: AlertChannel,
   recipient_person: NonEmptyText,
@@ -1256,14 +1268,24 @@ const BenchmarkRun = z.strictObject({
   measured_on: PlainDate,
 });
 
+const ModelRoleCode = z.enum(["generation_8gb", "generation_16gb", "generation_32gb", "embedding"]);
+
+const ModelStatus = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("pinned_observed"), median_tok_s_hundredths: z.int().min(0) }),
+  z.strictObject({ kind: z.literal("pinned_embedding") }),
+  z.strictObject({ kind: z.literal("pinned_reference_cpu"), median_tok_s_hundredths: z.int().min(0) }),
+  z.strictObject({ kind: z.literal("pinned_unmeasured") }),
+  z.strictObject({ kind: z.literal("unpinned") }),
+]);
+
 const ModelInventory = z.strictObject({
   name: DisplayName,
-  role: NonEmptyText,
+  role: ModelRoleCode,
   licence: NonEmptyText,
   pin_state: z.enum(["pinned", "unpinned"]),
   sha256_prefix: NonEmptyText.nullable(),
   size_mb: z.int().min(0).nullable(),
-  status_note: NonEmptyText,
+  status: ModelStatus,
 });
 
 const AiModelTelemetry = z.strictObject({
@@ -1363,7 +1385,6 @@ export const BlindSheet = z.discriminatedUnion("outcome", [
 
 export const PilotMetrics = z.strictObject({
   dataset_kind: z.enum(["synthetic", "pilot"]),
-  dataset_note: NonEmptyText,
   useful_forgotten: z.array(DepartmentUseful),
   dept_roi_rollups: z.array(DeptRoiRollup),
   suppressed_roi_cohorts: z.int().min(0),
@@ -1626,9 +1647,57 @@ export const HeritageFolders = z.strictObject({
   locked_files: z.array(NonEmptyText),
 });
 
+export const AlertDetail = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("deadline_reminder") }),
+  z.strictObject({ kind: z.literal("deadline_confirmed"), tender_title: z.string() }),
+  z.strictObject({ kind: z.literal("deadline_updated"), tender_title: z.string() }),
+  z.strictObject({ kind: z.literal("milestone_reminder"), milestone: z.string().nullable() }),
+  z.strictObject({ kind: z.literal("section_published"), department: Department }),
+  z.strictObject({ kind: z.literal("readiness_changed"), from: Band, to: Band, blocked: z.boolean() }),
+  z.strictObject({ kind: z.literal("mandatory_gate_open") }),
+  z.strictObject({
+    kind: z.literal("addendum_updated"),
+    added: z.int().min(0),
+    changed: z.int().min(0),
+    removed: z.int().min(0),
+  }),
+  z.strictObject({ kind: z.literal("missing_item_due"), brief: z.string(), due_at: UtcMillis, due_tz: TzName }),
+  z.strictObject({
+    kind: z.literal("release_approved"),
+    tender_title: z.string(),
+    release: z.strictObject({ round: z.int().min(0), insertions: z.int().min(0) }).nullable(),
+  }),
+  z.strictObject({ kind: z.literal("review_release"), tender_title: z.string() }),
+  z.strictObject({ kind: z.literal("with_authority") }),
+  z.strictObject({ kind: z.literal("key_rotated_here") }),
+  z.strictObject({ kind: z.literal("tender_key_epoch"), epoch: z.int().min(1) }),
+  z.strictObject({ kind: z.literal("person_removed") }),
+  z.strictObject({ kind: z.literal("key_handed_over") }),
+  z.strictObject({ kind: z.literal("licence_expiring"), days_left: z.int().min(0) }),
+  z.strictObject({ kind: z.literal("licence_expired") }),
+  z.strictObject({
+    kind: z.literal("indexing_finished"),
+    files_indexed: z.int().min(0),
+    files_locked: z.int().min(0),
+  }),
+  z.strictObject({
+    kind: z.literal("retention_ending"),
+    tender_title: z.string(),
+    ends_on: PlainDate,
+    auto_delete: z.boolean(),
+  }),
+  z.strictObject({
+    kind: z.literal("evidence_expiring"),
+    clause_ref: z.string().nullable(),
+    expires_on: PlainDate,
+  }),
+  z.strictObject({ kind: z.literal("legacy"), summary: z.string() }),
+]);
+export type AlertDetail = z.infer<typeof AlertDetail>;
+
 export const InAppAlert = z.strictObject({
   code: NonEmptyText,
-  summary: NonEmptyText,
+  detail: AlertDetail,
   created_at: UtcMillis,
 });
 
@@ -1839,6 +1908,7 @@ export const WinDraft = z.strictObject({
   summary: z.string(),
   themes: z.array(z.string()),
   sources: z.array(z.string()),
+  unread: z.array(Department),
 });
 const LayoutAsk = z.discriminatedUnion("rule", [
   /** Null when the rule gives no number that the app can read. */
@@ -1907,7 +1977,7 @@ export const InstalledLibrary = z.strictObject({
   sources: z.array(LibrarySource),
   newer_available: LibraryNotice.nullable(),
 });
-export const MailHit = z.strictObject({ subject: z.string(), excerpt: z.string() });
+export const MailHit = z.strictObject({ subject: z.string().nullable(), excerpt: z.string() });
 export const QualityLearning = z.strictObject({
   submissions: z.int().min(0),
   recurring: z.array(Recurring),

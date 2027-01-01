@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,7 +33,6 @@ use kotev_crypto::team_objects::{
     verify_standby_delivery, verify_standby_pc,
 };
 use kotev_crypto::wrap::{open_bytes, seal_bytes};
-use kotev_deadline::countdown::countdown;
 use kotev_deadline::delivery::{
     Attempt, DEFAULT_SMS_ROUTES, NextStep, Route, after_failure, next_route, standby_may_send,
 };
@@ -44,7 +44,6 @@ use kotev_deadline::schedule::{LATE_AFTER_MS, Tick, tick};
 use kotev_domain::ids::{DeviceId, KeyId, NotificationId, WorkpackId};
 use kotev_domain::notification::{ExternalPayload, NotificationStatus};
 use kotev_domain::org::{Department, Role};
-use kotev_domain::readiness::Band;
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::Sha256Hex;
 use kotev_domain::tender::{Channel, MissingItem, Requirement, TenderStatus};
@@ -60,6 +59,7 @@ use kotev_store::{
     StoredNotificationAddress, TenderReadinessPoint,
 };
 
+use crate::alert_detail::{AlertDetail, new_in_app_alert};
 use crate::app::{App, Config, DATA_DIR_UNAVAILABLE, StartError};
 use crate::diagnostics::Event;
 use crate::error::CommandError;
@@ -171,14 +171,6 @@ pub(crate) fn department_words(department: Department) -> &'static str {
 fn last_verdict_change(points: &[TenderReadinessPoint]) -> Option<(&TenderReadinessPoint, &TenderReadinessPoint)> {
     let [.., previous, latest] = points else { return None };
     (previous.model == latest.model && previous.band != latest.band).then_some((previous, latest))
-}
-
-fn band_words(band: Band) -> &'static str {
-    match band {
-        Band::NoGo => "NO-GO",
-        Band::Intermediate => "INTERMEDIATE",
-        Band::Go => "GO",
-    }
 }
 
 fn clean_optional(value: Option<&str>) -> Option<String> {
@@ -547,20 +539,24 @@ impl App {
         let today = state.today(now);
         let mut added = 0usize;
         // Before submission only: an item that stayed open in a bid that has gone out is no work any more.
-        let deadline = active_deadline(&state);
-        let due = deadline.map_or_default(|deadline| countdown(deadline, &deadline.tz, now).in_tender_zone);
-        for (dedupe_key, item) in deadline.map_or_default(|deadline| missing_items_due(&state, deadline, now)) {
-            let alert = InAppAlert {
-                alert_id: self.ids.next(),
-                tender_id: Some(workpack_id),
-                code: "N-09".to_owned(),
-                recipient_key: Some(item.owner_key_id),
-                summary: format!("Still missing, due {due}: {}", item.brief),
-                created_at: now,
-                acknowledged_at: None,
-                dedupe_key,
-            };
-            added += self.raise_alert(&alert)?;
+        if let Some(deadline) = active_deadline(&state) {
+            for (dedupe_key, item) in missing_items_due(&state, deadline, now) {
+                let detail = AlertDetail::MissingItemDue {
+                    brief: item.brief.as_str().to_owned(),
+                    due_at: deadline.at,
+                    due_tz: deadline.tz.clone(),
+                };
+                let alert = new_in_app_alert(
+                    self.ids.next(),
+                    Some(workpack_id),
+                    "N-09",
+                    Some(item.owner_key_id),
+                    &detail,
+                    now,
+                    dedupe_key,
+                )?;
+                added += self.raise_alert(&alert)?;
+            }
         }
         let thirty_days_later =
             UtcMillis::new(now.get().saturating_add(30 * 86_400_000)).map_or(today, |ts| state.today(ts));
@@ -568,17 +564,8 @@ impl App {
             if expires_on < today || expires_on > thirty_days_later {
                 continue;
             }
-            let clause = req.clause_ref.as_deref().unwrap_or("requirement");
-            let alert = InAppAlert {
-                alert_id: self.ids.next(),
-                tender_id: Some(workpack_id),
-                code: "N-20".to_owned(),
-                recipient_key: None,
-                summary: format!("Evidence for {clause} expires on {expires_on}"),
-                created_at: now,
-                acknowledged_at: None,
-                dedupe_key,
-            };
+            let detail = AlertDetail::EvidenceExpiring { clause_ref: req.clause_ref.clone(), expires_on };
+            let alert = new_in_app_alert(self.ids.next(), Some(workpack_id), "N-20", None, &detail, now, dedupe_key)?;
             added += self.raise_alert(&alert)?;
         }
         if let Some(alert) = self.retention_alert(workpack_id, &state, now).map_err(|_| DATA_DIR_UNAVAILABLE)? {
@@ -597,46 +584,44 @@ impl App {
         let mut added = 0usize;
         for section in state.sections.values() {
             for version in &section.versions {
-                let alert = InAppAlert {
-                    alert_id: self.ids.next(),
-                    tender_id: Some(workpack_id),
-                    code: "N-05".to_owned(),
-                    recipient_key: None,
-                    summary: format!("The {} section has a new version", department_words(section.department)),
-                    created_at: now,
-                    acknowledged_at: None,
-                    dedupe_key: format!("N-05/{workpack_id}/{}", version.version_id),
-                };
+                let alert = new_in_app_alert(
+                    self.ids.next(),
+                    Some(workpack_id),
+                    "N-05",
+                    None,
+                    &AlertDetail::SectionPublished { department: section.department },
+                    now,
+                    format!("N-05/{workpack_id}/{}", version.version_id),
+                )?;
                 added += self.raise_alert(&alert)?;
             }
         }
         let readiness = Rail.compute(state, now);
         let snapshots = self.store.tender_readiness_snapshots(workpack_id)?;
         if let Some((previous, latest)) = last_verdict_change(&snapshots) {
-            let held = if latest.blocked { ", and mandatory gates still hold the bid" } else { "" };
-            let alert = InAppAlert {
-                alert_id: self.ids.next(),
-                tender_id: Some(workpack_id),
-                code: "N-06".to_owned(),
-                recipient_key: None,
-                summary: format!("From {} to {}{held}", band_words(previous.band), band_words(latest.band)),
-                created_at: now,
-                acknowledged_at: None,
-                dedupe_key: format!("N-06/{workpack_id}/{:?}/{:?}", previous.band, latest.band),
-            };
+            let detail =
+                AlertDetail::ReadinessChanged { from: previous.band, to: latest.band, blocked: latest.blocked };
+            let alert = new_in_app_alert(
+                self.ids.next(),
+                Some(workpack_id),
+                "N-06",
+                None,
+                &detail,
+                now,
+                format!("N-06/{workpack_id}/{:?}/{:?}", previous.band, latest.band),
+            )?;
             added += self.raise_alert(&alert)?;
         }
         if readiness.blocked {
-            let alert = InAppAlert {
-                alert_id: self.ids.next(),
-                tender_id: Some(workpack_id),
-                code: "N-07".to_owned(),
-                recipient_key: None,
-                summary: "The bid does not comply until every mandatory gate is met".to_owned(),
-                created_at: now,
-                acknowledged_at: None,
-                dedupe_key: format!("N-07/{workpack_id}"),
-            };
+            let alert = new_in_app_alert(
+                self.ids.next(),
+                Some(workpack_id),
+                "N-07",
+                None,
+                &AlertDetail::MandatoryGateOpen,
+                now,
+                format!("N-07/{workpack_id}"),
+            )?;
             added += self.raise_alert(&alert)?;
         }
         if state
@@ -644,31 +629,33 @@ impl App {
             .as_ref()
             .is_some_and(|tender| tender.status == kotev_domain::tender::TenderStatus::WithAuthority)
         {
-            let alert = InAppAlert {
-                alert_id: self.ids.next(),
-                tender_id: Some(workpack_id),
-                code: "N-12".to_owned(),
-                recipient_key: None,
-                summary: "The Authority is working on the combined draft".to_owned(),
-                created_at: now,
-                acknowledged_at: None,
-                dedupe_key: format!("N-12/{workpack_id}"),
-            };
+            let alert = new_in_app_alert(
+                self.ids.next(),
+                Some(workpack_id),
+                "N-12",
+                None,
+                &AlertDetail::WithAuthority,
+                now,
+                format!("N-12/{workpack_id}"),
+            )?;
             added += self.raise_alert(&alert)?;
         }
         added += self.raise_release_alerts(workpack_id, state, now)?;
-        if state.tender.as_ref().is_some_and(|tender| tender.key_epoch > 1) {
-            let epoch = state.tender.as_ref().map_or(1, |tender| tender.key_epoch);
-            let alert = InAppAlert {
-                alert_id: self.ids.next(),
-                tender_id: Some(workpack_id),
-                code: "N-13".to_owned(),
-                recipient_key: None,
-                summary: format!("This tender now uses key number {epoch}"),
-                created_at: now,
-                acknowledged_at: None,
-                dedupe_key: format!("N-13/{workpack_id}/{epoch}"),
-            };
+        if let Some(epoch) = state
+            .tender
+            .as_ref()
+            .filter(|tender| tender.key_epoch > 1)
+            .and_then(|tender| NonZeroU32::new(tender.key_epoch))
+        {
+            let alert = new_in_app_alert(
+                self.ids.next(),
+                Some(workpack_id),
+                "N-13",
+                None,
+                &AlertDetail::TenderKeyEpoch { epoch },
+                now,
+                format!("N-13/{workpack_id}/{epoch}"),
+            )?;
             added += self.raise_alert(&alert)?;
         }
         Ok(added)
@@ -691,29 +678,27 @@ impl App {
         }
         let mut added = 0usize;
         let round = state.approvals.last().map_or(0, |approval| approval.round);
-        let released = InAppAlert {
-            alert_id: self.ids.next(),
-            tender_id: Some(workpack_id),
-            code: "N-10".to_owned(),
-            recipient_key: None,
-            summary: format!("Release approved for {}", tender.title),
-            created_at: now,
-            acknowledged_at: None,
-            dedupe_key: format!("N-10/{workpack_id}/{round}"),
-        };
+        let released = new_in_app_alert(
+            self.ids.next(),
+            Some(workpack_id),
+            "N-10",
+            None,
+            &AlertDetail::ReleaseApproved { tender_title: tender.title.as_str().to_owned(), release: None },
+            now,
+            format!("N-10/{workpack_id}/{round}"),
+        )?;
         added += self.raise_alert(&released)?;
         let key_id = self.actor().map_err(|_| DATA_DIR_UNAVAILABLE)?.key_id;
         for section in state.sections.values().filter(|section| section.owner_key_id == key_id) {
-            let review = InAppAlert {
-                alert_id: self.ids.next(),
-                tender_id: Some(workpack_id),
-                code: "N-11".to_owned(),
-                recipient_key: Some(section.owner_key_id),
-                summary: format!("Review the approved release for {}", tender.title),
-                created_at: now,
-                acknowledged_at: None,
-                dedupe_key: review_alert_key(workpack_id, round, section.section_id),
-            };
+            let review = new_in_app_alert(
+                self.ids.next(),
+                Some(workpack_id),
+                "N-11",
+                Some(section.owner_key_id),
+                &AlertDetail::ReviewRelease { tender_title: tender.title.as_str().to_owned() },
+                now,
+                review_alert_key(workpack_id, round, section.section_id),
+            )?;
             added += self.raise_alert(&review)?;
         }
         Ok(added)
@@ -896,26 +881,24 @@ impl App {
             return Ok(None);
         }
         let Some(claim) = self.store.claim_reminder(row.notification_id, now)? else { return Ok(None) };
-        let (code, summary) = match row.slot.reminder {
-            Reminder::Deadline => ("N-01", "Submission deadline reminder".to_owned()),
+        let (code, detail) = match row.slot.reminder {
+            Reminder::Deadline => ("N-01", AlertDetail::DeadlineReminder),
             Reminder::Milestone(milestone_id) => (
                 "N-03",
-                state.milestones.get(&milestone_id).map_or_else(
-                    || "Milestone reminder".to_owned(),
-                    |milestone| format!("Milestone reminder: {}", milestone.name),
-                ),
+                AlertDetail::MilestoneReminder {
+                    milestone: state.milestones.get(&milestone_id).map(|milestone| milestone.name.as_str().to_owned()),
+                },
             ),
         };
-        self.raise_alert(&InAppAlert {
-            alert_id: self.ids.next(),
-            tender_id: Some(workpack_id),
-            code: code.to_owned(),
-            recipient_key: Some(row.slot.recipient),
-            summary,
-            created_at: now,
-            acknowledged_at: None,
-            dedupe_key: format!("{code}/{}", row.notification_id),
-        })?;
+        self.raise_alert(&new_in_app_alert(
+            self.ids.next(),
+            Some(workpack_id),
+            code,
+            Some(row.slot.recipient),
+            &detail,
+            now,
+            format!("{code}/{}", row.notification_id),
+        )?)?;
         let attempt = ReminderAttempt { route: Some("in_app"), late, outcome: Ok("in-app") };
         self.store.record_reminder_attempt_by_device(
             claim,
@@ -2992,6 +2975,8 @@ pub(crate) fn run_headless() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use kotev_domain::readiness::Band;
+
     use super::*;
 
     #[test]

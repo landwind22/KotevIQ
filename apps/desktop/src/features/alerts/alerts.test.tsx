@@ -16,12 +16,13 @@ describe("Alerts and delivery screen", () => {
     expect(screen.getByText(/Quiet hours are 21:00 to 07:00/)).toBeTruthy();
 
     const schedule = screen.getByRole("region", { name: "Planned reminders" });
-    expect(schedule.textContent).toContain("D-14 submission deadline reminder");
+    expect(schedule.textContent).toContain("Submission deadline reminder");
+    expect(schedule.textContent).toContain("HSE ISO 45001 renewal milestone (D-1)");
     expect(schedule.textContent).toMatch(/Waits until .* \(quiet hours\)/);
 
     await user.selectOptions(screen.getByLabelText("Channel"), "sms");
-    expect(schedule.textContent).toContain("D-14 critical SMS reminder");
-    expect(schedule.textContent).not.toContain("D-7 submission deadline reminder");
+    expect(schedule.textContent).toContain("HSE ISO 45001 renewal milestone (D-1)");
+    expect(schedule.textContent).not.toContain("in_app");
 
     const log = screen.getByRole("region", { name: "What was sent" });
     expect(log.textContent).toContain("SMTP_TIMEOUT");
@@ -181,7 +182,12 @@ describe("Alerts and delivery screen", () => {
     world.session = { ...world.session, key_id: ids.key.bidManager, person: "Ibrahim Sule", role: "bid_manager" };
     const [first] = world.alertsDelivery.schedule;
     if (!first) throw new Error("the sample plans no reminder");
-    world.alertsDelivery.schedule.push({ ...first, alert_id: ids.tender, label: "Old deadline", status: "cancelled" });
+    world.alertsDelivery.schedule.push({
+      ...first,
+      alert_id: ids.tender,
+      subject: { kind: "milestone", name: "Old deadline" },
+      status: "cancelled",
+    });
     const { core } = await renderApp({ path: ALERTS, world });
     // This PC sends nothing, so it claims nothing about what went out.
     const planned = within(await screen.findByRole("region", { name: "Planned reminders" }));
@@ -229,7 +235,11 @@ describe("Alerts and delivery screen", () => {
 
   it("passes axe and asks for no missing translation in English and French", async () => {
     for (const language of ["en", "fr"] as const) {
-      const { missingKeys, unmount } = await renderApp({ path: ALERTS, language });
+      const { container, missingKeys, unmount } = await renderApp({ path: ALERTS, language });
+      if (language === "fr") {
+        expect(container.querySelectorAll('main [lang="en"]')).toHaveLength(0);
+        expect(screen.getAllByText("Rappel d’échéance de dépôt").length).toBeGreaterThan(0);
+      }
       await expectNoAxeViolations();
       expect(missingKeys).toEqual([]);
       unmount();

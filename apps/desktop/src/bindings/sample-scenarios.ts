@@ -262,7 +262,7 @@ function buildFinal24hScenario(): { world: MemoryWorld; now: number } {
     {
       alert_id: id(811),
       code: "N-19",
-      label: "Clock drift exceeds 10-minute threshold (+14 min)",
+      subject: { kind: "clock_skew", offset_minutes: 14 },
       scheduled_at: ms("2027-03-09T20:10:00Z"),
       channel: "in_app",
       recipient_person: "Ngozi Eze",
@@ -277,7 +277,7 @@ function buildFinal24hScenario(): { world: MemoryWorld; now: number } {
     {
       alert_id: id(812),
       code: "N-17",
-      label: "Work Pack pull contested — 1 succession event unchecked",
+      subject: { kind: "sync_contested", unchecked: 1 },
       scheduled_at: ms("2027-03-09T20:10:00Z"),
       channel: "sms",
       recipient_person: "Ngozi Eze",
@@ -302,12 +302,12 @@ function buildFinal24hScenario(): { world: MemoryWorld; now: number } {
   });
   world.desk.readiness.computed_at = ms("2027-03-09T20:10:00Z");
   recomputeWorldReadiness(world);
-  pushTrend(world, ms("2027-03-09T20:10:00Z"), 1, "ISO 45001 renewed; NCDMB gate still open");
+  pushTrend(world, ms("2027-03-09T20:10:00Z"), 1);
   return { world, now };
 }
 
 /** Adds the score of now, or one of an earlier day, as work of the team since the last point. */
-function pushTrend(world: MemoryWorld, at: number, gateOpen: number, label: string, score?: number): void {
+function pushTrend(world: MemoryWorld, at: number, gateOpen: number, score?: number): void {
   const { trend } = world.readinessDetail;
   const { others_basis_points, counts } = world.desk.readiness;
   const basis_points = score ?? others_basis_points ?? 0;
@@ -316,7 +316,7 @@ function pushTrend(world: MemoryWorld, at: number, gateOpen: number, label: stri
     at,
     basis_points,
     gate_open: gateOpen,
-    label,
+    label: { kind: "snapshot", number: trend.length + 1 },
     change: { scope_bp: 0, expired_bp: 0, work_bp },
     counts,
     model: 2,
@@ -443,7 +443,7 @@ function buildPostAddendumScenario(): { world: MemoryWorld; now: number } {
     {
       alert_id: id(821),
       code: "N-01",
-      label: "D-7 revised submission deadline reminder (Addendum 1)",
+      subject: { kind: "deadline" },
       scheduled_at: ms("2027-03-07T15:00:00Z"),
       channel: "email",
       recipient_person: "Ngozi Eze",
@@ -458,7 +458,7 @@ function buildPostAddendumScenario(): { world: MemoryWorld; now: number } {
     {
       alert_id: id(822),
       code: "N-01",
-      label: "D-3 revised deadline reminder (Calendar .ics & SMS)",
+      subject: { kind: "deadline" },
       scheduled_at: ms("2027-03-11T15:00:00Z"),
       channel: "ics",
       recipient_person: "Ngozi Eze",
@@ -473,7 +473,7 @@ function buildPostAddendumScenario(): { world: MemoryWorld; now: number } {
     {
       alert_id: id(823),
       code: "N-01",
-      label: "D-1 revised final 24-hour reminder",
+      subject: { kind: "deadline" },
       scheduled_at: ms("2027-03-13T15:00:00Z"),
       channel: "sms",
       recipient_person: "Ngozi Eze",
@@ -488,7 +488,7 @@ function buildPostAddendumScenario(): { world: MemoryWorld; now: number } {
     {
       alert_id: id(824),
       code: "N-01",
-      label: "Revised submission morning 07:00 alert",
+      subject: { kind: "deadline" },
       scheduled_at: ms("2027-03-14T07:00:00Z"),
       channel: "os",
       recipient_person: "Ngozi Eze",
@@ -532,7 +532,7 @@ function buildPostAddendumScenario(): { world: MemoryWorld; now: number } {
   });
   world.sync.last_synced_at = ms("2027-03-01T09:45:00Z");
   recomputeWorldReadiness(world);
-  pushTrend(world, ms("2027-03-01T09:50:00Z"), 1, "Addendum 1 absorbed; Finance gate open");
+  pushTrend(world, ms("2027-03-01T09:50:00Z"), 1);
   world.desk.readiness.computed_at = ms("2027-03-01T09:50:00Z");
   return { world, now };
 }
@@ -605,8 +605,8 @@ function buildReadyGoScenario(): { world: MemoryWorld; now: number } {
   world.desk.readiness.computed_at = ms("2027-03-08T11:20:00Z");
   world.sync.last_synced_at = ms("2027-03-08T11:25:00Z");
   recomputeWorldReadiness(world);
-  pushTrend(world, ms("2027-03-04T16:00:00Z"), 1, "HSE & Legal evidence attached", 8940);
-  pushTrend(world, ms("2027-03-08T11:20:00Z"), 0, "All 5 sections published — GO");
+  pushTrend(world, ms("2027-03-04T16:00:00Z"), 1, 8940);
+  pushTrend(world, ms("2027-03-08T11:20:00Z"), 0);
   return { world, now };
 }
 

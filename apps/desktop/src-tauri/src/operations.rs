@@ -18,6 +18,7 @@ use kotev_store::{FolderRuleKind, InAppAlert, TenderOutcome};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
+use crate::alert_detail::{AlertDetail, new_in_app_alert};
 use crate::analytics::TelemetryGenerator;
 use crate::app::App;
 use crate::app_lock::AppLockStatus;
@@ -48,8 +49,15 @@ pub struct HeritageFoldersView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct InAppAlertView {
     pub code: String,
-    pub summary: String,
+    pub detail: AlertDetail,
     pub created_at: UtcMillis,
+}
+
+impl InAppAlertView {
+    pub(crate) fn from_stored(alert: InAppAlert) -> Result<Self, CommandError> {
+        let detail = AlertDetail::from_stored(alert.detail_json.as_deref(), alert.summary)?;
+        Ok(Self { code: alert.code, detail, created_at: alert.created_at })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -152,8 +160,8 @@ impl App {
         let in_app_alerts = self
             .alerts_that_hold(tender_id, &state)?
             .into_iter()
-            .map(|a| InAppAlertView { code: a.code, summary: a.summary, created_at: a.created_at })
-            .collect();
+            .map(InAppAlertView::from_stored)
+            .collect::<Result<Vec<_>, _>>()?;
         let success_log = self
             .store
             .success_logs()?
@@ -227,31 +235,37 @@ impl App {
         self.actor_after_first_pull(tender_id)?;
         let state = self.service.view(tender_id)?.state;
         let tender = state.tender.as_ref().ok_or_else(|| CommandError::new(ErrorCode::NotFound))?;
-        if tender.confirmed.is_none() {
+        let was_confirmed = tender.confirmed.is_some();
+        let tender_title = tender.title.as_str().to_owned();
+        if was_confirmed {
+            let change_id = self.ids.next().into();
+            self.execute(
+                tender_id,
+                EventBody::DeadlineChanged(DeadlineChanged { change_id, deadline, source_doc_id: None }),
+            )?;
+        } else {
             let method = NonEmptyText::new(submission_method).map_err(|_| INVALID)?;
             self.start_with_the_last_rules(tender_id)?;
             self.execute(
                 tender_id,
                 EventBody::DeadlineConfirmed(DeadlineConfirmed { deadline, submission_method: method }),
             )?;
-        } else {
-            let change_id = self.ids.next().into();
-            self.execute(
-                tender_id,
-                EventBody::DeadlineChanged(DeadlineChanged { change_id, deadline, source_doc_id: None }),
-            )?;
         }
         let now = self.clock.now();
-        let alert = InAppAlert {
-            alert_id: self.ids.next(),
-            tender_id: Some(tender_id),
-            code: "N-02".to_owned(),
-            recipient_key: None,
-            summary: format!("Submission deadline updated for {}", tender.title),
-            created_at: now,
-            acknowledged_at: None,
-            dedupe_key: format!("N-02/{tender_id}/{deadline_ms}"),
+        let detail = if was_confirmed {
+            AlertDetail::DeadlineUpdated { tender_title }
+        } else {
+            AlertDetail::DeadlineConfirmed { tender_title }
         };
+        let alert = new_in_app_alert(
+            self.ids.next(),
+            Some(tender_id),
+            "N-02",
+            None,
+            &detail,
+            now,
+            format!("N-02/{tender_id}/{deadline_ms}"),
+        )?;
         let _ = self.store.record_in_app_alert(&alert);
         self.operations_overview(tender_id)
     }

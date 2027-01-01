@@ -474,6 +474,9 @@
     "milestonesTitle": "Milestones and changes of deadline",
     "noMilestones": "No internal milestones set.",
     "deadlineChanged": "Deadline revised {{at}}: {{from}} → {{to}}",
+    "deadlineRevisedByAuthority": "Deadline revised by Authority",
+    "trendSnapshot": "Compliance Rail snapshot #{{n}}",
+    "trendLatestPass": "Latest Compliance Rail pass",
     "noDeadlineChanges": "The deadline has not changed.",
     "forecastTitle": "Where readiness is heading",
     "forecastVelocity": "Change per day",
@@ -933,6 +936,13 @@
     "colStatus": "Status",
     "deferredTo": "Waits until {{time}} (quiet hours)",
     "standbyEscalated": "Passed to the second PC",
+    "subject": {
+      "deadline": "Submission deadline reminder",
+      "milestone": "Milestone reminder",
+      "clock_skew": "Clock drift exceeds 10-minute threshold ({{signed}} min)",
+      "sync_contested_one": "Work Pack pull contested — {{n}} succession event unchecked",
+      "sync_contested_other": "Work Pack pull contested — {{n}} succession events unchecked"
+    },
     "noSchedule": "No reminders match the selected filters.",
     "deliveryTitle": "What was sent",
     "c12Notice": "This log keeps the tender title, the deadline, the channel, the recipient and the result. It never keeps the message, an email address or a phone number.",
@@ -1208,6 +1218,8 @@
         "title": "Win themes",
         "body": "Drafts a summary and the points in your favour, from your own records only.",
         "button": "Draft win themes",
+        "empty": "No readable draft or won tender record is on this PC yet.",
+        "unread": "KotevIQ cannot read the draft of {{sections}}. Check it yourself.",
         "sources": "Sources"
       },
       "layout": {
@@ -1247,6 +1259,7 @@
         "none": "No message matches.",
         "found_one": "{{count}} message matches.",
         "found_other": "{{count}} messages match.",
+        "noSubject": "(no subject)",
         "failed": "The mailbox was not searched. Close it in your mail program, then choose an .mbox or .pst file."
       }
     },
@@ -1377,6 +1390,23 @@
     "title": "Pilot metrics",
     "syntheticBadge": "Synthetic dataset — no production tenders run",
     "pilotBadge": "Live pilot dataset",
+    "datasetNote": {
+      "pilot": "Live pilot ratings, scores of blind tests, or imported pilot benchmarks from this PC. Any benchmark row labelled Synthetic reflects golden test fixtures, never live bids.",
+      "synthetic": "No live pilot ratings or scores of blind tests recorded on this PC yet. Model rows reflect the bundled AI manifest; benchmark rows explicitly disclose Synthetic vs Pilot provenance."
+    },
+    "modelRole": {
+      "generation_8gb": "Local generation (8 GB tier)",
+      "generation_16gb": "Local generation (16 GB tier)",
+      "generation_32gb": "Local generation (32 GB tier)",
+      "embedding": "Local semantic embeddings (1,024-dim cosine)"
+    },
+    "modelStatus": {
+      "pinned_observed": "Pinned SHA-256 verified ({{val}} tok/s median observed on this PC)",
+      "pinned_embedding": "Pinned SHA-256 verified (ADR-0057, 100+ languages)",
+      "pinned_reference_cpu": "Pinned SHA-256 verified on reference CPU suite ({{val}} tok/s median)",
+      "pinned_unmeasured": "Pinned SHA-256 verified (unmeasured on this PC)",
+      "unpinned": "Unpinned: refused until reviewed GGUF hash is recorded"
+    },
     "usefulTitle": "Past documents that helped, by department",
     "usefulSubtitle": "Share of retrieved heritage records rated useful by department leads, separating forgotten records from ones they already remembered.",
     "legendForgotten": "Useful & forgotten (diagonal hatch)",
@@ -1929,6 +1959,41 @@
     "N-18": "The retention period ends",
     "N-19": "The clock of a PC is wrong",
     "N-20": "Evidence expires soon"
+  },
+  "alertDetail": {
+    "deadline_reminder": "Submission deadline reminder",
+    "deadline_confirmed": "Submission deadline confirmed for {{title}}",
+    "deadline_updated": "Submission deadline updated for {{title}}",
+    "milestone_reminder": "Milestone reminder: {{name}}",
+    "milestone_reminder_unnamed": "Milestone reminder",
+    "section_published": "The {{department}} section has a new version",
+    "readiness_changed": "From {{from}} to {{to}}",
+    "readiness_changed_blocked": "From {{from}} to {{to}}, and mandatory gates still hold the bid",
+    "mandatory_gate_open": "The bid does not comply until every mandatory gate is met",
+    "addendum_updated": "Addendum updated your section ({{added}} added, {{changed}} changed, {{removed}} removed)",
+    "missing_item_due": "Still missing, due {{due}}: {{brief}}",
+    "release_approved": "Release approved for {{title}}",
+    "release_approved_round": "Release approved for {{title}} (round {{round}}, {{insertions}})",
+    "release_insertions_one": "{{n}} insertion",
+    "release_insertions_other": "{{n}} insertions",
+    "review_release": "Review the approved release for {{title}}",
+    "with_authority": "The Authority is working on the combined draft",
+    "key_rotated_here": "This PC changed the key of the tender",
+    "tender_key_epoch": "This tender now uses key number {{epoch}}",
+    "person_removed": "A person was removed",
+    "key_handed_over": "A key passed to someone else",
+    "licence_expiring_one": "Licence expires in {{n}} day",
+    "licence_expiring_other": "Licence expires in {{n}} days",
+    "licence_expired": "Licence has expired",
+    "indexing_finished": "Local indexing finished: {{indexed}}, {{locked}}",
+    "files_indexed_one": "{{n}} file indexed",
+    "files_indexed_other": "{{n}} files indexed",
+    "files_locked_one": "{{n}} locked",
+    "files_locked_other": "{{n}} locked",
+    "retention_ending_auto": "The retention period of {{title}} ends on {{date}}. KotevIQ then deletes it on every PC. Save what you need before that day.",
+    "retention_ending_manual": "The retention period of {{title}} ends on {{date}}. KotevIQ cannot delete it by itself. The Authority deletes it with two recovery shares.",
+    "evidence_expiring": "Evidence for {{clause}} expires on {{date}}",
+    "evidence_expiring_unnamed": "Evidence for this requirement expires on {{date}}"
   },
   "proven": {
     "title": "Files for your successor",

@@ -50,6 +50,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Rust(crate::index::reencode_chunk_codes),
     Migration::Sql(include_str!("../migrations/0036_ocr_provenance.sql")),
     Migration::Sql(include_str!("../migrations/0037_extraction_review_and_source_path.sql")),
+    Migration::Sql(include_str!("../migrations/0038_structured_in_app_alert_detail.sql")),
 ];
 
 pub(crate) fn to_latest(conn: &mut Connection) -> PortResult<()> {
@@ -562,5 +563,36 @@ mod tests {
             })
             .unwrap();
         assert_eq!((review_count, path_count), (1, 1));
+    }
+
+    #[test]
+    fn migration_0038_preserves_legacy_in_app_alerts_and_stores_detail_json() {
+        let mut conn = connection();
+        to_version(&mut conn, 37).unwrap();
+        conn.execute(
+            "INSERT INTO in_app_alert (alert_id, tender_id, code, recipient_key, summary, created_at, acknowledged_at, dedupe_key)
+             VALUES ('a1', 't1', 'N-07', NULL, 'Legacy English summary', 1000, NULL, 'N-07/t1')",
+            [],
+        )
+        .unwrap();
+
+        to_latest(&mut conn).unwrap();
+        assert_eq!(version(&conn), i64::try_from(MIGRATIONS.len()).unwrap());
+        let (summary, detail_json): (String, Option<String>) = conn
+            .query_row("SELECT summary, detail_json FROM in_app_alert WHERE alert_id = 'a1'", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((summary.as_str(), detail_json), ("Legacy English summary", None));
+
+        conn.execute(
+            "INSERT INTO in_app_alert (alert_id, tender_id, code, recipient_key, summary, created_at, acknowledged_at, dedupe_key, detail_json)
+             VALUES ('a2', 't1', 'N-07', NULL, 'N-07', 2000, NULL, 'N-07/t1/new', '{\"kind\":\"mandatory_gate_open\"}')",
+            [],
+        )
+        .unwrap();
+        let stored: Option<String> =
+            conn.query_row("SELECT detail_json FROM in_app_alert WHERE alert_id = 'a2'", [], |r| r.get(0)).unwrap();
+        assert_eq!(stored.as_deref(), Some(r#"{"kind":"mandatory_gate_open"}"#));
     }
 }
