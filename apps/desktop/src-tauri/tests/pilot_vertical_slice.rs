@@ -587,3 +587,33 @@ fn fr_74_window_tick_skips_sealed_store_reloads_addresses_after_unlock_and_headl
     );
     assert!(authority.sync_status().unwrap().last_pass.is_some_and(|pass| pass.failure.is_none()));
 }
+
+#[test]
+fn app_worker_client_reuses_single_shared_worker_and_stops_on_lock() {
+    use kotev_app::ports::DocumentParser as _;
+
+    let team = Team::enrolled();
+    let app = team.authority.app();
+    let first = app.worker_client().expect("worker should be configured");
+    let second = app.worker_client().expect("worker should be reused");
+    assert!(std::sync::Arc::ptr_eq(&first, &second), "App must share a single WorkerClient instance");
+
+    let doc_dir = tempfile::tempdir().unwrap();
+    let sample = doc_dir.path().join("sample.txt");
+    std::fs::write(&sample, "The contractor shall supply ISO 9001.").unwrap();
+
+    let _ = first.preflight(&sample).unwrap();
+    assert!(first.is_worker_running());
+
+    app.configure_app_lock("correct-horse-battery-staple", 5).unwrap();
+    assert!(app.lock_app_now().unwrap().locked);
+    assert!(!first.is_worker_running(), "lock_app_now must stop running worker subprocess");
+    assert!(app.unlock_app("correct-horse-battery-staple").unwrap());
+
+    let _ = first.preflight(&sample).unwrap();
+    assert!(first.is_worker_running());
+    app.attach_mode_a(Some("http://127.0.0.1:18999".to_owned()), None, None, "gen-key".to_owned());
+    let view = app.final_polish(open_tender(&team)).unwrap();
+    assert!(view.local_ai);
+    assert!(first.is_worker_running(), "read-only local_ai probe must not evict the parsing worker");
+}

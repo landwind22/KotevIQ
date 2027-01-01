@@ -14,7 +14,7 @@ import sys
 import time
 import urllib.request
 from pathlib import Path
-from typing import Final, TypedDict
+from typing import Final, NotRequired, TypedDict
 
 HERE: Final = Path(__file__).resolve().parent
 TRIES: Final = 10
@@ -25,6 +25,7 @@ class ModelFile(TypedDict):
     path: str
     url: str
     sha256: str
+    bytes: NotRequired[int]
 
 
 def sha256(path: Path) -> str:
@@ -34,7 +35,12 @@ def sha256(path: Path) -> str:
 
 def fetch(model: ModelFile, folder: Path) -> None:
     target = folder / model["path"]
-    if target.is_file() and sha256(target) == model["sha256"]:
+    expected_bytes = model.get("bytes")
+    if (
+        target.is_file()
+        and (expected_bytes is None or target.stat().st_size == expected_bytes)
+        and sha256(target) == model["sha256"]
+    ):
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_name(f"{target.name}.part")
@@ -47,6 +53,10 @@ def fetch(model: ModelFile, folder: Path) -> None:
                 raise
             print(f"{model['path']}: {type(error).__name__}, trying again", file=sys.stderr)
             time.sleep(attempt)
+    if expected_bytes is not None and part.stat().st_size != expected_bytes:
+        actual_bytes = part.stat().st_size
+        part.unlink()
+        raise SystemExit(f"{model['path']}: size is {actual_bytes}, not {expected_bytes}")
     found = sha256(part)
     if found != model["sha256"]:
         part.unlink()

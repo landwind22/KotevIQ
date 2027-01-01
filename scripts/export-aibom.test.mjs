@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
-import { buildCycloneDxAibom, parseAibomManifest } from "./export-aibom.mjs";
+import { buildCycloneDxAibom, parseAibomManifest, verifyWorkerModelsMatchManifest } from "./export-aibom.mjs";
 
 const UUID_URN_RE = /^urn:uuid:[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
@@ -78,4 +78,56 @@ aibom_inventory:
   assert.equal(parsed.asOf, "2026-12-20");
   assert.equal(parsed.components[0].name, "TestModel.gguf");
   assert.equal(parsed.components[0].note, "line one\nline two");
+});
+
+test("verifyWorkerModelsMatchManifest confirms bidirectional worker/models.json parity and rejects drift", () => {
+  const manifest = parseAibomManifest(readFileSync(resolve("governance/ai_risk_manifest.yaml"), "utf8"));
+  const workerModels = JSON.parse(readFileSync(resolve("worker/models.json"), "utf8"));
+  assert.ok(verifyWorkerModelsMatchManifest(workerModels, manifest) >= 5);
+
+  const tampered = [{ path: "RapidOcr/fake.onnx", sha256: "f".repeat(64) }];
+  assert.throws(() => verifyWorkerModelsMatchManifest(tampered, manifest), /missing from ai_risk_manifest\.yaml/);
+
+  const wrongName = workerModels.map((entry, idx) =>
+    idx === 2 ? { ...entry, path: "docling-project--docling-layout-heron/renamed.safetensors" } : entry,
+  );
+  assert.throws(() => verifyWorkerModelsMatchManifest(wrongName, manifest), /name mismatch/);
+
+  const staleManifest = {
+    ...manifest,
+    components: [
+      ...manifest.components,
+      {
+        bom_ref: "model-stale-worker",
+        type: "machine-learning-model",
+        name: "stale_weight.onnx",
+        role: "old OCR model",
+        version: "v1.0.0",
+        hash: `sha256:${"e".repeat(64)}`,
+      },
+    ],
+  };
+  assert.throws(() => verifyWorkerModelsMatchManifest(workerModels, staleManifest), /extra in ai_risk_manifest\.yaml/);
+
+  const unpinnedIgnored = {
+    ...manifest,
+    components: [
+      ...manifest.components,
+      {
+        bom_ref: "model-candidate-worker",
+        type: "machine-learning-model",
+        name: "candidate_weight.onnx",
+        role: "not shipped",
+        version: "unpinned",
+        hash: "unset",
+      },
+    ],
+  };
+  assert.ok(verifyWorkerModelsMatchManifest(workerModels, unpinnedIgnored) >= 5);
+
+  const dupWorker = [
+    ...workerModels,
+    { path: "RapidOcr/dup/PP-OCRv6_det_small.onnx", sha256: workerModels[5].sha256 },
+  ];
+  assert.throws(() => verifyWorkerModelsMatchManifest(dupWorker, manifest), /duplicate hash/);
 });

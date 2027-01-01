@@ -8,7 +8,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kotev_app::ports::{DocumentParser, ParsedDocument, PortError, PortErrorKind, PortResult};
 use kotev_domain::tender::{ReadabilityReport, Sha256Hex};
@@ -77,6 +77,7 @@ pub struct WorkerClient {
     command: WorkerCommand,
     timeout: Duration,
     document_timeout: Duration,
+    idle_timeout: Option<Duration>,
     session: Mutex<Session>,
 }
 
@@ -84,6 +85,7 @@ pub struct WorkerClient {
 struct Session {
     worker: Option<Worker>,
     last_id: u64,
+    last_used: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -117,7 +119,13 @@ impl WorkerClient {
     /// The worker starts on the first request, not here. `timeout` bounds each request,
     /// including a start: a parse with OCR can take minutes, so size it for the largest file.
     pub fn new(command: WorkerCommand, timeout: Duration) -> Self {
-        Self { command, timeout, document_timeout: timeout, session: Mutex::new(Session::default()) }
+        Self {
+            command,
+            timeout,
+            document_timeout: timeout,
+            idle_timeout: None,
+            session: Mutex::new(Session::default()),
+        }
     }
 
     /// Gives a request that reads a file its own time, because a long PDF takes minutes.
@@ -125,6 +133,57 @@ impl WorkerClient {
     pub const fn with_document_timeout(mut self, timeout: Duration) -> Self {
         self.document_timeout = timeout;
         self
+    }
+
+    /// Marks the running worker eligible for eviction via [`Self::evict_if_idle`] after `timeout`.
+    #[must_use]
+    pub const fn with_idle_timeout(mut self, timeout: Duration) -> Self {
+        self.idle_timeout = Some(timeout);
+        self
+    }
+
+    /// Stops the child worker process if one is alive; returns `true` only when a live child was stopped.
+    /// The next request starts a fresh worker.
+    pub fn stop_worker(&self) -> bool {
+        let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+        session.last_used = None;
+        session.worker.take().is_some_and(|mut worker| worker.is_running())
+    }
+
+    /// Stops the child worker process without blocking on an active request.
+    /// Returns `false` when the session lock is held or no live child was stopped.
+    pub fn try_stop_worker(&self) -> bool {
+        let mut session = match self.session.try_lock() {
+            Ok(session) => session,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        };
+        session.last_used = None;
+        session.worker.take().is_some_and(|mut worker| worker.is_running())
+    }
+
+    /// Stops the child worker process without blocking if it has been idle for at least `idle_timeout`.
+    /// Returns `false` when the session lock is held by an active request or no live child was stopped.
+    pub fn evict_if_idle(&self) -> bool {
+        let Some(timeout) = self.idle_timeout else {
+            return false;
+        };
+        let mut session = match self.session.try_lock() {
+            Ok(session) => session,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return false,
+        };
+        if session.last_used.is_some_and(|at| at.elapsed() >= timeout) {
+            session.last_used = None;
+            return session.worker.take().is_some_and(|mut worker| worker.is_running());
+        }
+        false
+    }
+
+    /// True when a spawned worker process is still alive.
+    pub fn is_worker_running(&self) -> bool {
+        let mut session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+        session.worker.as_mut().is_some_and(Worker::is_running)
     }
 
     fn call<T>(&self, method: Method, file: &Path, decode: fn(Value) -> PortResult<T>) -> PortResult<T> {
@@ -154,11 +213,18 @@ impl WorkerClient {
                 Err(ReplyError::Broken(error)) => Err(error),
             }
         });
-        outcome.unwrap_or_else(|error| {
-            tracing::warn!(method = method.name(), reason = error.context, "parsing worker replaced");
-            session.worker = None;
-            Err(error)
-        })
+        match outcome {
+            Ok(value) => {
+                session.last_used = Some(Instant::now());
+                value
+            }
+            Err(error) => {
+                tracing::warn!(method = method.name(), reason = error.context, "parsing worker replaced");
+                session.worker = None;
+                session.last_used = None;
+                Err(error)
+            }
+        }
     }
 
     /// Assembles a `.docx` release document with OOXML tracked changes (`w:ins`) for every

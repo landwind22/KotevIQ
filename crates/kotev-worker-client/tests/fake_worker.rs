@@ -178,3 +178,37 @@ fn the_client_is_shareable_across_threads() {
     fn assert_port<T: DocumentParser>() {}
     assert_port::<WorkerClient>();
 }
+
+#[test]
+fn worker_client_stop_worker_terminates_child_and_respawns_on_next_call() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = dir.path().join("requests.jsonl");
+    let Some(client) = fake("ok", Some(&record), Duration::from_secs(10)) else { return };
+    assert!(!client.is_worker_running());
+    let _ = client.preflight(Path::new(FILE)).unwrap();
+    assert!(client.is_worker_running());
+    assert!(client.stop_worker());
+    assert!(!client.is_worker_running());
+    assert!(!client.stop_worker());
+    let doc = client.parse(Path::new(FILE)).unwrap();
+    assert_eq!(doc.pages.len(), 1);
+    assert!(client.is_worker_running());
+    assert!(client.try_stop_worker());
+    assert!(!client.is_worker_running());
+    assert!(!client.try_stop_worker());
+    assert!(!client.stop_worker());
+}
+
+#[test]
+fn worker_client_evict_if_idle_stops_worker_only_after_idle_timeout() {
+    let Some(client) = fake("ok", None, Duration::from_secs(10)) else { return };
+    let client = client.with_idle_timeout(Duration::from_millis(80));
+    let _ = client.preflight(Path::new(FILE)).unwrap();
+    assert!(client.is_worker_running());
+    assert!(!client.evict_if_idle());
+    assert!(client.is_worker_running());
+    std::thread::sleep(Duration::from_millis(120));
+    assert!(client.evict_if_idle());
+    assert!(!client.is_worker_running());
+    assert!(!client.evict_if_idle());
+}

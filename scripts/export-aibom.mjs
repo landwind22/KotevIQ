@@ -229,16 +229,79 @@ export function buildCycloneDxAibom(manifest, { includeCandidates = false } = {}
   };
 }
 
+const WORKER_WEIGHT_RE = /\.(?:safetensors|onnx)$/i;
+
+/**
+ * Verifies bidirectional hash and basename parity between `worker/models.json` weights and shipped
+ * worker-weight entries in `aibom_inventory`.
+ */
+export function verifyWorkerModelsMatchManifest(workerModels, manifest) {
+  const shippedWeights = manifest.components.filter(
+    (c) =>
+      isShippedComponent(c) &&
+      c.type === "machine-learning-model" &&
+      typeof c.name === "string" &&
+      WORKER_WEIGHT_RE.test(c.name),
+  );
+  const manifestByHash = new Map();
+  for (const comp of shippedWeights) {
+    const hash = comp.hash.slice("sha256:".length).toLowerCase();
+    const fileName = comp.name.split(/\s+/).pop().toLowerCase();
+    const existing = manifestByHash.get(hash);
+    if (existing) {
+      throw new Error(`ai_risk_manifest.yaml duplicate hash ${hash} for ${existing} and ${fileName}`);
+    }
+    manifestByHash.set(hash, fileName);
+  }
+  const weightEntries = workerModels.filter(
+    (m) => typeof m.path === "string" && WORKER_WEIGHT_RE.test(m.path),
+  );
+  const workerByHash = new Map();
+  const missing = [];
+  const nameMismatch = [];
+  for (const entry of weightEntries) {
+    const hash = String(entry.sha256).toLowerCase();
+    const baseName = entry.path.split("/").pop().toLowerCase();
+    const existing = workerByHash.get(hash);
+    if (existing) {
+      throw new Error(`worker/models.json duplicate hash ${hash} for ${existing} and ${baseName}`);
+    }
+    workerByHash.set(hash, baseName);
+    const expectedName = manifestByHash.get(hash);
+    if (!expectedName) {
+      missing.push(entry.path);
+    } else if (expectedName !== baseName) {
+      nameMismatch.push(`${entry.path} (manifest: ${expectedName})`);
+    }
+  }
+  const stale = shippedWeights
+    .filter((c) => !workerByHash.has(c.hash.slice("sha256:".length).toLowerCase()))
+    .map((c) => c.name);
+  if (missing.length > 0 || nameMismatch.length > 0 || stale.length > 0) {
+    const parts = [];
+    if (missing.length > 0) parts.push(`missing from ai_risk_manifest.yaml: ${missing.join(", ")}`);
+    if (nameMismatch.length > 0) parts.push(`name mismatch: ${nameMismatch.join(", ")}`);
+    if (stale.length > 0) parts.push(`extra in ai_risk_manifest.yaml: ${stale.join(", ")}`);
+    throw new Error(`worker/models.json drift — ${parts.join("; ")}`);
+  }
+  return weightEntries.length;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
   const includeCandidates = args.includes("--include-candidates");
   const positional = args.filter((a) => !a.startsWith("--"));
+  const defaultManifestPath = resolve(REPO_ROOT, "governance/ai_risk_manifest.yaml");
   const input = resolve(REPO_ROOT, positional[0] ?? "governance/ai_risk_manifest.yaml");
   const output = positional[1] ? resolve(REPO_ROOT, positional[1]) : null;
   const manifest = parseAibomManifest(readFileSync(input, "utf8"));
   if (manifest.components.length === 0) {
     console.error("export-aibom: no components found in aibom_inventory");
     process.exit(1);
+  }
+  const workerModelsPath = resolve(REPO_ROOT, "worker/models.json");
+  if (input === defaultManifestPath) {
+    verifyWorkerModelsMatchManifest(JSON.parse(readFileSync(workerModelsPath, "utf8")), manifest);
   }
   const bom = buildCycloneDxAibom(manifest, { includeCandidates });
   const json = `${JSON.stringify(bom, null, 2)}\n`;

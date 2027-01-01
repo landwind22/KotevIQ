@@ -12,13 +12,14 @@ import hashlib
 import json
 import logging
 import os
+import socket
 import sys
 import time
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from enum import IntEnum
-from typing import IO, Final
+from typing import IO, Final, NoReturn
 
 from kotev_worker import docling_backend, docx, parse, pii
 from kotev_worker.builtin import BuiltinBackend
@@ -31,8 +32,43 @@ MAX_REDACT_UTF8_BYTES: Final = 1 << 20
 MAX_DOCX_PARAGRAPHS: Final = 5_000
 MAX_ID: Final = (1 << 53) - 1
 _DISCARD_CHUNK: Final = 1 << 16
+_BLOCKED_FAMILIES: Final = frozenset(
+    family
+    for family in (socket.AF_INET, socket.AF_INET6, getattr(socket, "AF_PACKET", None))
+    if family is not None
+)
 
 log = logging.getLogger("kotev_worker")
+
+
+class _OfflineSocket(socket.socket):
+    def __init__(
+        self,
+        family: socket.AddressFamily | int = -1,
+        type: socket.SocketKind | int = -1,
+        proto: int = -1,
+        fileno: int | None = None,
+    ) -> None:
+        if fileno is None and (family == -1 or family in _BLOCKED_FAMILIES):
+            raise PermissionError("worker network disabled")
+        super().__init__(family, type, proto, fileno)
+
+
+def _refuse_network(*_args: object, **_kwargs: object) -> NoReturn:
+    raise PermissionError("worker network disabled")
+
+
+def block_network() -> None:
+    """Denies IP socket creation and DNS resolution inside the worker process."""
+    if socket.socket is _OfflineSocket:
+        return
+    socket.socket = _OfflineSocket  # type: ignore[misc]  # rebinding stdlib socket class
+    socket.getaddrinfo = _refuse_network
+    socket.create_connection = _refuse_network
+    socket.gethostbyname = _refuse_network
+    socket.gethostbyname_ex = _refuse_network
+    socket.gethostbyaddr = _refuse_network
+    socket.getnameinfo = _refuse_network
 
 
 class _InvalidParams(Exception):
@@ -234,6 +270,7 @@ def _discard_rest_of_line(stdin: IO[bytes]) -> None:
 
 
 def main() -> None:
+    block_network()
     # Library warnings can quote names from inside a hostile file, so none reach stderr.
     warnings.simplefilter("ignore")
     logging.basicConfig(
