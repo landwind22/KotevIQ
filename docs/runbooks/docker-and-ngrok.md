@@ -99,8 +99,11 @@ verify the stamped labels before recreating the stack:
 
 ```bash
 set -euo pipefail
-git diff --quiet && git diff --cached --quiet || { echo "dirty working tree; build from a clean commit snapshot" >&2; exit 1; }
-export KOTEV_TAG=local
+test -z "$(git status --porcelain --untracked-files=all)" || { echo "dirty or untracked files in working tree; build from a clean commit snapshot" >&2; exit 1; }
+if [ -z "${KOTEV_TAG:-}" ] && [ -f .env ]; then
+  KOTEV_TAG=$(awk -F= '/^[[:space:]]*KOTEV_TAG=/{sub(/^[[:space:]]*KOTEV_TAG=/,""); gsub(/^[[:space:]"'\'']+|[[:space:]"'\''\r]+$/,""); v=$0} END{print v}' .env)
+fi
+export KOTEV_TAG="${KOTEV_TAG:-local}"
 SHA=$(git rev-parse --short HEAD)
 NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 podman tag "localhost/koteviq/workpack-api:${KOTEV_TAG}" localhost/koteviq/workpack-api:previous
