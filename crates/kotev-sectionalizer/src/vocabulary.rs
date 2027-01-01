@@ -227,6 +227,7 @@ pub(crate) const CONCEPTS: &[Concept] = &[
     subject(&["material certificate", "mill certificate", "material test certificate", "material traceability"]),
     subject(&["manufacturer authorisation", "authorised dealer", "authorised distributor"]),
     topic(&["manufacturer", "maker", "producer", "oem"]),
+    kind_of(&["manufacturer"], &["approved manufacturer", "approved manufacturers list", "approved vendor", "approved vendor list", "named manufacturer", "aml", "avl", "fabricant agréé", "fournisseur agréé"]),
     topic(&["inspect", "check", "examine"]),
 
     // Engineering, construction and handover.

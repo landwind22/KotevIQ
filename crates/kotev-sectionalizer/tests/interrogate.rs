@@ -483,9 +483,15 @@ fn t_wrong_met_hybrid_hard_gates_block_cosine_one_decoys_without_calling_embedde
     let s = state(vec![
         met(requirement(1, "4.1", 3, "The Contractor shall hold ISO 9001 certification.")),
         met(requirement(2, "4.2", 4, "The Contractor shall provide a bid bond.")),
+        met(requirement(3, "5.5", 6, "Pressure safety valves removed for overhaul must be tested and recertified.")),
     ]);
-    let emb = StubEmbedder::returning(vec![vec![1.0, 0.0], vec![1.0, 0.0], vec![1.0, 0.0]]);
-    for decoy in ["Do we need ISO 14001 certification?", "Must we submit a performance bond?", "?"] {
+    let emb = StubEmbedder::returning(vec![vec![1.0, 0.0], vec![1.0, 0.0], vec![1.0, 0.0], vec![1.0, 0.0]]);
+    for decoy in [
+        "Do we need ISO 14001 certification?",
+        "Must we submit a performance bond?",
+        "Must the pressure safety valves come from an approved manufacturer?",
+        "?",
+    ] {
         assert_eq!(ask_hybrid(&s, decoy, &emb), NOT_FOUND, "{decoy}");
     }
     assert_eq!(emb.calls.load(Ordering::Relaxed), 0);
