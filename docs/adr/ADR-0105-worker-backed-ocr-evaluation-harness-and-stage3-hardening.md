@@ -83,7 +83,7 @@ Chosen option: **Option B**, paired with the eight Stage 3 hardening items.
 
 - `fake_ocr_parser_scores_critical_field_accuracy_lookalike_catch_and_table_fidelity`
 - `file_backed_golden_rejects_path_traversal_missing_worker_and_ocr_pages_conflict`
-- `cli_worker_flag_parses_markdown_tender_and_reports_table_and_timing` (executes against real worker when `KOTEV_WORKER` or `worker/.venv` is present; prints `SKIPPED` otherwise)
+- `cli_worker_flag_parses_markdown_tender_and_reports_table_and_timing` (executes against real worker when `KOTEV_WORKER` or the local worker virtual environment is present; prints `SKIPPED` otherwise)
 - `cli_refuses_invalid_worker_bin_and_zero_worker_timeout`
 - `test_stage4_epc_degraded_scans_tables_critical_fields_and_timing`
 - `stage3_persists_extraction_review_and_critical_fields_into_source_page_and_enforces_c_11_on_crop`
