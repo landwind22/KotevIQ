@@ -460,8 +460,15 @@ impl InterrogationCache {
     }
 
     fn merge_if_current(&mut self, expected_epoch: u64, workpack_id: WorkpackId, incoming: &ClauseVectorCache) {
-        if self.epoch != expected_epoch || incoming.is_empty() {
+        if self.epoch != expected_epoch {
             return;
+        }
+        let Some(new_dim) = incoming.dimension() else {
+            return;
+        };
+        if self.workpacks.values().any(|(_, c)| c.dimension().is_some_and(|d| d != new_dim)) {
+            self.epoch = self.epoch.wrapping_add(1);
+            self.workpacks.clear();
         }
         self.clock_seq = self.clock_seq.wrapping_add(1);
         let seq = self.clock_seq;
@@ -2681,9 +2688,15 @@ mod tests {
     #[test]
     fn c_08_interrogation_cache_evicts_lru_drops_stale_epoch_and_removes_shredded_workpack() {
         struct UnitEmbedder;
+        struct Dim3Embedder;
         impl kotev_app::ports::Embedder for UnitEmbedder {
             fn embed(&self, texts: &[&str]) -> PortResult<Vec<Vec<f32>>> {
                 Ok(vec![vec![1.0, 0.0]; texts.len()])
+            }
+        }
+        impl kotev_app::ports::Embedder for Dim3Embedder {
+            fn embed(&self, texts: &[&str]) -> PortResult<Vec<Vec<f32>>> {
+                Ok(vec![vec![1.0, 0.0, 0.0]; texts.len()])
             }
         }
         let wp = |n: u8| WorkpackId::from_bytes([n; 32]);
@@ -2748,6 +2761,30 @@ mod tests {
         assert_eq!(cache.workpacks.len(), MAX_CACHED_WORKPACKS);
         assert!(cache.workpacks.contains_key(&wp(1)), "recently used wp(1) must stay cached");
         assert!(!cache.workpacks.contains_key(&wp(2)), "oldest wp(2) must be evicted");
+
+        let mut dim3 = ClauseVectorCache::new();
+        let _ = answer_question_with_embedder_cached(
+            &state,
+            Question::Text("Must work be done locally?"),
+            today,
+            Some(&Dim3Embedder),
+            Some(&mut dim3),
+        );
+        assert_eq!(dim3.dimension(), Some(3));
+        let (pre_swap_epoch, _) = cache.snapshot_subset(wp(1), &keep);
+        cache.merge_if_current(pre_swap_epoch, wp(1), &dim3);
+        assert_eq!(cache.workpacks.len(), 1, "dim change must clear stale workpacks");
+        assert_eq!(
+            cache.workpacks.get(&wp(1)).and_then(|(_, c)| c.dimension()),
+            Some(3),
+            "shared cache must adopt the new dimension"
+        );
+        cache.merge_if_current(pre_swap_epoch, wp(1), &populated);
+        assert_eq!(
+            cache.workpacks.get(&wp(1)).and_then(|(_, c)| c.dimension()),
+            Some(3),
+            "stale pre-swap dim merge must be dropped"
+        );
 
         cache.clear_all();
         assert!(cache.workpacks.is_empty());

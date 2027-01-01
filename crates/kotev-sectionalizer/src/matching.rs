@@ -82,8 +82,13 @@ impl ClauseVectorCache {
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    #[must_use]
+    pub const fn dimension(&self) -> Option<usize> {
+        self.dim
     }
 
     pub fn clear(&mut self) {
