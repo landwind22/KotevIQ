@@ -14,10 +14,11 @@ use kotev_domain::policy::OrgPolicy;
 use kotev_domain::tender::Sha256Hex;
 use kotev_domain::time::PlainDate;
 use kotev_heritage::{
-    ChunkView, DocType, FileId, FileNotes, Fused, Match, PrivacyFlag, SourceFile, ValidityFlag, rank,
+    ChunkView, DocType, FileId, FileNotes, Fused, Match, PolicyFile, PrivacyFlag, SourceFile, ValidityFlag,
+    is_policy_file_name, policy_topic_key, rank, superseded_policy_files,
 };
 use kotev_polish::stated_dates;
-use kotev_store::{IndexedChunk, NotedFile};
+use kotev_store::{IndexedChunk, IndexedPolicyFile, NotedFile};
 use serde::{Deserialize, Serialize};
 
 use crate::app::{App, DATA_DIR_UNAVAILABLE};
@@ -87,7 +88,12 @@ pub(crate) struct Judged {
 
 /// Puts the passages in the order of the policy and says which ones have run out. The date of a passage is the newest
 /// one that it states: when the file was saved says nothing about an old certificate.
-pub(crate) fn judge(passages: &mut Passages, policy: &OrgPolicy, today: PlainDate) -> Vec<Judged> {
+pub(crate) fn judge(
+    passages: &mut Passages,
+    superseded: &BTreeSet<Uuid7>,
+    policy: &OrgPolicy,
+    today: PlainDate,
+) -> Vec<Judged> {
     let (fused, chunks): (Vec<Fused>, Vec<IndexedChunk>) = std::mem::take(&mut passages.found).into_iter().unzip();
     let mut looked_at: BTreeMap<i64, _> = chunks
         .into_iter()
@@ -105,7 +111,7 @@ pub(crate) fn judge(passages: &mut Passages, policy: &OrgPolicy, today: PlainDat
                 ownership: passages.whose.of(chunk.file_id),
                 proven: false,
                 privacy: passages.checks.get(&chunk.chunk_rowid).map_or_default(|check| check.warnings.flags.clone()),
-                superseded: false,
+                superseded: superseded.contains(&chunk.file_id),
             };
             (chunk.chunk_rowid, (file, has_ended, next_end, chunk))
         })
@@ -124,8 +130,7 @@ pub(crate) fn judge(passages: &mut Passages, policy: &OrgPolicy, today: PlainDat
                 ValidityFlag::ExpiredCertificate if has_ended => None,
                 ValidityFlag::ExpiredCertificate => Some("old_certificate"),
                 ValidityFlag::OldPrice => Some("old_price"),
-                // Nothing compares the policies on this PC with each other yet (G-39).
-                ValidityFlag::SupersededPolicy => None,
+                ValidityFlag::SupersededPolicy => Some("superseded_policy"),
             });
             let is_over = expires_on.is_some_and(|day| day < today);
             let ended = has_ended.then_some(if is_over { "expired" } else { "partly_expired" });
@@ -136,6 +141,77 @@ pub(crate) fn judge(passages: &mut Passages, policy: &OrgPolicy, today: PlainDat
 }
 
 impl App {
+    /// Returns file IDs among `passages` that are superseded by a newer indexed policy file with
+    /// the same ownership and normalized topic (FR-13).
+    pub(crate) fn superseded_policy_files(&self, passages: &Passages, today: PlainDate) -> PortResult<BTreeSet<Uuid7>> {
+        let hit_policy_ids: BTreeSet<Uuid7> = passages
+            .found
+            .iter()
+            .filter(|(_, chunk)| is_policy_file_name(&chunk.file_name))
+            .map(|(_, chunk)| chunk.file_id)
+            .collect();
+        if hit_policy_ids.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let all_policies = self.store.policy_files()?;
+        let keyed: Vec<(IndexedPolicyFile, String)> = all_policies
+            .into_iter()
+            .filter_map(|file| {
+                let key = policy_topic_key(&file.file_name, file.parent_hash.as_str())?;
+                Some((file, key))
+            })
+            .collect();
+        let hit_topics: BTreeSet<String> = keyed
+            .iter()
+            .filter(|(file, _)| hit_policy_ids.contains(&file.file_id))
+            .map(|(_, key)| key.clone())
+            .collect();
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for (_, key) in &keyed {
+            if hit_topics.contains(key) {
+                *counts.entry(key.as_str()).or_default() += 1;
+            }
+        }
+        let candidates: Vec<&IndexedPolicyFile> = keyed
+            .iter()
+            .filter(|(_, key)| counts.get(key.as_str()).copied().unwrap_or(0) >= 2)
+            .map(|(file, _)| file)
+            .collect();
+        if candidates.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let mut whose = passages.whose.clone();
+        let missing_ids: BTreeSet<Uuid7> =
+            candidates.iter().map(|file| file.file_id).filter(|id| !hit_policy_ids.contains(id)).collect();
+        if !missing_ids.is_empty() {
+            whose.add(self.whose_files(&missing_ids)?);
+        }
+        let undated_ids: BTreeSet<Uuid7> =
+            candidates.iter().filter(|file| file.doc_date.is_none()).map(|file| file.file_id).collect();
+        let chunk_texts = self.store.file_chunk_texts(&undated_ids, 8)?;
+        let policy_inputs: Vec<PolicyFile<'_>> = candidates
+            .iter()
+            .map(|file| {
+                let stated_date = file.doc_date.or_else(|| {
+                    chunk_texts.get(&file.file_id)?.iter().filter_map(|text| stated_dates(text, today).written).max()
+                });
+                PolicyFile {
+                    file_id: FileId(file.file_id),
+                    file_name: &file.file_name,
+                    scope_key: file.parent_hash.as_str(),
+                    content_hash: file.sha256.as_str(),
+                    ownership: whose.of(file.file_id),
+                    stated_date,
+                }
+            })
+            .collect();
+        Ok(superseded_policy_files(&policy_inputs)
+            .into_iter()
+            .map(|id| id.0)
+            .filter(|id| hit_policy_ids.contains(id))
+            .collect())
+    }
+
     /// Checks passages of files in the index. Each has a key, its file and its text. One whose file left the index is
     /// left out, because nobody can check it. The flags are those of the content, whatever name a copy goes by: the
     /// decision of a person belongs to the content too.

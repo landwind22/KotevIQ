@@ -9,7 +9,7 @@ use std::path::Path;
 
 use kotev_app::ports::AuditLog as _;
 use kotev_domain::audit::AuditEntry;
-use kotev_domain::ids::{SectionId, WorkpackId};
+use kotev_domain::ids::{SectionId, VersionId, WorkpackId};
 use kotev_domain::org::Department;
 use kotev_domain::state::TenderState;
 use kotev_domain::tender::{Approval, NonEmptyText, OutputFile, OutputKind, Sha256Hex, TenderStatus};
@@ -72,6 +72,7 @@ impl DraftContent {
 /// The latest published draft of one section.
 pub(crate) struct LatestDraft {
     pub(crate) section_id: SectionId,
+    pub(crate) version_id: VersionId,
     pub(crate) department: Department,
     seq: u32,
     /// None when the draft has not reached this PC.
@@ -194,7 +195,7 @@ pub(crate) fn file_name_from(title: &str, what: &str) -> String {
     format!("{} - {what}.zip", if clean.is_empty() { "Bid" } else { clean })
 }
 
-fn sha256_of(bytes: &[u8]) -> Result<Sha256Hex, CommandError> {
+pub(crate) fn sha256_of(bytes: &[u8]) -> Result<Sha256Hex, CommandError> {
     Sha256Hex::parse(&hex::encode(Sha256::digest(bytes))).map_err(|_| INVALID)
 }
 
@@ -240,8 +241,8 @@ impl App {
         for section in state.sections.values() {
             let Some(version) = section.versions.last() else { continue };
             let bytes = self.section_draft(tender_id, version.version_id)?;
-            let (section_id, department) = (section.section_id, section.department);
-            drafts.push(LatestDraft { section_id, department, seq: version.seq, bytes });
+            let (section_id, version_id, department) = (section.section_id, version.version_id, section.department);
+            drafts.push(LatestDraft { section_id, version_id, department, seq: version.seq, bytes });
         }
         drafts.sort_by_key(|draft| draft.department);
         Ok(drafts)
@@ -249,11 +250,11 @@ impl App {
 
     pub(crate) fn draft_texts(&self, tender_id: WorkpackId, state: &TenderState) -> Result<DraftTexts, CommandError> {
         let mut read = DraftTexts { texts: Vec::new(), unread: Vec::new() };
-        for LatestDraft { department, bytes, .. } in self.latest_drafts(tender_id, state)? {
-            match bytes.as_deref().map(DraftContent::of) {
-                Some(DraftContent::Text(text)) if text.trim().is_empty() => {}
-                Some(DraftContent::Text(text)) => read.texts.push(text),
-                Some(DraftContent::File(_)) | None => read.unread.push(department),
+        for LatestDraft { version_id, department, bytes, .. } in self.latest_drafts(tender_id, state)? {
+            match bytes.as_deref().and_then(|b| self.extract_draft_text(tender_id, version_id, b)) {
+                Some(text) if text.trim().is_empty() => {}
+                Some(text) => read.texts.push(text),
+                None => read.unread.push(department),
             }
         }
         Ok(read)

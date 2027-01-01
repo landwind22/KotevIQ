@@ -1408,7 +1408,7 @@ const HeritageHit = z.strictObject({
   doc_date: PlainDate.nullable(),
   expires_on: PlainDate.nullable(),
   /** Why what it states may hold no more. */
-  age: z.array(z.enum(["expired", "partly_expired", "old_certificate", "old_price"])),
+  age: z.array(z.enum(["expired", "partly_expired", "old_certificate", "old_price", "superseded_policy"])),
   /** What its file holds that not everybody may read. */
   flags: z.array(PrivacyFlag),
   /** The other clients that the passage names. */

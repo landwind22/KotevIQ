@@ -60,6 +60,18 @@ pub struct IndexedChunk {
     pub ocr_confidence: Option<u8>,
 }
 
+/// Safe metadata for an indexed policy file candidate (FR-13, C-19).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexedPolicyFile {
+    pub file_id: Uuid7,
+    /// File name without any folder prefix.
+    pub file_name: String,
+    /// SHA-256 of the parent directory bytes (never exposes raw file paths).
+    pub parent_hash: Sha256Hex,
+    pub sha256: Sha256Hex,
+    pub doc_date: Option<PlainDate>,
+}
+
 /// One searchable piece of a file.
 #[derive(Debug, Clone, Copy)]
 pub struct NewChunk<'a> {
@@ -433,6 +445,89 @@ impl Store {
         })
     }
 
+    /// Returns unlocked indexed files whose base file name carries a policy keyword (FR-13, C-19).
+    /// Parent directory paths are replaced by their SHA-256 hash before leaving this module.
+    pub fn policy_files(&self) -> PortResult<Vec<IndexedPolicyFile>> {
+        const POLICY_WORDS: &[&str] = &["policy", "policies", "politique", "politiques", "charte", "chartes"];
+        self.with_read_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT file_id, path, sha256, doc_date
+                     FROM source_file
+                     WHERE locked = 0
+                       AND (lower(path) LIKE '%policy%'
+                         OR lower(path) LIKE '%policies%'
+                         OR lower(path) LIKE '%politique%'
+                         OR lower(path) LIKE '%charte%')",
+                )
+                .map_err(db("list indexed policy files"))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                    ))
+                })
+                .map_err(db("list indexed policy files"))?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (file_id, raw_path, sha256, doc_date) = row.map_err(db("read indexed policy file"))?;
+                let name = file_name(&raw_path);
+                if name.to_ascii_lowercase().ends_with(".zip") {
+                    continue;
+                }
+                let has_policy_word = name
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|part| POLICY_WORDS.contains(&part.to_lowercase().as_str()));
+                if !has_policy_word {
+                    continue;
+                }
+                let file_id = file_id.parse().map_err(|_| PortError::new(PortErrorKind::Corrupt, "policy file_id"))?;
+                let sha256 =
+                    Sha256Hex::parse(&sha256).map_err(|_| PortError::new(PortErrorKind::Corrupt, "policy sha256"))?;
+                let doc_date = doc_date
+                    .as_deref()
+                    .map(str::parse::<PlainDate>)
+                    .transpose()
+                    .map_err(|_| PortError::new(PortErrorKind::Corrupt, "policy doc_date"))?;
+                let parent_hash = self.digest.sha256(parent_dir(&raw_path).as_bytes());
+                out.push(IndexedPolicyFile { file_id, file_name: name, parent_hash, sha256, doc_date });
+            }
+            Ok(out)
+        })
+    }
+
+    /// Reads up to `max_chunks_per_file` chunk texts per requested file in reading order.
+    pub fn file_chunk_texts(
+        &self,
+        file_ids: &BTreeSet<Uuid7>,
+        max_chunks_per_file: usize,
+    ) -> PortResult<BTreeMap<Uuid7, Vec<String>>> {
+        if file_ids.is_empty() || max_chunks_per_file == 0 {
+            return Ok(BTreeMap::new());
+        }
+        let limit = i64::try_from(max_chunks_per_file).map_err(|_| encoding_error())?;
+        self.with_read_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached("SELECT text FROM chunk WHERE file_id = ?1 ORDER BY chunk_rowid LIMIT ?2")
+                .map_err(db("read file chunk texts"))?;
+            let mut out = BTreeMap::new();
+            for file_id in file_ids {
+                let id = file_id.to_string();
+                let rows = stmt
+                    .query_map(rusqlite::params![id, limit], |r| r.get::<_, String>(0))
+                    .map_err(db("read file chunk texts"))?;
+                let texts: Vec<String> = rows.collect::<Result<_, _>>().map_err(db("read file chunk text"))?;
+                if !texts.is_empty() {
+                    out.insert(*file_id, texts);
+                }
+            }
+            Ok(out)
+        })
+    }
+
     /// Allows the file with this content to be used again although it has these flags, or with `None` holds it back,
     /// together with the audit entry of the person who decided. A file that is no longer indexed is not found.
     pub fn allow_reuse(&self, content: &Sha256Hex, flags: Option<&str>, change: AuditEntry) -> PortResult<()> {
@@ -463,6 +558,10 @@ impl Store {
 /// The name of a file, without its folder.
 fn file_name(path: &str) -> String {
     path.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("Document").to_owned()
+}
+
+fn parent_dir(path: &str) -> &str {
+    path.rfind(['/', '\\']).and_then(|at| path.get(..at)).unwrap_or("")
 }
 
 /// The headings above a passage, outermost first.

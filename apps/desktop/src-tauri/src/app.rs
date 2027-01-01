@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use kotev_ai::{API_KEY_ENV, ApiKey, LlamaClient};
 use kotev_app::ports::{
-    AuditLog as _, Clock, Digest as _, IdGenerator, LocalPolicy as _, ObjectKind, ObjectName, OwnHistory,
-    ParsedDocument, PortError, PortErrorKind, PortResult, SectionFiles as _, TextGenerator, Transport,
+    AuditLog as _, Clock, Digest as _, DocumentParser as _, IdGenerator, LocalPolicy as _, ObjectKind, ObjectName,
+    OwnHistory, ParsedDocument, PortError, PortErrorKind, PortResult, SectionFiles as _, TextGenerator, Transport,
     WorkPackStore as _,
 };
 use kotev_app::{AppError, Bus, Deps, TakeOverProposal, WorkPackService};
@@ -489,6 +489,72 @@ impl InterrogationCache {
     }
 }
 
+const MAX_CACHED_DRAFTS: usize = 32;
+const MAX_DRAFT_CACHE_BYTES: usize = 16 << 20;
+const MAX_DRAFT_PARSE_BYTES: usize = 32 << 20;
+
+#[derive(Default)]
+struct DraftTextCache {
+    epoch: u64,
+    clock_seq: u64,
+    total_bytes: usize,
+    entries: BTreeMap<(WorkpackId, VersionId, Sha256Hex), (u64, zeroize::Zeroizing<String>)>,
+}
+
+impl DraftTextCache {
+    fn lookup(&mut self, key: &(WorkpackId, VersionId, Sha256Hex)) -> (u64, Option<String>) {
+        let epoch = self.epoch;
+        let Some(entry) = self.entries.get_mut(key) else {
+            return (epoch, None);
+        };
+        self.clock_seq = self.clock_seq.wrapping_add(1);
+        entry.0 = self.clock_seq;
+        (epoch, Some(entry.1.as_str().to_owned()))
+    }
+
+    fn insert_if_current(&mut self, expected_epoch: u64, key: (WorkpackId, VersionId, Sha256Hex), text: String) {
+        if self.epoch != expected_epoch || text.len() > MAX_DRAFT_CACHE_BYTES {
+            return;
+        }
+        let incoming = text.len();
+        self.clock_seq = self.clock_seq.wrapping_add(1);
+        let seq = self.clock_seq;
+        if let Some((_, old)) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.len());
+        }
+        while (self.entries.len() >= MAX_CACHED_DRAFTS
+            || self.total_bytes.saturating_add(incoming) > MAX_DRAFT_CACHE_BYTES)
+            && let Some(oldest) = self.entries.iter().min_by_key(|(_, (used, _))| *used).map(|(k, _)| k.clone())
+        {
+            if let Some((_, evicted)) = self.entries.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted.len());
+            }
+        }
+        self.total_bytes = self.total_bytes.saturating_add(incoming);
+        self.entries.insert(key, (seq, zeroize::Zeroizing::new(text)));
+    }
+
+    fn remove_workpack(&mut self, workpack_id: WorkpackId) {
+        self.epoch = self.epoch.wrapping_add(1);
+        let mut freed = 0usize;
+        self.entries.retain(|(wp, _, _), (_, text)| {
+            if *wp == workpack_id {
+                freed = freed.saturating_add(text.len());
+                false
+            } else {
+                true
+            }
+        });
+        self.total_bytes = self.total_bytes.saturating_sub(freed);
+    }
+
+    fn clear_all(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.total_bytes = 0;
+        self.entries.clear();
+    }
+}
+
 /// One PC's KotevIQ.
 #[expect(missing_debug_implementations, reason = "most fields are trait objects with nothing useful to print")]
 pub struct App {
@@ -501,6 +567,7 @@ pub struct App {
     generator_model: Mutex<Option<String>>,
     mode_a_key: Mutex<Option<zeroize::Zeroizing<String>>>,
     interrogation_cache: Mutex<InterrogationCache>,
+    draft_text_cache: Mutex<DraftTextCache>,
     /// The generation server answers one request at a time. A request that waited there would use up its own
     /// time limit, so it waits here.
     pub(crate) model_turn: Mutex<()>,
@@ -600,8 +667,7 @@ impl App {
     }
 
     fn open_with_lock_policy(config: &Config, platform: Platform, seal_when_locked: bool) -> Result<Self, StartError> {
-        crate::files::create_private_dir(&config.data_dir).map_err(|_| DATA_DIR_UNAVAILABLE)?;
-        let data_dir_lock = lock_data_dir(&config.data_dir)?;
+        let data_dir_lock = prepare_data_dir(&config.data_dir)?;
         let db_key = store_key(platform.secrets.as_ref(), platform.entropy.as_ref())?;
         let identity =
             Arc::new(device_identity(platform.secrets.as_ref(), platform.ids.as_ref(), platform.entropy.as_ref())?);
@@ -656,6 +722,7 @@ impl App {
             generator_model: Mutex::new(None),
             mode_a_key: Mutex::new(None),
             interrogation_cache: Mutex::default(),
+            draft_text_cache: Mutex::default(),
             model_turn: Mutex::new(()),
             active_generators: AtomicUsize::new(0),
             bid_text: Mutex::new(()),
@@ -1809,6 +1876,69 @@ impl App {
         self.clock.now().get().saturating_sub(lock.last_activity().get()) < ACTIVE_MS
     }
 
+    pub(crate) fn draft_staging_dir(&self) -> PathBuf {
+        self.data_dir.join("draft-staging")
+    }
+
+    pub(crate) fn extract_draft_text(
+        &self,
+        tender_id: WorkpackId,
+        version_id: VersionId,
+        bytes: &[u8],
+    ) -> Option<String> {
+        let ext = match crate::bid_pack::DraftContent::of(bytes) {
+            crate::bid_pack::DraftContent::Text(text) => return Some(text),
+            crate::bid_pack::DraftContent::File(ext)
+                if matches!(ext, "docx" | "pdf" | "xlsx" | "pptx" | "png" | "jpg") =>
+            {
+                ext
+            }
+            crate::bid_pack::DraftContent::File(_) => return None,
+        };
+        if bytes.len() > MAX_DRAFT_PARSE_BYTES {
+            return None;
+        }
+        let sha = crate::bid_pack::sha256_of(bytes).ok()?;
+        let key = (tender_id, version_id, sha);
+        let (expected_epoch, cached) =
+            self.draft_text_cache.lock().unwrap_or_else(PoisonError::into_inner).lookup(&key);
+        if let Some(cached) = cached {
+            return Some(cached);
+        }
+        if self.generation_conflicts_with_worker() {
+            return None;
+        }
+        let worker = self.worker_client()?;
+        let tender_dir = self.draft_staging_dir().join(tender_id.to_string());
+        let name = format!("{}.{ext}", self.ids.next());
+        let staged = crate::files::stage_private_file(&tender_dir, &name, bytes).ok()?;
+        let parsed = worker.parse(staged.path());
+        drop(staged);
+        let parsed = parsed.ok()?;
+        let joined = parsed
+            .pages
+            .into_iter()
+            .map(|page| page.text)
+            .filter(|text| !text.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if joined.trim().is_empty() {
+            return None;
+        }
+        if !self.store.is_sealed() && matches!(self.store.shredded(tender_id), Ok(None)) {
+            self.draft_text_cache.lock().unwrap_or_else(PoisonError::into_inner).insert_if_current(
+                expected_epoch,
+                key,
+                joined.clone(),
+            );
+        }
+        Some(joined)
+    }
+
+    pub(crate) fn clear_draft_text_cache(&self) {
+        self.draft_text_cache.lock().unwrap_or_else(PoisonError::into_inner).clear_all();
+    }
+
     pub(crate) fn clear_interrogation_cache(&self) {
         self.interrogation_cache.lock().unwrap_or_else(PoisonError::into_inner).clear_all();
     }
@@ -1816,7 +1946,11 @@ impl App {
     fn seal_locked_store(&self) -> PortResult<bool> {
         let was_sealed = self.store.is_sealed();
         self.clear_interrogation_cache();
-        self.store.seal_connection()?;
+        self.clear_draft_text_cache();
+        crate::files::purge_private_dir(&self.draft_staging_dir());
+        let res = self.store.seal_connection();
+        self.clear_draft_text_cache();
+        res?;
         Ok(!was_sealed)
     }
 
@@ -1937,6 +2071,8 @@ impl App {
     /// this PC's list for as long as one of them is left, so each sync goes on with it.
     fn clear_shredded(&self, workpack_id: WorkpackId) -> PortResult<Cleared> {
         self.interrogation_cache.lock().unwrap_or_else(PoisonError::into_inner).remove(workpack_id);
+        self.draft_text_cache.lock().unwrap_or_else(PoisonError::into_inner).remove_workpack(workpack_id);
+        crate::files::purge_private_dir(&self.draft_staging_dir().join(workpack_id.to_string()));
         let _ = self.stop_worker();
         let files = purge_release_files(&self.data_dir, workpack_id);
         let unlisted = self.place.destroy_unlisted_keys(workpack_id);
@@ -2573,6 +2709,13 @@ impl Drop for DataDirLock {
 /// One process per data folder: the own-history record lives in the OS secret store, which has
 /// no compare-and-set (ADR-0045). The operating system releases the lock when the process ends,
 /// so a crash never leaves the folder locked.
+fn prepare_data_dir(data_dir: &Path) -> Result<DataDirLock, StartError> {
+    crate::files::create_private_dir(data_dir).map_err(|_| DATA_DIR_UNAVAILABLE)?;
+    let lock = lock_data_dir(data_dir)?;
+    crate::files::purge_private_dir(&data_dir.join("draft-staging"));
+    Ok(lock)
+}
+
 fn lock_data_dir(data_dir: &Path) -> Result<DataDirLock, StartError> {
     let file = OpenOptions::new()
         .create(true)
@@ -3049,5 +3192,50 @@ mod tests {
             Some(3),
             "stale concurrent merge from empty cache must not restore old dimension"
         );
+    }
+
+    #[test]
+    fn fr_74_and_c_15_draft_text_cache_enforces_epoch_byte_cap_and_lru_eviction() {
+        let wp = |n: u8| WorkpackId::from_bytes([n; 32]);
+        let key = |n: u8| (wp(n), kotev_testkit::fixtures::version(u64::from(n)), kotev_testkit::fixtures::sha(n));
+        let mut cache = DraftTextCache::default();
+
+        let (stale_epoch, hit) = cache.lookup(&key(1));
+        assert!(hit.is_none());
+        cache.clear_all();
+        cache.insert_if_current(stale_epoch, key(1), "secret after lock".to_owned());
+        assert!(cache.entries.is_empty(), "stale post-lock insert must be dropped");
+
+        let (shred_epoch, _) = cache.lookup(&key(2));
+        cache.remove_workpack(wp(2));
+        cache.insert_if_current(shred_epoch, key(2), "secret after shred".to_owned());
+        assert!(cache.entries.is_empty(), "stale post-shred insert must be dropped");
+
+        let (oversized_epoch, _) = cache.lookup(&key(3));
+        cache.insert_if_current(oversized_epoch, key(3), "x".repeat(MAX_DRAFT_CACHE_BYTES + 1));
+        assert!(cache.entries.is_empty(), "draft above byte cap must not be cached");
+        assert_eq!(cache.total_bytes, 0);
+
+        for idx in 1..=32_u8 {
+            let (ep, _) = cache.lookup(&key(idx));
+            cache.insert_if_current(ep, key(idx), format!("draft-{idx}"));
+        }
+        assert_eq!(cache.entries.len(), MAX_CACHED_DRAFTS);
+        assert_eq!(cache.lookup(&key(1)).1.as_deref(), Some("draft-1"));
+        let (ep33, _) = cache.lookup(&key(33));
+        cache.insert_if_current(ep33, key(33), "draft-33".to_owned());
+        assert_eq!(cache.entries.len(), MAX_CACHED_DRAFTS);
+        assert!(cache.entries.contains_key(&key(1)), "recently read draft must stay cached");
+        assert!(!cache.entries.contains_key(&key(2)), "oldest draft must be evicted");
+
+        let half = "a".repeat(MAX_DRAFT_CACHE_BYTES / 2 + 1);
+        cache.clear_all();
+        let (ep_a, _) = cache.lookup(&key(10));
+        cache.insert_if_current(ep_a, key(10), half.clone());
+        let (ep_b, _) = cache.lookup(&key(11));
+        cache.insert_if_current(ep_b, key(11), half);
+        assert_eq!(cache.entries.len(), 1, "byte cap must evict older entries");
+        assert!(cache.entries.contains_key(&key(11)));
+        assert_eq!(cache.total_bytes, MAX_DRAFT_CACHE_BYTES / 2 + 1);
     }
 }

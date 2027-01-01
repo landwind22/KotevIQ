@@ -205,7 +205,7 @@ impl App {
         if !self.actor()?.is_authority() {
             return Err(NOT_ALLOWED);
         }
-        let _turn = self.bid_text.lock().unwrap_or_else(PoisonError::into_inner);
+        let turn = self.bid_text.lock().unwrap_or_else(PoisonError::into_inner);
         let (_, state) = self.tender(tender_id)?;
         require_before_release(&state)?;
         let stored = self.store.suggestions_for_tender(tender_id)?;
@@ -218,6 +218,7 @@ impl App {
             return Err(REFUSED);
         }
         self.record_step(&state, item, StepKind::TakenBack, None)?;
+        drop(turn);
         self.final_polish(tender_id)
     }
 

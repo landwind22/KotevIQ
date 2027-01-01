@@ -366,7 +366,8 @@
         "expired": "Validity ended",
         "partly_expired": "Validity partly ended",
         "old_certificate": "Certificate with no recent date",
-        "old_price": "Price with no recent date"
+        "old_price": "Price with no recent date",
+        "superseded_policy": "Newer version of this policy on this PC"
       },
       "flagsLabel": "What KotevIQ found in this file",
       "flags": {

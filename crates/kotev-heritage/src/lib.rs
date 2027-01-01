@@ -31,4 +31,7 @@ pub use fusion::{Fused, RRF_K, fuse, hybrid_search};
 pub use privacy::{FileNotes, PrivacyFlag, ownership, privacy_flags};
 pub use ranking::{ChunkView, DocType, FileId, Hold, Match, Ownership, Reuse, SourceFile, rank};
 pub use rating::{RatedMatch, Rating, useful_and_forgotten};
-pub use validity::{PolicyVersion, ValidityFlag, superseded_policies, validity_flags};
+pub use validity::{
+    PolicyFile, PolicyVersion, ValidityFlag, is_policy_file_name, policy_topic_key, superseded_policies,
+    superseded_policy_files, validity_flags,
+};

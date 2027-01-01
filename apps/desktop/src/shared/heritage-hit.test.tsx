@@ -37,12 +37,12 @@ function baseHit(overrides: Partial<HeritageHit> = {}): HeritageHit {
   });
 }
 
-function renderHit(hit: HeritageHit) {
+function renderHit(hit: HeritageHit, lng: "en" | "fr" = "en") {
   const { transport } = memoryCore(sampleWorld());
   const api = createApi(transport);
   const queryClient = new QueryClient();
   return render(
-    <I18nextProvider i18n={createI18n("en")}>
+    <I18nextProvider i18n={createI18n(lng)}>
       <CoreProvider api={api}>
         <QueryClientProvider client={queryClient}>
           <main>
@@ -72,6 +72,20 @@ describe("HeritageHitRow OCR provenance badges", () => {
     renderHit(baseHit({ ocr_used: true, ocr_confidence: 74 }));
     expect(screen.getByText("Low OCR confidence (74%)")).toBeTruthy();
     expect(screen.getByText(/Verify figures, dates, and codes against the original file/i)).toBeTruthy();
+    const results = await axe.run(document.body);
+    expect(results.violations).toEqual([]);
+  });
+
+  it("renders superseded_policy age badge in English and passes axe checks", async () => {
+    renderHit(baseHit({ age: ["superseded_policy"] }), "en");
+    expect(screen.getByText("Newer version of this policy on this PC")).toBeTruthy();
+    const results = await axe.run(document.body);
+    expect(results.violations).toEqual([]);
+  });
+
+  it("renders superseded_policy age badge in French and passes axe checks", async () => {
+    renderHit(baseHit({ age: ["superseded_policy"] }), "fr");
+    expect(screen.getByText("Version plus récente de cette politique sur ce PC")).toBeTruthy();
     const results = await axe.run(document.body);
     expect(results.violations).toEqual([]);
   });
