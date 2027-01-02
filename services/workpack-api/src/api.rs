@@ -697,6 +697,20 @@ fn check_contents(
             .map(|_| None)
             .map_err(team_object_error)
         }
+        ObjectName::DecisionTrail { device_id, written_at } => {
+            if caller_device_id != device_id {
+                return Err(ApiError::Forbidden);
+            }
+            team_objects::verify_decision_trail(
+                bytes,
+                workpack_id,
+                device_id,
+                written_at,
+                &registry.members(workpack_id),
+            )
+            .map(|_| None)
+            .map_err(team_object_error)
+        }
     }
 }
 

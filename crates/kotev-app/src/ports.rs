@@ -336,6 +336,8 @@ pub enum ObjectKind {
     StandbyDelivery { device_id: DeviceId, updated_at: u64 },
     /// A sender's signed, tender-sealed log of external reminder attempts for this Work Pack.
     ReminderAttempts { device_id: DeviceId, updated_at: u64 },
+    /// An Authority PC's signed, double-sealed decision trail handed to its successor.
+    DecisionTrail { device_id: DeviceId, written_at: u64 },
 }
 
 /// A name inside a Work Pack folder or bucket. Built only from identifiers, never from user text.
@@ -358,6 +360,9 @@ impl ObjectName {
             }
             ObjectKind::ReminderAttempts { device_id, updated_at } => {
                 format!("attempts/{device_id}-{updated_at}.json")
+            }
+            ObjectKind::DecisionTrail { device_id, written_at } => {
+                format!("decisions/{device_id}-{written_at}.json")
             }
         })
     }
@@ -402,6 +407,10 @@ impl ObjectName {
         Self::of(ObjectKind::ReminderAttempts { device_id, updated_at })
     }
 
+    pub fn decision_trail(device_id: DeviceId, written_at: u64) -> Self {
+        Self::of(ObjectKind::DecisionTrail { device_id, written_at })
+    }
+
     /// Accepts a listed name only if it is exactly what `of` writes for some kind.
     /// Anything else in the folder is not ours and is ignored.
     pub fn parse(name: &str) -> Option<Self> {
@@ -443,6 +452,10 @@ impl ObjectName {
         if let Some(stem) = name.strip_prefix("attempts/").and_then(|rest| rest.strip_suffix(".json")) {
             let (device_id, updated_at) = device_and_time(stem)?;
             return Some(ObjectKind::ReminderAttempts { device_id, updated_at });
+        }
+        if let Some(stem) = name.strip_prefix("decisions/").and_then(|rest| rest.strip_suffix(".json")) {
+            let (device_id, written_at) = device_and_time(stem)?;
+            return Some(ObjectKind::DecisionTrail { device_id, written_at });
         }
         let (epoch, recipient) =
             name.strip_prefix("keys/").and_then(|rest| rest.strip_suffix(".json"))?.split_once('-')?;
@@ -729,6 +742,7 @@ mod tests {
                 format!("standby/delivery-{ID}-45.json"),
             ),
             (ObjectKind::ReminderAttempts { device_id: id.into(), updated_at: 46 }, format!("attempts/{ID}-46.json")),
+            (ObjectKind::DecisionTrail { device_id: id.into(), written_at: 47 }, format!("decisions/{ID}-47.json")),
         ];
         for (kind, text) in kinds {
             let name = ObjectName::of(kind);
@@ -777,6 +791,9 @@ mod tests {
             format!("standby/delivery-{ID}.json"),
             format!("attempts/{ID}-01.json"),
             "attempts/123.json".to_owned(),
+            format!("decisions/{ID}-01.json"),
+            format!("decisions/{}-47.json", ID.to_uppercase()),
+            "decisions/123.json".to_owned(),
             "desktop.ini".to_owned(),
             String::new(),
         ];

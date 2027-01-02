@@ -11,9 +11,9 @@ use axum::http::{Method, StatusCode};
 use common::{NOW, Org, bytes, team_workpack};
 use kotev_crypto::object::{seal_object, seal_object_chunked};
 use kotev_crypto::team_objects::{
-    AlertAddressFile, OFFERS_SIGNATURE, OffersFile, SealedAttemptsFile, SealedRoute, StandbyDeliveryFile,
-    StandbyPcFile, address_purpose, address_signature_message, encode_sealed, sealed_attempts_message,
-    standby_delivery_purpose, standby_delivery_signature, standby_signature_message,
+    AlertAddressFile, DECISION_TRAIL_SIGNATURE, DecisionTrailFile, OFFERS_SIGNATURE, OffersFile, SealedAttemptsFile,
+    SealedRoute, StandbyDeliveryFile, StandbyPcFile, address_purpose, address_signature_message, encode_sealed,
+    sealed_attempts_message, standby_delivery_purpose, standby_delivery_signature, standby_signature_message,
 };
 use kotev_crypto::wrap::seal_bytes;
 use kotev_domain::event::{DocumentAdded, EventBody};
@@ -143,6 +143,32 @@ async fn put_team_objects(org: &Org, wp: kotev_domain::ids::WorkpackId) {
         org.call(&org.authority, Method::PUT, &attempts_path, attempts_bytes).await.status(),
         StatusCode::CREATED
     );
+    put_decision_trail_object(org, wp, ts_ms, &bm_pub).await;
+}
+
+async fn put_decision_trail_object(
+    org: &Org,
+    wp: kotev_domain::ids::WorkpackId,
+    ts_ms: UtcMillis,
+    bm_pub: &kotev_crypto::DevicePublic,
+) {
+    let trail_route = SealedRoute {
+        tender_id: wp,
+        signer_device_id: org.authority.id(),
+        sealed_for: org.bid_manager.id(),
+        written_at: ts_ms,
+    };
+    let trail_inner =
+        seal_object_chunked(format!(r#"{{"decisions":[{{"reason":"{MARKER}"}}]}}"#).as_bytes(), &org.key, &org.entropy)
+            .unwrap()
+            .bytes;
+    let trail_sealed = seal_bytes(bm_pub, &trail_route.decision_trail_purpose(), &trail_inner, &org.entropy).unwrap();
+    let trail_sig = org.authority.identity.sign(&trail_route.framed(DECISION_TRAIL_SIGNATURE, trail_sealed.as_bytes()));
+    let trail_bytes =
+        serde_json::to_vec(&DecisionTrailFile { route: trail_route, sealed: trail_sealed, signature: trail_sig })
+            .unwrap();
+    let trail_path = format!("/v1/workpacks/{wp}/decisions/{}/{NOW}", org.authority.id());
+    assert_eq!(org.call(&org.authority, Method::PUT, &trail_path, trail_bytes).await.status(), StatusCode::CREATED);
 }
 
 #[tokio::test]

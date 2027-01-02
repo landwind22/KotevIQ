@@ -23,7 +23,10 @@ use kotev_domain::ids::{EventId, VersionId, WorkpackId};
 use kotev_domain::org::Role;
 use kotev_domain::tender::Outcome;
 use kotev_domain::time::UtcMillis;
-use kotev_store::{InAppAlert, NewMatchRating, SHREDDED, Store, SuccessLogEntry, TenderOutcome};
+use kotev_store::{
+    InAppAlert, NewMatchRating, PendingDecisionTrail, SHREDDED, StepKind, Store, SuccessLogEntry, TenderOutcome,
+    TransferredDecision,
+};
 use kotev_testkit::World;
 use kotev_testkit::fakes::FakeDigest;
 use kotev_testkit::fixtures::{self, id, ts, workpack};
@@ -162,6 +165,22 @@ fn a_pc_that_holds_the_tender(store: &Arc<Store>, world: &World) -> VersionId {
         })
         .unwrap();
     store.record_ocr_run(&sample_ocr_run(805, world.workpack_id, 42)).unwrap();
+    store
+        .save_transferred_decisions(
+            world.workpack_id,
+            id(101),
+            now(),
+            &[sample_transferred(901, 902, "transferred-decision-text-xyz", Some("transferred-decision-reason-xyz"))],
+        )
+        .unwrap();
+    store
+        .keep_decision_trail_outbox(&PendingDecisionTrail {
+            tender_id: world.workpack_id,
+            recipient_id: id(102),
+            written_at: now(),
+            payload: b"decision-outbox-secret-xyz".to_vec(),
+        })
+        .unwrap();
     store.keep(workpack(51), fixtures::version(900), b"sealed", OTHER_DRAFT).unwrap();
     store.store(&key(workpack(51), 0xb8)).unwrap();
     version
@@ -185,6 +204,67 @@ fn sample_ocr_run(run_id: u64, tender_id: WorkpackId, sha_byte: u8) -> kotev_sto
     }
 }
 
+fn sample_transferred(suggestion_id: u64, req_id: u64, text: &str, reason: Option<&str>) -> TransferredDecision {
+    TransferredDecision {
+        from_device_id: id(101),
+        suggestion_id: id(suggestion_id),
+        step_index: 0,
+        req_id: id(req_id),
+        text: fixtures::text(text),
+        origin: kotev_domain::suggestion::Origin::OwnRecord,
+        kind: StepKind::Rejected,
+        at: now(),
+        by: Some(id(1)),
+        reason: reason.map(fixtures::text),
+        lead: None,
+    }
+}
+
+fn assert_post_shred_rejections(store: &Store, path: &std::path::Path, wp: WorkpackId) {
+    let rejected = sample_transferred(903, 904, "after-shred", None);
+    assert_eq!(store.save_transferred_decisions(wp, id(101), now(), &[rejected]).unwrap(), 0);
+    store
+        .keep_decision_trail_outbox(&PendingDecisionTrail {
+            tender_id: wp,
+            recipient_id: id(102),
+            written_at: now(),
+            payload: b"after-shred".to_vec(),
+        })
+        .unwrap();
+    assert_eq!(rows(path, "transferred_decision"), 0);
+    assert_eq!(rows(path, "imported_decision_trail"), 0);
+    assert_eq!(rows(path, "decision_trail_outbox"), 0);
+    assert_eq!(rows(path, "sent_decision_trail"), 0);
+    assert_eq!(store.last_sent_decision_trail_at(wp), Ok(None));
+    assert!(
+        !store
+            .record_in_app_alert(&InAppAlert {
+                alert_id: id(803),
+                tender_id: Some(wp),
+                code: "N-09".into(),
+                recipient_key: None,
+                summary: "Should not be stored after shred".into(),
+                detail_json: None,
+                created_at: now(),
+                acknowledged_at: None,
+                dedupe_key: "N-09/after-shred".into(),
+            })
+            .unwrap()
+    );
+    store
+        .record_match_rating(&NewMatchRating {
+            rating_id: id(804),
+            tender_id: wp,
+            department: "hse",
+            file_id: "doc-after-shred",
+            useful: true,
+            forgotten: false,
+            at: now(),
+        })
+        .unwrap();
+    assert_eq!(store.match_ratings(wp).unwrap(), Vec::new());
+}
+
 fn rows(path: &std::path::Path, table: &str) -> i64 {
     count(&raw(path), &format!("SELECT count(*) FROM {table}"))
 }
@@ -196,7 +276,7 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
     let version = a_pc_that_holds_the_tender(&temp.store, &world);
     let pc = service(temp.store.clone(), now());
     let tender_key = key(world.workpack_id, 0xa7);
-    let secrets: [&[u8]; 13] = [
+    let secrets: [&[u8]; 16] = [
         TITLE,
         QUOTE,
         PAGE,
@@ -209,6 +289,9 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
         b"ocr-run-secret-xyz",
         b"review-secret-xyz",
         b"/secret/shred-tender-path-xyz.pdf",
+        b"transferred-decision-text-xyz",
+        b"transferred-decision-reason-xyz",
+        b"decision-outbox-secret-xyz",
         &tender_key.to_keystore_bytes()[..],
     ];
     let before = decrypted_pages(&temp.path);
@@ -236,6 +319,10 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
         "ocr_run",
         "requirement_review",
         "tender_source_path",
+        "transferred_decision",
+        "imported_decision_trail",
+        "decision_trail_outbox",
+        "sent_decision_trail",
     ];
     for table in READ_MODELS.iter().chain(&tables) {
         assert_eq!(rows(&temp.path, table), 0, "{table}");
@@ -253,38 +340,11 @@ fn fr_23_fr_88_after_a_shred_no_page_of_the_store_holds_the_title_a_requirement_
     assert_eq!(rows(&temp.path, "tender_page"), 0);
     assert!(!temp.store.record_ocr_run(&sample_ocr_run(806, world.workpack_id, 43)).unwrap());
     assert_eq!(rows(&temp.path, "ocr_run"), 0);
+    assert_post_shred_rejections(&temp.store, &temp.path, world.workpack_id);
     temp.store.keep(world.workpack_id, version, SEALED, DRAFT).unwrap();
     assert_eq!(temp.store.holds(world.workpack_id, version), Ok(false));
     temp.store.keep_envelope(world.workpack_id, world.events[0].meta.event_id, ENVELOPE).unwrap();
     assert_eq!(temp.store.envelope(world.workpack_id, world.events[0].meta.event_id), Ok(None));
-    assert!(
-        !temp
-            .store
-            .record_in_app_alert(&InAppAlert {
-                alert_id: id(803),
-                tender_id: Some(world.workpack_id),
-                code: "N-09".into(),
-                recipient_key: None,
-                summary: "Should not be stored after shred".into(),
-                detail_json: None,
-                created_at: now(),
-                acknowledged_at: None,
-                dedupe_key: "N-09/after-shred".into(),
-            })
-            .unwrap()
-    );
-    temp.store
-        .record_match_rating(&NewMatchRating {
-            rating_id: id(804),
-            tender_id: world.workpack_id,
-            department: "hse",
-            file_id: "doc-after-shred",
-            useful: true,
-            forgotten: false,
-            at: now(),
-        })
-        .unwrap();
-    assert_eq!(temp.store.match_ratings(world.workpack_id).unwrap(), Vec::new());
     let flag = EventBody::CriticalFlagSet(CriticalFlagSet { critical: true });
     let written = pc.execute(world.workpack_id, &world.actor(world.authority), flag);
     assert_eq!(written, Err(AppError::Domain(DomainError::Shredded)));

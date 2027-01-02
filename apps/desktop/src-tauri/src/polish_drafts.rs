@@ -222,9 +222,6 @@ impl App {
         self.final_polish(tender_id)
     }
 
-    /// The time of a new decision on a clause. A release names the acceptance that it holds by clause and time, so two
-    /// decisions on one clause never share one, whatever the clock of this PC says. Another PC of the Authority may have
-    /// made the last one, and only its release tells.
     fn time_of_step(&self, state: &TenderState, req_id: ReqId) -> Result<UtcMillis, CommandError> {
         let tender_id = state.tender.as_ref().ok_or(NOT_FOUND)?.tender_id;
         let (stored, steps) = self.store.suggestion_record(tender_id)?;
@@ -232,9 +229,11 @@ impl App {
         let on_clause: BTreeSet<_> =
             stored.iter().filter(|item| item.req_id == req_id).map(|item| item.suggestion_id).collect();
         let here = steps.iter().filter(|step| on_clause.contains(&step.suggestion_id)).map(|step| step.at);
-        let last = here.chain(released.map(|insertion| insertion.accepted_at)).max();
+        let transferred =
+            self.store.transferred_decisions(tender_id)?.into_iter().filter(|d| d.req_id == req_id).map(|d| d.at);
+        let last = here.chain(transferred).chain(released.map(|insertion| insertion.accepted_at)).max();
         let now = self.clock.now();
-        Ok(last.map_or(Ok(now), |last| UtcMillis::new(last.get() + 1).map(|next| next.max(now)))?)
+        Ok(last.map_or(Ok(now), |last| UtcMillis::new(last.get().saturating_add(1)).map(|next| next.max(now)))?)
     }
 
     /// Records a decision with who made it, why, and the draft that the lead of the section had published by then.

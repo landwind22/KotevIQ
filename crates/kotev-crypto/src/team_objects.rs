@@ -20,9 +20,12 @@ pub const MAX_ALERT_ADDRESS_BYTES: usize = 64 * 1024;
 pub const MAX_STANDBY_PC_BYTES: usize = 64 * 1024;
 pub const MAX_STANDBY_DELIVERY_BYTES: usize = 256 * 1024;
 pub const MAX_REMINDER_ATTEMPTS_BYTES: usize = 256 * 1024;
+pub const MAX_DECISION_TRAIL_BYTES: usize = 16 * 1024 * 1024;
 
 pub const OFFERS_PURPOSE: &str = "KotevIQ/offered-passages/v1";
 pub const OFFERS_SIGNATURE: &str = "KotevIQ/offered-passages/signature/v1";
+pub const DECISION_TRAIL_PURPOSE: &str = "KotevIQ/decision-trail/v1";
+pub const DECISION_TRAIL_SIGNATURE: &str = "KotevIQ/decision-trail/signature/v1";
 pub const ALERT_ADDRESS_PURPOSE: &str = "KotevIQ/alert-address/v1";
 pub const ALERT_ADDRESS_SIGNATURE: &str = "KotevIQ/alert-address/signature/v1";
 pub const STANDBY_PC_SIGNATURE: &str = "KotevIQ/standby-pc/signature/v1";
@@ -61,6 +64,25 @@ impl SealedRoute {
 
     pub fn purpose(&self) -> Framed {
         self.framed(OFFERS_PURPOSE, &[])
+    }
+
+    pub fn decision_trail_purpose(&self) -> Framed {
+        self.framed(DECISION_TRAIL_PURPOSE, &[])
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionTrailFile {
+    pub route: SealedRoute,
+    pub sealed: String,
+    pub signature: Signature,
+}
+
+impl DecisionTrailFile {
+    pub fn is_signed_by(&self, device: &DevicePublic) -> bool {
+        let message = self.route.framed(DECISION_TRAIL_SIGNATURE, self.sealed.as_bytes());
+        device.ed25519_public.verify(&message, &self.signature).is_ok()
     }
 }
 
@@ -312,4 +334,97 @@ pub fn verify_sealed_attempts(
         return Err(BAD_SIGNATURE);
     }
     Ok(file)
+}
+
+pub fn verify_decision_trail(
+    bytes: &[u8],
+    workpack_id: WorkpackId,
+    device_id: DeviceId,
+    written_at: u64,
+    members: &(impl DeviceDirectory + ?Sized),
+) -> PortResult<DecisionTrailFile> {
+    let file: DecisionTrailFile = parse_bounded(bytes, MAX_DECISION_TRAIL_BYTES)?;
+    if file.route.tender_id != workpack_id {
+        return Err(WRONG_WORKPACK);
+    }
+    if file.route.signer_device_id != device_id || !matches_time(file.route.written_at.get(), written_at) {
+        return Err(WRONG_SLOT);
+    }
+    let _ = decode_sealed(&file.sealed)?;
+    let signer = members.device(device_id)?.ok_or(UNKNOWN_SIGNER)?;
+    if !file.is_signed_by(&signer) {
+        return Err(BAD_SIGNATURE);
+    }
+    Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use kotev_testkit::fixtures::{id, ts, workpack};
+
+    use super::*;
+    use crate::device::DeviceIdentity;
+    use crate::entropy::SeededEntropy;
+
+    struct SingleMember(DevicePublic);
+
+    impl DeviceDirectory for SingleMember {
+        fn device(&self, device_id: DeviceId) -> PortResult<Option<DevicePublic>> {
+            Ok((self.0.device_id == device_id).then_some(self.0))
+        }
+    }
+
+    #[test]
+    fn verify_decision_trail_checks_slot_signature_size_and_domain_separation() {
+        let entropy = SeededEntropy::new(11);
+        let authority = DeviceIdentity::generate(id(101), &entropy).unwrap();
+        let successor = DeviceIdentity::generate(id(102), &entropy).unwrap();
+        let outsider = DeviceIdentity::generate(id(103), &entropy).unwrap();
+        let wp = workpack(1);
+        let written_at = ts("2027-02-01T10:00:00Z");
+        let written_u64 = u64::try_from(written_at.get()).unwrap();
+        let route = SealedRoute {
+            tender_id: wp,
+            signer_device_id: authority.device_id(),
+            sealed_for: successor.device_id(),
+            written_at,
+        };
+        let sealed = encode_sealed(b"sealed-payload");
+        let signature = authority.sign(&route.framed(DECISION_TRAIL_SIGNATURE, sealed.as_bytes()));
+        let file = DecisionTrailFile { route, sealed: sealed.clone(), signature };
+        let bytes = serde_json::to_vec(&file).unwrap();
+        let members = SingleMember(authority.public().unwrap());
+
+        assert_eq!(verify_decision_trail(&bytes, wp, authority.device_id(), written_u64, &members), Ok(file.clone()));
+        assert_eq!(
+            verify_decision_trail(&bytes, workpack(2), authority.device_id(), written_u64, &members),
+            Err(WRONG_WORKPACK)
+        );
+        assert_eq!(verify_decision_trail(&bytes, wp, successor.device_id(), written_u64, &members), Err(WRONG_SLOT));
+        assert_eq!(
+            verify_decision_trail(&bytes, wp, authority.device_id(), written_u64 + 1, &members),
+            Err(WRONG_SLOT)
+        );
+        let bad_b64 = serde_json::to_vec(&DecisionTrailFile { sealed: "!!!".to_owned(), ..file.clone() }).unwrap();
+        assert_eq!(verify_decision_trail(&bad_b64, wp, authority.device_id(), written_u64, &members), Err(MALFORMED));
+        let unknown = SingleMember(outsider.public().unwrap());
+        assert_eq!(
+            verify_decision_trail(&bytes, wp, authority.device_id(), written_u64, &unknown),
+            Err(UNKNOWN_SIGNER)
+        );
+        let tampered =
+            serde_json::to_vec(&DecisionTrailFile { sealed: encode_sealed(b"tampered-payload"), ..file }).unwrap();
+        assert_eq!(
+            verify_decision_trail(&tampered, wp, authority.device_id(), written_u64, &members),
+            Err(BAD_SIGNATURE)
+        );
+        let huge = vec![b' '; MAX_DECISION_TRAIL_BYTES + 1];
+        assert_eq!(verify_decision_trail(&huge, wp, authority.device_id(), written_u64, &members), Err(TOO_LARGE));
+        let offers_sig = authority.sign(&route.framed(OFFERS_SIGNATURE, sealed.as_bytes()));
+        let wrong_domain = serde_json::to_vec(&OffersFile { route, sealed, signature: offers_sig }).unwrap();
+        assert_eq!(
+            verify_decision_trail(&wrong_domain, wp, authority.device_id(), written_u64, &members),
+            Err(BAD_SIGNATURE)
+        );
+    }
 }

@@ -74,14 +74,20 @@ Do all the steps in one sitting.
    another PC signed, and a code that does not belong to the file
    (`uc_13_an_authority_pc_that_still_works_hands_over_to_the_pc_that_signed_the_new_directory`).
 6. Sync the old PC, then the new PC. The new PC is now the sequencer of each tender you handed over.
+   For a hosted Work Pack, keep the old PC listed in `authority_device_id` or `team_device_ids` in the
+   server registry until this step finishes uploading both the `HandOver` event and the sealed
+   decision trail; move it to `former_device_ids` only after step 6 succeeds (otherwise the upload
+   returns `403`).
 7. Confirm the new Authority key on each team PC, as
    [Re-pin the new key on each team PC](#re-pin-the-new-key-on-each-team-pc) describes.
 8. On the new PC, open **Shut a PC out of this tender** in each tender, choose the old PC, and select
    **Change the key of this tender**.
 9. Retire the old PC. It keeps its own directory, so it does not follow the new Authority. It can join
-   the team again only as a new PC, after a wipe. What the Authority rejected or took back there, and what
-   was accepted since the last release, does not move to the new PC (G-38). If somebody may ask about
-   those decisions, open **Trace of changes** on the old PC and write them down first. Wipe it as
+   the team again only as a new PC, after a wipe. When the old PC ran **Hand over** in step 5 and synced
+   in step 6, rejected, taken-back, and unreleased accepted decisions moved to the new PC sealed for it
+   alone (without source file names or passages, [ADR-0108](../adr/ADR-0108-portable-authority-decision-trail-across-handover.md)).
+   Check **Trace of changes** on the new PC before wiping the old one if source files or passages must be
+   checked too. Wipe it as
    [how to respond when a laptop is lost or a key holder leaves](lost-or-departed-laptop.md)
    describes for a departing key holder.
 10. On the new PC, enter the names of the organisation on the Organisation screen again. Do this after
@@ -93,6 +99,10 @@ If the old PC stops working before step 5, continue with the next section.
 ## If the old PC is lost or stolen
 
 ### Before you start
+
+Un-released decisions made on a lost or stolen Authority PC never leave that PC before a trusted
+handover (to avoid leaking pre-release activity or timing), so only released insertions and their
+reasons can be recovered after a loss ([ADR-0108](../adr/ADR-0108-portable-authority-decision-trail-across-handover.md)).
 
 You need:
 

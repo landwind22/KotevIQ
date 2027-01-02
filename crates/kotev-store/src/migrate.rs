@@ -51,6 +51,7 @@ const MIGRATIONS: &[Migration] = &[
     Migration::Sql(include_str!("../migrations/0036_ocr_provenance.sql")),
     Migration::Sql(include_str!("../migrations/0037_extraction_review_and_source_path.sql")),
     Migration::Sql(include_str!("../migrations/0038_structured_in_app_alert_detail.sql")),
+    Migration::Sql(include_str!("../migrations/0039_portable_authority_decision_trail.sql")),
 ];
 
 pub(crate) fn to_latest(conn: &mut Connection) -> PortResult<()> {
@@ -594,5 +595,38 @@ mod tests {
         let stored: Option<String> =
             conn.query_row("SELECT detail_json FROM in_app_alert WHERE alert_id = 'a2'", [], |r| r.get(0)).unwrap();
         assert_eq!(stored.as_deref(), Some(r#"{"kind":"mandatory_gate_open"}"#));
+    }
+
+    #[test]
+    fn migration_0039_creates_decision_trail_tables_and_cascades_on_tender_delete() {
+        let mut conn = connection();
+        to_version(&mut conn, 38).unwrap();
+        conn.execute(
+            "INSERT INTO tender (tender_id, org_id, title, status, critical, key_epoch, created_at)
+             VALUES ('t1', 'o1', 'Tender 1', 'draft', 0, 1, 1000)",
+            [],
+        )
+        .unwrap();
+
+        to_latest(&mut conn).unwrap();
+        assert_eq!(version(&conn), i64::try_from(MIGRATIONS.len()).unwrap());
+        conn.execute_batch(
+            "INSERT INTO transferred_decision
+                (tender_id, from_device_id, suggestion_id, step_index, req_id, text, origin, decision, decided_at, decided_by, reason, lead)
+             VALUES ('t1', 'd1', 's1', 0, 'r1', 'Text', 'own_record', 'rejected', 1000, 'k1', 'Why', NULL);
+             INSERT INTO imported_decision_trail (tender_id, signer_device_id, written_at)
+             VALUES ('t1', 'd1', 1000);
+             INSERT INTO decision_trail_outbox (tender_id, recipient_id, written_at, payload)
+             VALUES ('t1', 'd2', 1001, X'0102');
+             INSERT INTO sent_decision_trail (tender_id, last_written_at)
+             VALUES ('t1', 1001);",
+        )
+        .unwrap();
+        conn.execute("DELETE FROM tender WHERE tender_id = 't1'", []).unwrap();
+        for table in ["transferred_decision", "imported_decision_trail", "decision_trail_outbox", "sent_decision_trail"]
+        {
+            let count: i64 = conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap();
+            assert_eq!(count, 0, "{table}");
+        }
     }
 }

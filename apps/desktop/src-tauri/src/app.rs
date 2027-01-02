@@ -961,8 +961,16 @@ impl App {
         let now = self.clock.now();
         // First, so this sync carries the directory to the team. A failure waits for the next one.
         let _ = self.finish_removals();
+        let trail_failures = self.flush_decision_trail_outbox(None)?;
         let mut report = SyncReport { pushed: self.sync.push(), ..SyncReport::default() };
         report.offline = report.pushed.stopped.is_some_and(|e| e.kind == PortErrorKind::Unavailable);
+        for (workpack_id, err) in trail_failures {
+            if err.kind == PortErrorKind::Unavailable {
+                report.offline = true;
+            } else {
+                report.failed.entry(workpack_id).or_insert_with(|| err.into());
+            }
+        }
         let remembered = self.lock_local()?.workpacks.clone();
         let new_workpacks: BTreeSet<WorkpackId> = if self.place.is_hosted() {
             BTreeSet::new()
@@ -1029,6 +1037,7 @@ impl App {
             look_at.extend(self.store.shredded_work_packs()?);
         }
         self.leave_those_shredded(look_at, &mut report)?;
+        let _ = self.collect_decision_trails(None, None);
         if asks_for_the_deleted {
             self.asked_for_the_deleted.store(true, Ordering::Relaxed);
         }
@@ -1472,7 +1481,7 @@ impl App {
         Ok(())
     }
 
-    fn push(&self) -> Result<(), AppError> {
+    pub(crate) fn push(&self) -> Result<(), AppError> {
         self.sync.push().stopped.map_or(Ok(()), |error| Err(error.into()))
     }
 
@@ -2071,7 +2080,8 @@ impl App {
         self.draft_text_cache.lock().unwrap_or_else(PoisonError::into_inner).remove_workpack(workpack_id);
         crate::files::purge_private_dir(&self.draft_staging_dir().join(workpack_id.to_string()));
         let _ = self.stop_worker();
-        let files = purge_release_files(&self.data_dir, workpack_id);
+        let trail_files = if self.place.is_hosted() { Ok(()) } else { self.purge_decision_trail_files(workpack_id) };
+        let files = purge_release_files(&self.data_dir, workpack_id).and(trail_files);
         let unlisted = self.place.destroy_unlisted_keys(workpack_id);
         let listed = self.sync.destroy_grants(workpack_id, self.place.is_hosted());
         let mut local = self.lock_local()?;

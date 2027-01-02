@@ -151,6 +151,10 @@ Nothing in these tables is synced.
 | `success_log` | `tender_id` | Closed tender outcomes with the reason for a loss, readiness basis points, debrief notes, baseline vs actual hours, and hours saved (`FR-50`, `FR-98`, `FR-109`, `UC-15`). It outlives the tender. The PC of the Bid Manager holds the outcome without the debrief and the hours |
 | `submission_quality` | `tender_id` | What the last release of a tender was weak in, as counts for each department (`FR-108`, ADR-0077). It outlives the tender and holds no words of it. The PC of a lead holds only the own department |
 | `in_app_alert` | `alert_id`; unique `dedupe_key` | In-app operational alerts (`N-01` to `N-20`) deduplicated per tender/event, with structured `detail_json` for EN/FR wording (ADR-0107; `NULL` decodes legacy `summary`) |
+| `transferred_decision` | (`tender_id`, `from_device_id`, `suggestion_id`, `step_index`) | Read-only decisions received from a prior Authority PC on trusted handover (G-38, ADR-0108, Migration `0039`); excludes source file names/passages (`C-19`), never enters `suggestion` (`C-09`), and purges on shred (`C-15`) |
+| `imported_decision_trail` | (`tender_id`, `signer_device_id`, `written_at`) | Tracks already-imported handover trails per sender so subsequent syncs and `change_trace` reads avoid redundant hosted fetches; purges on shred (`C-15`) |
+| `decision_trail_outbox` | (`tender_id`, `recipient_id`, `written_at`) | Double-sealed handover decision trails awaiting upload to folder or hosted Work Pack; purges on shred (`C-15`) |
+| `sent_decision_trail` | `tender_id` | Strictly monotonic non-negative `last_written_at` per tender across outbox clears; purges on shred (`C-15`) |
 | `heritage_folder` | `folder_path` | Local read-only folder allow/exclude rules (`FR-10`, `UC-03`) — never leaves this PC |
 | `match_rating` | `rating_id` | Pilot "useful & forgotten" department ratings (`FR-105`), purged per tender on shred after rolling numeric counts into `dept_roi_rollup` |
 | `reuse_allowed` | `sha256` | The files with a privacy flag that a person on this PC allowed to be used again, by content, with the flags that they were told of (`FR-16`, ADR-0092). A wipe of the index deletes it |
@@ -457,6 +461,13 @@ only while this PC does not remember it yet, to learn whether it now holds the t
   changed. It belongs to the organisation, so no purge deletes it. The take-over proposal reads it
   (`WorkPackSync::take_over_proposal`).
 - A set-aside file in the shared folder is named `.set-aside.<its file name>.<SHA-256 of its bytes>`.
+
+## Portable Authority decision trail (migration 0039, ADR-0108)
+
+- Adds `transferred_decision`, `imported_decision_trail`, `decision_trail_outbox`, and `sent_decision_trail` with `ON DELETE CASCADE` on `tender(tender_id)` and explicit deletes inside `shred.rs::purge` (`C-15`).
+- `transferred_decision` stores `from_device_id`, `suggestion_id`, `step_index`, `req_id`, `text`, `origin`, `decision`, `decided_at`, `decided_by`, `reason`, and `lead` — never source file names, paths, or passages (`C-19`).
+- `sent_decision_trail` keeps the strictly monotonic non-negative `last_written_at` per tender across outbox clears so repeat handovers never collide on immutable hosted slots.
+- Keeps transferred rows separate from `suggestion` and `suggestion_source` so `Final Polish` and `release_bid` cannot accept or release unsourced texts (`C-09`).
 
 ## Rotated binary short codes (migration 0035, ADR-0099)
 

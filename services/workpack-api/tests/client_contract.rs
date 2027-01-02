@@ -11,9 +11,9 @@ use common::{Device, NOW, Org, team_workpack};
 use kotev_app::ports::{ObjectName, Transport};
 use kotev_crypto::object::seal_object_chunked;
 use kotev_crypto::team_objects::{
-    AlertAddressFile, OFFERS_SIGNATURE, OffersFile, SealedAttemptsFile, SealedRoute, StandbyDeliveryFile,
-    StandbyPcFile, address_signature_message, encode_sealed, sealed_attempts_message, standby_delivery_signature,
-    standby_signature_message,
+    AlertAddressFile, DECISION_TRAIL_SIGNATURE, DecisionTrailFile, OFFERS_SIGNATURE, OffersFile, SealedAttemptsFile,
+    SealedRoute, StandbyDeliveryFile, StandbyPcFile, address_signature_message, encode_sealed, sealed_attempts_message,
+    standby_delivery_signature, standby_signature_message,
 };
 use kotev_domain::time::UtcMillis;
 use kotev_sync::hosted::CLOCK_OFF;
@@ -156,6 +156,35 @@ fn check_team_objects(
     let listed = hse_lead.list(wp).unwrap();
     assert!(listed.contains(&offers_name) && listed.contains(&alert_name) && listed.contains(&attempts_name));
     assert!(listed.contains(&standby_name));
+
+    let trail_name = ObjectName::decision_trail(org.authority.id(), NOW);
+    let trail_route = SealedRoute {
+        tender_id: wp,
+        signer_device_id: org.authority.id(),
+        sealed_for: org.bid_manager.id(),
+        written_at: ts_ms,
+    };
+    let trail_sig = org.authority.identity.sign(&trail_route.framed(DECISION_TRAIL_SIGNATURE, b"c2VhbGVk"));
+    let trail_bytes = serde_json::to_vec(&DecisionTrailFile {
+        route: trail_route,
+        sealed: "c2VhbGVk".to_owned(),
+        signature: trail_sig,
+    })
+    .unwrap();
+    assert_eq!(bid_manager.put(wp, &trail_name, &trail_bytes), Err(NOT_AUTHORISED));
+    assert_eq!(authority_client.put(wp, &trail_name, &trail_bytes), Ok(()));
+    assert_eq!(bid_manager.get(wp, &trail_name), Ok(trail_bytes));
+    let bad_trail = serde_json::to_vec(&DecisionTrailFile {
+        route: trail_route,
+        sealed: "dGFtcGVyZWQ=".to_owned(),
+        signature: trail_sig,
+    })
+    .unwrap();
+    assert_eq!(
+        authority_client.put(wp, &ObjectName::decision_trail(org.authority.id(), NOW + 1), &bad_trail),
+        Err(REFUSED)
+    );
+    assert!(hse_lead.list(wp).unwrap().contains(&trail_name));
 }
 
 fn check_standby_objects(
