@@ -17,6 +17,7 @@
 //! | standby PC choice | `/v1/workpacks/{workpack_id}/standby/pc/{updated_at}` |
 //! | standby delivery credentials | `/v1/workpacks/{workpack_id}/standby/delivery/{device_id}/{updated_at}` |
 //! | sealed reminder attempts | `/v1/workpacks/{workpack_id}/attempts/{device_id}/{updated_at}` |
+//! | Authority decision trail | `/v1/workpacks/{workpack_id}/decisions/{device_id}/{written_at}` |
 //! | taking out a key grant or standby delivery | `DELETE` its path with `?seen={SHA-256 of the bytes fetched}` |
 //! | the index | `/v1/workpacks/{workpack_id}/index`, then `?after={cursor}` while `next` is not null |
 //!
@@ -194,6 +195,9 @@ pub mod client {
                 }
                 ObjectKind::ReminderAttempts { device_id, updated_at } => {
                     self.url(workpack_id, &["attempts", &device_id.to_string(), &updated_at.to_string()])
+                }
+                ObjectKind::DecisionTrail { device_id, written_at } => {
+                    self.url(workpack_id, &["decisions", &device_id.to_string(), &written_at.to_string()])
                 }
             }
         }

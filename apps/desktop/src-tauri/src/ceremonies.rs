@@ -16,6 +16,7 @@ use kotev_crypto::directory::{
 };
 use kotev_crypto::recovery::{RecoveryKey, RecoveryPublic, RecoveryShare};
 use kotev_crypto::signature::Signature;
+use kotev_domain::event::{EventBody, HandOver};
 use kotev_domain::ids::{DeviceId, KeyId, WorkpackId};
 use kotev_domain::org::{KeyHolder, KeyRing, KeyStatus, Package, Role};
 use kotev_domain::time::UtcMillis;
@@ -429,7 +430,22 @@ impl App {
         let (Some(to), true) = (to, listed.org_id() == self.org.current()?.org_id()) else {
             return Err(CommandError::new(ErrorCode::DirectoryRefused));
         };
-        let event = self.hand_over(tender_id, to)?;
+        let recipient = listed
+            .entries()
+            .iter()
+            .find(|entry| entry.device.device_id == to && entry.status == DeviceStatus::Active)
+            .map(|entry| entry.device)
+            .ok_or(CommandError::new(ErrorCode::DirectoryRefused))?;
+        self.collect_decision_trails(Some(tender_id), None)?;
+        let pending = self.build_decision_trail(tender_id, &recipient)?;
+        let event = self.execute(tender_id, EventBody::HandOver(HandOver { to }))?;
+        self.store.keep_decision_trail_outbox(&pending)?;
+        let pushed = self.push();
+        let flush_failures = self.flush_decision_trail_outbox(Some(tender_id));
+        pushed?;
+        if let Some((_, err)) = flush_failures?.into_iter().next() {
+            return Err(err.into());
+        }
         Ok(CeremonyAck { event_id: event.to_string() })
     }
 

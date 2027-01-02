@@ -93,6 +93,22 @@ pub(crate) fn purge(conn: &Connection, workpack_id: WorkpackId, shredded: &Shred
         ("delete a shredded work pack's offered passages", "DELETE FROM offered_passages WHERE tender_id = ?1"),
         ("delete a shredded work pack's in-app alerts", "DELETE FROM in_app_alert WHERE tender_id = ?1"),
         ("delete a shredded work pack's match ratings", "DELETE FROM match_rating WHERE tender_id = ?1"),
+        (
+            "delete a shredded work pack's transferred decisions",
+            "DELETE FROM transferred_decision WHERE tender_id = ?1",
+        ),
+        (
+            "delete a shredded work pack's imported decision trails",
+            "DELETE FROM imported_decision_trail WHERE tender_id = ?1",
+        ),
+        (
+            "delete a shredded work pack's decision trail outbox",
+            "DELETE FROM decision_trail_outbox WHERE tender_id = ?1",
+        ),
+        (
+            "delete a shredded work pack's sent decision trail timestamp",
+            "DELETE FROM sent_decision_trail WHERE tender_id = ?1",
+        ),
     ] {
         conn.execute(sql, [&workpack]).map_err(db(step))?;
     }

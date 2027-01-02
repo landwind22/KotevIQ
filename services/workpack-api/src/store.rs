@@ -37,6 +37,8 @@ pub enum ObjectName {
     StandbyDelivery { device_id: DeviceId, updated_at: u64 },
     /// `attempts/<device uuid>-<updated_at>.json`: signed, tender-sealed reminder attempts.
     ReminderAttempts { device_id: DeviceId, updated_at: u64 },
+    /// `decisions/<device uuid>-<written_at>.json`: signed, double-sealed Authority decision trail.
+    DecisionTrail { device_id: DeviceId, written_at: u64 },
 }
 
 impl ObjectName {
@@ -59,6 +61,9 @@ impl ObjectName {
             }
             ["attempts", device, updated_at] => {
                 Some(Self::ReminderAttempts { device_id: canonical(device)?, updated_at: canonical(updated_at)? })
+            }
+            ["decisions", device, written_at] => {
+                Some(Self::DecisionTrail { device_id: canonical(device)?, written_at: canonical(written_at)? })
             }
             _ => None,
         }
@@ -100,6 +105,10 @@ impl ObjectName {
                 let (device_id, updated_at) = device_and_time(file.strip_suffix(".json")?)?;
                 Some(Self::ReminderAttempts { device_id, updated_at })
             }
+            "decisions" => {
+                let (device_id, written_at) = device_and_time(file.strip_suffix(".json")?)?;
+                Some(Self::DecisionTrail { device_id, written_at })
+            }
             _ => None,
         }
     }
@@ -125,6 +134,7 @@ impl ObjectName {
             Self::StandbyPc { .. } => team_objects::MAX_STANDBY_PC_BYTES,
             Self::StandbyDelivery { .. } => team_objects::MAX_STANDBY_DELIVERY_BYTES,
             Self::ReminderAttempts { .. } => team_objects::MAX_REMINDER_ATTEMPTS_BYTES,
+            Self::DecisionTrail { .. } => team_objects::MAX_DECISION_TRAIL_BYTES,
         }
     }
 
@@ -141,6 +151,7 @@ impl ObjectName {
             Self::StandbyPc { updated_at } => ObjectKind::StandbyPc { updated_at },
             Self::StandbyDelivery { device_id, updated_at } => ObjectKind::StandbyDelivery { device_id, updated_at },
             Self::ReminderAttempts { device_id, updated_at } => ObjectKind::ReminderAttempts { device_id, updated_at },
+            Self::DecisionTrail { device_id, written_at } => ObjectKind::DecisionTrail { device_id, written_at },
         })
     }
 }
@@ -160,6 +171,7 @@ impl fmt::Display for ObjectName {
                 write!(f, "standby/delivery-{device_id}-{updated_at}.json")
             }
             Self::ReminderAttempts { device_id, updated_at } => write!(f, "attempts/{device_id}-{updated_at}.json"),
+            Self::DecisionTrail { device_id, written_at } => write!(f, "decisions/{device_id}-{written_at}.json"),
         }
     }
 }
@@ -354,6 +366,7 @@ mod tests {
             (ObjectName::StandbyPc { updated_at: 44 }, ClientName::standby_pc(44)),
             (ObjectName::StandbyDelivery { device_id, updated_at: 45 }, ClientName::standby_delivery(device_id, 45)),
             (ObjectName::ReminderAttempts { device_id, updated_at: 46 }, ClientName::reminder_attempts(device_id, 46)),
+            (ObjectName::DecisionTrail { device_id, written_at: 47 }, ClientName::decision_trail(device_id, 47)),
         ];
         for (ours, theirs) in pairs {
             assert_eq!(ours.to_string(), theirs.as_str());
@@ -390,6 +403,9 @@ mod tests {
             "standby/pc-01.json".to_owned(),
             format!("standby/delivery-{uuid}-01.json"),
             format!("attempts/{uuid}-01.json"),
+            format!("decisions/{uuid}-01.json"),
+            format!("decisions/{}-47.json", uuid.to_uppercase()),
+            "decisions/123.json".to_owned(),
             "desktop.ini".to_owned(),
             String::new(),
         ] {
@@ -428,6 +444,10 @@ mod tests {
             ObjectName::from_route(&format!("attempts/{uuid}/46")),
             Some(ObjectName::ReminderAttempts { device_id, updated_at: 46 })
         );
+        assert_eq!(
+            ObjectName::from_route(&format!("decisions/{uuid}/47")),
+            Some(ObjectName::DecisionTrail { device_id, written_at: 47 })
+        );
         let hostile_directories = ["directory/07", "directory/+7", "directory/7.json", "directory/", "directory/7/8"];
         for hostile in hostile_directories {
             assert_eq!(ObjectName::from_route(hostile), None, "{hostile}");
@@ -449,5 +469,6 @@ mod tests {
         assert_eq!(ObjectName::StandbyPc { updated_at: 1 }.max_bytes(), 64 * 1024);
         assert_eq!(ObjectName::StandbyDelivery { device_id: id(1), updated_at: 1 }.max_bytes(), 256 * 1024);
         assert_eq!(ObjectName::ReminderAttempts { device_id: id(1), updated_at: 1 }.max_bytes(), 256 * 1024);
+        assert_eq!(ObjectName::DecisionTrail { device_id: id(1), written_at: 1 }.max_bytes(), 16 * 1024 * 1024);
     }
 }

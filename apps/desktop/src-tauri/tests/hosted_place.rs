@@ -35,6 +35,9 @@ struct CountingStore {
     puts: AtomicU64,
     fail_gets: AtomicBool,
     fail_list: AtomicBool,
+    fail_decision_gets: AtomicBool,
+    fail_decision_puts: AtomicBool,
+    fail_puts: AtomicBool,
 }
 
 impl CountingStore {
@@ -51,6 +54,11 @@ impl CountingStore {
 impl Store for CountingStore {
     fn put(&self, workpack_id: WorkpackId, name: ObjectName, bytes: &[u8], now: u64) -> Result<Put, StoreError> {
         self.puts.fetch_add(1, Ordering::Relaxed);
+        if self.fail_puts.load(Ordering::Relaxed)
+            || (self.fail_decision_puts.load(Ordering::Relaxed) && matches!(name, ObjectName::DecisionTrail { .. }))
+        {
+            return Err(StoreError(ErrorKind::TimedOut));
+        }
         self.inner.put(workpack_id, name, bytes, now)
     }
 
@@ -63,6 +71,11 @@ impl Store for CountingStore {
         now: u64,
     ) -> Result<Put, StoreError> {
         self.puts.fetch_add(1, Ordering::Relaxed);
+        if self.fail_puts.load(Ordering::Relaxed)
+            || (self.fail_decision_puts.load(Ordering::Relaxed) && matches!(name, ObjectName::DecisionTrail { .. }))
+        {
+            return Err(StoreError(ErrorKind::TimedOut));
+        }
         self.inner.put_with_sha256(workpack_id, name, bytes, content_sha256, now)
     }
 
@@ -72,7 +85,9 @@ impl Store for CountingStore {
 
     fn get(&self, workpack_id: WorkpackId, name: ObjectName) -> Result<Option<Vec<u8>>, StoreError> {
         self.gets.fetch_add(1, Ordering::Relaxed);
-        if self.fail_gets.load(Ordering::Relaxed) {
+        if self.fail_gets.load(Ordering::Relaxed)
+            || (self.fail_decision_gets.load(Ordering::Relaxed) && matches!(name, ObjectName::DecisionTrail { .. }))
+        {
             return Err(StoreError(ErrorKind::TimedOut));
         }
         self.inner.get(workpack_id, name)
@@ -830,4 +845,508 @@ fn g_36_hosted_offers_missing_epoch_key_retries_instead_of_skipping() {
     let after = team.authority.app().offers(wp).unwrap();
     assert_eq!(after.offers.len(), 1);
     assert_eq!(after.offers[0].title.as_str(), "epoch-two.txt");
+}
+
+fn hosted_successor(
+    team: &mut Team,
+    service: &Service,
+    wp: WorkpackId,
+    old_dir: &[u8],
+    old_code: &str,
+) -> (Pc, Vec<u8>, String) {
+    let old_authority_id = team.authority.app().device_id();
+    let [_, bm_id, hse_id, fin_id] = team.pcs().map(|pc| pc.app().device_id());
+    let succ_dir = team.root.path().join("isolated-wp-successor");
+    std::fs::create_dir_all(&succ_dir).unwrap();
+    let mut successor =
+        Pc::new(team.root.path(), "successor-hosted", team.authority.key_id, Role::Authority, &succ_dir, 9);
+    std::fs::write(
+        successor.data_dir.join("settings.json"),
+        serde_json::json!({ "workpack_dir": succ_dir, "workpack_url": service.url }).to_string(),
+    )
+    .unwrap();
+    successor.restart();
+    successor.set_clock(ts("2027-02-01T11:02:00Z"));
+    for entry in &mut team.listed.devices {
+        if entry.device.device_id == old_authority_id {
+            entry.status = DeviceStatus::Inactive;
+        }
+    }
+    team.listed.devices.push(DirectoryEntry {
+        device: successor.app().device_public().unwrap(),
+        key_id: successor.key_id,
+        role: Role::Authority,
+        status: DeviceStatus::Active,
+    });
+    let signed_b = sign_next(successor.app(), &mut team.listed);
+    let code_b = successor.app().fingerprint_code().unwrap();
+    let devices: Vec<_> = team
+        .pcs()
+        .iter()
+        .map(|pc| pc.app().device_public().unwrap())
+        .chain([successor.app().device_public().unwrap()])
+        .collect();
+    std::fs::write(
+        &service.registry,
+        serde_json::json!({
+            "devices": devices,
+            "workpacks": [{
+                "workpack_id": wp,
+                "authority_device_id": successor.app().device_id(),
+                "team_device_ids": [old_authority_id, bm_id, hse_id, fin_id],
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    for pc in [&team.bid_manager, &team.hse_lead, &team.finance_lead] {
+        pc.app().enrol(&signed_b, &code_b, RePin::Confirmed).unwrap();
+    }
+    let recovered = successor.app().recover_keys(wp, old_dir, old_code, &team.kit[0], &team.kit[2]).unwrap();
+    assert!(recovered.epochs.starts_with(&[1]) && recovered.refused.is_empty(), "{recovered:?}");
+    successor.app().join_work_pack(wp).unwrap();
+    (successor, signed_b, code_b)
+}
+
+#[test]
+fn g_38_hosted_authority_handover_transfers_decision_trail_ciphertext_only() {
+    use common::{propose_text, requirements_of};
+    use kotev_desktop::change_trace::TracedWhat;
+    use kotev_domain::tender::NonEmptyText;
+
+    let mut team = Team::enrolled();
+    let service = Service::of_isolated(&mut team);
+    let wp = open_hosted_tender(&team, &service);
+    let reqs = requirements_of(&team.hse_lead, hse_section());
+    let (req_rej, req_acc) = (reqs[0].req_id, reqs[1].req_id);
+    let markers = [
+        "Secret-Rejected-Marker-G38",
+        "Secret-Rejected-Reason-G38",
+        "Secret-Unreleased-Marker-G38",
+        "Secret-Unreleased-Reason-G38",
+    ];
+    service.set_clocks(&team, "2027-02-01T11:00:00Z");
+    propose_text(&team.authority, wp, req_rej, id(950), markers[0]);
+    team.authority.app().decide_suggestion(wp, id(950), false, markers[1]).unwrap();
+    service.set_clocks(&team, "2027-02-01T11:01:00Z");
+    propose_text(&team.authority, wp, req_acc, id(951), markers[2]);
+    team.authority.app().decide_suggestion(wp, id(951), true, markers[3]).unwrap();
+
+    let old_dir = team.directory.clone();
+    let old_code = team.authority.app().fingerprint_code().unwrap();
+    let old_authority_id = team.authority.app().device_id();
+    let (successor, signed_b, code_b) = hosted_successor(&mut team, &service, wp, &old_dir, &old_code);
+
+    team.authority.app().hand_over_view(wp, &signed_b, &code_b).unwrap();
+    let names = stored_names(&service, wp);
+    let trails: Vec<_> = names
+        .iter()
+        .filter(|name| matches!(name, ObjectName::DecisionTrail { device_id, .. } if *device_id == old_authority_id))
+        .collect();
+    assert_eq!(trails.len(), 1, "expected one hosted DecisionTrail object: {names:?}");
+    for name in &names {
+        let bytes = service.store.get(wp, *name).unwrap().unwrap();
+        for marker in markers {
+            assert!(!contains_bytes(&bytes, marker), "plaintext leaked in hosted object {name}");
+        }
+    }
+
+    successor.app().sync().unwrap();
+    team.bid_manager.app().sync().unwrap();
+    let trace_b = successor.app().change_trace(wp).unwrap();
+    let got: Vec<_> = trace_b
+        .changes
+        .iter()
+        .filter_map(|c| match &c.what {
+            TracedWhat::TextDecided { decision, text, sources, .. } => {
+                Some((*decision, text.as_str(), sources.is_none(), c.reason.as_ref().map(NonEmptyText::as_str)))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [("accepted", markers[2], true, Some(markers[3])), ("rejected", markers[0], true, Some(markers[1]))]
+    );
+    assert_eq!(successor.app().final_polish(wp).unwrap().suggestions, []);
+    assert_eq!(team.bid_manager.app().change_trace(wp).unwrap().changes, []);
+
+    service.store.reset_counts();
+    let _ = successor.app().change_trace(wp).unwrap();
+    assert_eq!(service.store.counts(), (0, 0), "repeat change_trace performs zero hosted GETs/PUTs");
+}
+
+fn hosted_decided_rows(pc: &Pc, wp: WorkpackId) -> Vec<(&'static str, String)> {
+    use kotev_desktop::change_trace::TracedWhat;
+
+    pc.app()
+        .change_trace(wp)
+        .unwrap()
+        .changes
+        .into_iter()
+        .filter_map(|c| match c.what {
+            TracedWhat::TextDecided { decision, text, .. } => Some((decision, text.as_str().to_owned())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn set_pc_url(pc: &mut Pc, url: &str) {
+    let settings = serde_json::json!({ "workpack_dir": pc.workpack_dir, "workpack_url": url });
+    std::fs::write(pc.data_dir.join("settings.json"), settings.to_string()).unwrap();
+    pc.restart();
+}
+
+#[test]
+fn g_38_hosted_zero_decision_handover_uploads_empty_trail_and_has_zero_chatter() {
+    let mut team = Team::enrolled();
+    let service = Service::of_isolated(&mut team);
+    let wp = open_hosted_tender(&team, &service);
+    let old_dir = team.directory.clone();
+    let old_code = team.authority.app().fingerprint_code().unwrap();
+    let old_id = team.authority.app().device_id();
+    service.set_clocks(&team, "2027-02-01T11:02:00Z");
+    let (successor, signed_b, code_b) = hosted_successor(&mut team, &service, wp, &old_dir, &old_code);
+
+    team.authority.app().hand_over_view(wp, &signed_b, &code_b).unwrap();
+    let trails: Vec<_> = stored_names(&service, wp)
+        .into_iter()
+        .filter(|name| matches!(name, ObjectName::DecisionTrail { device_id, .. } if *device_id == old_id))
+        .collect();
+    assert_eq!(trails.len(), 1, "zero-decision handover still emits one sealed trail");
+
+    successor.app().sync().unwrap();
+    assert_eq!(successor.store().imported_decision_trail_count(wp, old_id).unwrap(), 1);
+    assert_eq!(successor.app().change_trace(wp).unwrap().changes, []);
+    service.store.reset_counts();
+    let _ = successor.app().change_trace(wp).unwrap();
+    assert_eq!(service.store.counts(), (0, 0), "repeat change_trace after empty trail performs zero GETs/PUTs");
+}
+
+#[test]
+fn g_38_hosted_hand_over_view_preserves_trail_outbox_when_push_fails() {
+    use common::{propose_text, requirements_of};
+
+    let mut team = Team::enrolled();
+    let service = Service::of_isolated(&mut team);
+    let wp = open_hosted_tender(&team, &service);
+    let req = requirements_of(&team.hse_lead, hse_section())[0].req_id;
+    service.set_clocks(&team, "2027-02-01T11:00:00Z");
+    propose_text(&team.authority, wp, req, id(960), "Offline handover text");
+    team.authority.app().decide_suggestion(wp, id(960), false, "Kept across push failure").unwrap();
+
+    let old_dir = team.directory.clone();
+    let old_code = team.authority.app().fingerprint_code().unwrap();
+    let (successor, signed_b, code_b) = hosted_successor(&mut team, &service, wp, &old_dir, &old_code);
+    service.store.fail_puts.store(true, Ordering::Relaxed);
+    team.authority.set_clock(ts("2027-02-01T11:02:00Z"));
+    service.now.store(u64::try_from(ts("2027-02-01T11:02:00Z").get()).unwrap(), Ordering::Relaxed);
+
+    let err = team.authority.app().hand_over_view(wp, &signed_b, &code_b).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unavailable);
+    assert_eq!(team.authority.store().pending_decision_trails(Some(wp)).unwrap().len(), 1);
+
+    service.store.fail_puts.store(false, Ordering::Relaxed);
+    team.authority.set_clock(ts("2027-02-01T11:02:05Z"));
+    service.now.store(u64::try_from(ts("2027-02-01T11:02:05Z").get()).unwrap(), Ordering::Relaxed);
+    team.authority.app().sync().unwrap();
+    assert_eq!(team.authority.store().pending_decision_trails(Some(wp)).unwrap(), []);
+    successor.app().sync().unwrap();
+    assert!(hosted_decided_rows(&successor, wp).contains(&("rejected", "Offline handover text".to_owned())));
+}
+
+#[test]
+fn g_38_hosted_outbox_flush_does_not_block_later_tenders_on_one_failure() {
+    use kotev_store::PendingDecisionTrail;
+
+    let mut team = Team::enrolled();
+    let service = Service::of_isolated(&mut team);
+    let wp_fail = open_hosted_tender(&team, &service);
+    let [authority, bid_manager, hse, finance] = team.pcs().map(|pc| pc.app().device_id());
+    let mut second_tender = tender(authority);
+    second_tender.title = text("Second hosted tender");
+    let wp_ok = team.bid_manager.app().open_work_pack(second_tender).unwrap();
+    let devices: Vec<_> = team.pcs().iter().map(|pc| pc.app().device_public().unwrap()).collect();
+    std::fs::write(
+        &service.registry,
+        serde_json::json!({
+            "devices": devices,
+            "workpacks": [
+                {
+                    "workpack_id": wp_fail,
+                    "authority_device_id": authority,
+                    "team_device_ids": [bid_manager, hse, finance],
+                },
+                {
+                    "workpack_id": wp_ok,
+                    "authority_device_id": authority,
+                    "team_device_ids": [bid_manager, hse, finance],
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    team.bid_manager.app().sync().unwrap();
+    team.authority.app().join_work_pack(wp_ok).unwrap();
+
+    let (t1, t2) = (ts("2027-02-01T10:30:00Z"), ts("2027-02-01T10:31:00Z"));
+    let recipient = team.bid_manager.app().device_id();
+    team.authority
+        .store()
+        .keep_decision_trail_outbox(&PendingDecisionTrail {
+            tender_id: wp_fail,
+            recipient_id: recipient,
+            written_at: t1,
+            payload: b"{}".to_vec(),
+        })
+        .unwrap();
+    let route = kotev_crypto::team_objects::SealedRoute {
+        tender_id: wp_ok,
+        signer_device_id: authority,
+        sealed_for: recipient,
+        written_at: t2,
+    };
+    let sealed = kotev_crypto::team_objects::encode_sealed(b"ok-bytes");
+    let raw_id = team.authority.secrets.load(SecretName::DeviceIdentity).unwrap().unwrap();
+    let identity =
+        kotev_crypto::device::DeviceIdentity::from_keystore_bytes(authority, raw_id[16..80].try_into().unwrap());
+    let sig = identity.sign(&route.framed(kotev_crypto::team_objects::DECISION_TRAIL_SIGNATURE, sealed.as_bytes()));
+    let valid_payload =
+        serde_json::to_vec(&kotev_crypto::team_objects::DecisionTrailFile { route, sealed, signature: sig }).unwrap();
+    team.authority
+        .store()
+        .keep_decision_trail_outbox(&PendingDecisionTrail {
+            tender_id: wp_ok,
+            recipient_id: recipient,
+            written_at: t2,
+            payload: valid_payload,
+        })
+        .unwrap();
+
+    let report = team.authority.app().sync().unwrap();
+    assert!(report.failed.contains_key(&wp_fail), "HTTP 400 trail error must surface in SyncReport.failed");
+    assert!(!report.failed.contains_key(&wp_ok), "{:?}", report.failed);
+    assert_eq!(team.authority.store().pending_decision_trails(Some(wp_fail)).unwrap().len(), 1);
+    assert_eq!(team.authority.store().pending_decision_trails(Some(wp_ok)).unwrap(), []);
+    assert!(stored_names(&service, wp_ok).iter().any(|name| matches!(name, ObjectName::DecisionTrail { .. })));
+}
+
+struct HostedCluster<'a> {
+    service: &'a Service,
+    wp: WorkpackId,
+    all_devices: &'a [kotev_crypto::DevicePublic],
+}
+
+fn hosted_register_authority(
+    listed: &mut kotev_crypto::directory::Directory,
+    peers: &[&Pc],
+    cluster: &HostedCluster<'_>,
+    from_id: DeviceId,
+    to: &Pc,
+) -> (Vec<u8>, String) {
+    let to_id = to.app().device_id();
+    let mut team_ids: Vec<DeviceId> =
+        cluster.all_devices.iter().map(|d| d.device_id).filter(|id| *id != to_id).collect();
+    team_ids.sort();
+    for entry in &mut listed.devices {
+        if entry.device.device_id == from_id {
+            entry.status = DeviceStatus::Inactive;
+        }
+    }
+    if let Some(entry) = listed.devices.iter_mut().find(|e| e.device.device_id == to_id) {
+        entry.status = DeviceStatus::Active;
+    } else {
+        listed.devices.push(DirectoryEntry {
+            device: to.app().device_public().unwrap(),
+            key_id: to.key_id,
+            role: Role::Authority,
+            status: DeviceStatus::Active,
+        });
+    }
+    let signed = sign_next(to.app(), listed);
+    let code = to.app().fingerprint_code().unwrap();
+    std::fs::write(
+        &cluster.service.registry,
+        serde_json::json!({
+            "devices": cluster.all_devices,
+            "workpacks": [{
+                "workpack_id": cluster.wp,
+                "authority_device_id": to_id,
+                "team_device_ids": team_ids,
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    for pc in peers {
+        pc.app().enrol(&signed, &code, RePin::Confirmed).unwrap();
+    }
+    (signed, code)
+}
+
+fn hosted_handover_to_pc(
+    listed: &mut kotev_crypto::directory::Directory,
+    peers: &[&Pc],
+    cluster: &HostedCluster<'_>,
+    from: &Pc,
+    to: &Pc,
+    (server_at, from_at, to_at): (&str, &str, &str),
+) {
+    let (signed, code) = hosted_register_authority(listed, peers, cluster, from.app().device_id(), to);
+    cluster.service.now.store(u64::try_from(ts(server_at).get()).unwrap(), Ordering::Relaxed);
+    from.set_clock(ts(from_at));
+    to.set_clock(ts(to_at));
+    from.app().hand_over_view(cluster.wp, &signed, &code).unwrap();
+    let report = to.app().sync().unwrap();
+    assert!(!report.offline && report.failed.is_empty(), "{report:?}");
+}
+
+#[test]
+fn g_38_hosted_multi_hop_and_repeat_tenure_transfer_decisions_with_monotonic_time() {
+    use common::{propose_text, requirements_of};
+
+    let mut team = Team::enrolled();
+    let service = Service::of_isolated(&mut team);
+    let wp = open_hosted_tender(&team, &service);
+    let req = requirements_of(&team.hse_lead, hse_section())[0].req_id;
+    service.set_clocks(&team, "2027-02-01T11:00:00Z");
+    propose_text(&team.authority, wp, req, id(970), "Tenure 1 on A");
+    team.authority.app().decide_suggestion(wp, id(970), false, "First A").unwrap();
+
+    let old_dir = team.directory.clone();
+    let old_code = team.authority.app().fingerprint_code().unwrap();
+    let (pc_b, signed_b, code_b) = hosted_successor(&mut team, &service, wp, &old_dir, &old_code);
+    let dir_c = team.root.path().join("isolated-wp-c");
+    std::fs::create_dir_all(&dir_c).unwrap();
+    let mut pc_c = Pc::new(team.root.path(), "hosted-c", team.authority.key_id, Role::Authority, &dir_c, 10);
+    set_pc_url(&mut pc_c, &service.url);
+    pc_c.set_clock(ts("2027-02-01T11:03:00Z"));
+    let all_devices: Vec<_> =
+        team.pcs().into_iter().chain([&pc_b, &pc_c]).map(|pc| pc.app().device_public().unwrap()).collect();
+
+    team.authority.set_clock(ts("2027-02-01T11:02:00Z"));
+    team.authority.app().hand_over_view(wp, &signed_b, &code_b).unwrap();
+    pc_b.app().sync().unwrap();
+    pc_b.set_clock(ts("2027-02-01T11:03:00Z"));
+    propose_text(&pc_b, wp, req, id(971), "Decision on B");
+    pc_b.app().decide_suggestion(wp, id(971), false, "On B").unwrap();
+
+    let cluster = HostedCluster { service: &service, wp, all_devices: &all_devices };
+    let peers = [&team.bid_manager, &team.hse_lead, &team.finance_lead];
+    hosted_handover_to_pc(
+        &mut team.listed,
+        &peers,
+        &cluster,
+        &pc_b,
+        &team.authority,
+        ("2027-02-01T11:03:00Z", "2027-02-01T11:03:00Z", "2027-02-01T11:00:00Z"),
+    );
+    team.authority.set_clock(ts("2027-02-01T11:00:10Z"));
+    propose_text(&team.authority, wp, req, id(972), "Tenure 2 on A");
+    team.authority.app().decide_suggestion(wp, id(972), false, "Second A").unwrap();
+    let first_sent = team.authority.store().last_sent_decision_trail_at(wp).unwrap().unwrap();
+    hosted_handover_to_pc(
+        &mut team.listed,
+        &peers,
+        &cluster,
+        &team.authority,
+        &pc_b,
+        ("2027-02-01T11:04:00Z", "2027-02-01T11:00:20Z", "2027-02-01T11:04:00Z"),
+    );
+    let second_sent = team.authority.store().last_sent_decision_trail_at(wp).unwrap().unwrap();
+    assert!(second_sent > first_sent, "sent written_at must advance even when A's clock moved backward");
+    let rows_b = hosted_decided_rows(&pc_b, wp);
+    assert!(rows_b.contains(&("rejected", "Tenure 1 on A".to_owned())));
+    assert!(rows_b.contains(&("rejected", "Decision on B".to_owned())));
+    assert!(rows_b.contains(&("rejected", "Tenure 2 on A".to_owned())));
+    service.store.reset_counts();
+    let _ = pc_b.app().change_trace(wp).unwrap();
+    assert_eq!(service.store.counts(), (0, 0), "repeat change_trace after A->B->A->B performs zero GETs/PUTs");
+
+    let (signed_c, code_c) =
+        hosted_register_authority(&mut team.listed, &peers, &cluster, pc_b.app().device_id(), &pc_c);
+    let recovered = pc_c.app().recover_keys(wp, &signed_b, &code_b, &team.kit[0], &team.kit[2]).unwrap();
+    assert!(recovered.epochs.starts_with(&[1]) && recovered.refused.is_empty(), "{recovered:?}");
+    pc_c.app().join_work_pack(wp).unwrap();
+    service.now.store(u64::try_from(ts("2027-02-01T11:05:00Z").get()).unwrap(), Ordering::Relaxed);
+    pc_b.set_clock(ts("2027-02-01T11:05:00Z"));
+    pc_c.set_clock(ts("2027-02-01T11:05:00Z"));
+    pc_b.app().hand_over_view(wp, &signed_c, &code_c).unwrap();
+    pc_c.app().sync().unwrap();
+    let rows_c = hosted_decided_rows(&pc_c, wp);
+    for expected in ["Tenure 1 on A", "Decision on B", "Tenure 2 on A"] {
+        assert!(rows_c.contains(&("rejected", expected.to_owned())), "missing {expected}: {rows_c:?}");
+    }
+}
+
+#[test]
+fn g_38_hosted_hand_over_view_surfaces_flush_error_after_push_succeeds() {
+    use common::{propose_text, requirements_of};
+
+    let mut team = Team::enrolled();
+    let service = Service::of_isolated(&mut team);
+    let wp = open_hosted_tender(&team, &service);
+    let req = requirements_of(&team.hse_lead, hse_section())[0].req_id;
+    service.set_clocks(&team, "2027-02-01T11:00:00Z");
+    propose_text(&team.authority, wp, req, id(980), "Flush error after push");
+    team.authority.app().decide_suggestion(wp, id(980), false, "Must surface error").unwrap();
+
+    let old_dir = team.directory.clone();
+    let old_code = team.authority.app().fingerprint_code().unwrap();
+    let (successor, signed_b, code_b) = hosted_successor(&mut team, &service, wp, &old_dir, &old_code);
+    let events_before = stored_names(&service, wp).into_iter().filter(|n| matches!(n, ObjectName::Event(_))).count();
+
+    service.store.fail_decision_puts.store(true, Ordering::Relaxed);
+    let err = team.authority.app().hand_over_view(wp, &signed_b, &code_b).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Unavailable);
+    let events_after = stored_names(&service, wp).into_iter().filter(|n| matches!(n, ObjectName::Event(_))).count();
+    assert_eq!(events_after, events_before + 1, "HandOver event uploaded even though trail PUT failed");
+    assert_eq!(team.authority.store().pending_decision_trails(Some(wp)).unwrap().len(), 1);
+
+    service.store.fail_decision_puts.store(false, Ordering::Relaxed);
+    let report = team.authority.app().sync().unwrap();
+    assert!(!report.offline && report.failed.is_empty());
+    assert_eq!(team.authority.store().pending_decision_trails(Some(wp)).unwrap(), []);
+    successor.app().sync().unwrap();
+    assert!(hosted_decided_rows(&successor, wp).contains(&("rejected", "Flush error after push".to_owned())));
+}
+
+#[test]
+fn g_38_hosted_skips_corrupt_newer_trail_and_retries_transient_get_failure() {
+    use common::{propose_text, requirements_of};
+
+    let mut team = Team::enrolled();
+    let service = Service::of_isolated(&mut team);
+    let wp = open_hosted_tender(&team, &service);
+    let req = requirements_of(&team.hse_lead, hse_section())[0].req_id;
+    service.set_clocks(&team, "2027-02-01T11:00:00Z");
+    propose_text(&team.authority, wp, req, id(981), "Valid older trail");
+    team.authority.app().decide_suggestion(wp, id(981), false, "Recoverable past corrupt newer").unwrap();
+
+    let old_dir = team.directory.clone();
+    let old_code = team.authority.app().fingerprint_code().unwrap();
+    let old_id = team.authority.app().device_id();
+    service.set_clocks(&team, "2027-02-01T11:02:00Z");
+    let (successor, signed_b, code_b) = hosted_successor(&mut team, &service, wp, &old_dir, &old_code);
+    team.authority.app().hand_over_view(wp, &signed_b, &code_b).unwrap();
+    let valid_ts =
+        u64::try_from(team.authority.store().last_sent_decision_trail_at(wp).unwrap().unwrap().get()).unwrap();
+    service
+        .store
+        .inner
+        .put(wp, ObjectName::DecisionTrail { device_id: old_id, written_at: valid_ts + 1_000 }, b"corrupt", valid_ts)
+        .unwrap();
+
+    service.store.reset_counts();
+    service.store.fail_decision_gets.store(true, Ordering::Relaxed);
+    successor.app().sync().unwrap();
+    assert_eq!(successor.app().change_trace(wp).unwrap().changes, []);
+    assert!(service.store.counts().0 > 0, "transient get failure must have reached the server");
+    assert_eq!(successor.store().imported_decision_trail_count(wp, old_id).unwrap(), 0);
+    service.store.fail_decision_gets.store(false, Ordering::Relaxed);
+    assert!(hosted_decided_rows(&successor, wp).contains(&("rejected", "Valid older trail".to_owned())));
+    service.store.reset_counts();
+    let _ = successor.app().change_trace(wp).unwrap();
+    assert_eq!(service.store.counts(), (0, 0), "repeat change_trace after skipping corrupt newer trail does 0 GETs");
 }

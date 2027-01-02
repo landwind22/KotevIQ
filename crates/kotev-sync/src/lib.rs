@@ -22,8 +22,8 @@ use kotev_crypto::envelope::MAX_ENVELOPE_BYTES;
 use kotev_crypto::grant::MAX_GRANT_BYTES;
 use kotev_crypto::object::MAX_OBJECT_BYTES;
 use kotev_crypto::team_objects::{
-    MAX_ALERT_ADDRESS_BYTES, MAX_OFFERS_BYTES, MAX_REMINDER_ATTEMPTS_BYTES, MAX_STANDBY_DELIVERY_BYTES,
-    MAX_STANDBY_PC_BYTES,
+    MAX_ALERT_ADDRESS_BYTES, MAX_DECISION_TRAIL_BYTES, MAX_OFFERS_BYTES, MAX_REMINDER_ATTEMPTS_BYTES,
+    MAX_STANDBY_DELIVERY_BYTES, MAX_STANDBY_PC_BYTES,
 };
 
 pub use directory::OrgDirectory;
@@ -42,6 +42,7 @@ pub(crate) fn max_bytes(name: &ObjectName) -> usize {
         Some(ObjectKind::StandbyPc { .. }) => MAX_STANDBY_PC_BYTES,
         Some(ObjectKind::StandbyDelivery { .. }) => MAX_STANDBY_DELIVERY_BYTES,
         Some(ObjectKind::ReminderAttempts { .. }) => MAX_REMINDER_ATTEMPTS_BYTES,
+        Some(ObjectKind::DecisionTrail { .. }) => MAX_DECISION_TRAIL_BYTES,
         Some(ObjectKind::Event(_)) | None => MAX_ENVELOPE_BYTES,
     }
 }

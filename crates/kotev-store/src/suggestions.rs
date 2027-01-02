@@ -6,11 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kotev_app::ports::{PortError, PortErrorKind, PortResult};
 use kotev_domain::audit::AuditEntry;
-use kotev_domain::ids::{KeyId, ReqId, SuggestionId, Uuid7, WorkpackId};
+use kotev_domain::ids::{DeviceId, KeyId, ReqId, SuggestionId, Uuid7, WorkpackId};
 use kotev_domain::suggestion::{Checks, Origin, Suggestion, SuggestionSource};
 use kotev_domain::tender::{LeadInput, NonEmptyText, PageNo};
 use kotev_domain::time::{PlainDate, UtcMillis};
 use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
 
 use crate::{Store, audit, db, encoding_error};
 
@@ -22,7 +23,8 @@ pub enum SuggestionDecision {
     Rejected,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StepKind {
     Accepted,
     Rejected,
@@ -50,6 +52,32 @@ pub struct SuggestionStep {
     pub reason: Option<NonEmptyText>,
     /// What the lead had given when the decision was made.
     pub lead: Option<LeadInput>,
+}
+
+/// Read-only decision received from a prior Authority PC on handover (G-38, ADR-0108).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransferredDecision {
+    pub from_device_id: DeviceId,
+    pub suggestion_id: SuggestionId,
+    pub step_index: u32,
+    pub req_id: ReqId,
+    pub text: NonEmptyText,
+    pub origin: Origin,
+    pub kind: StepKind,
+    pub at: UtcMillis,
+    pub by: Option<KeyId>,
+    pub reason: Option<NonEmptyText>,
+    pub lead: Option<LeadInput>,
+}
+
+/// Double-sealed decision trail waiting to be written to the Work Pack after handover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingDecisionTrail {
+    pub tender_id: WorkpackId,
+    pub recipient_id: DeviceId,
+    pub written_at: UtcMillis,
+    pub payload: Vec<u8>,
 }
 
 /// One persisted Final Polish suggestion with its cited sources.
@@ -246,6 +274,248 @@ impl Store {
     pub fn suggestion_steps(&self, workpack_id: WorkpackId) -> PortResult<Vec<SuggestionStep>> {
         self.with_read_conn(|conn| steps_in(conn, workpack_id))
     }
+
+    pub fn transferred_decisions(&self, workpack_id: WorkpackId) -> PortResult<Vec<TransferredDecision>> {
+        self.with_read_conn(|conn| {
+            let mut stmt = conn
+                .prepare_cached(
+                    "SELECT from_device_id, suggestion_id, step_index, req_id, text, origin, decision, decided_at,
+                            decided_by, reason, lead
+                     FROM transferred_decision
+                     WHERE tender_id = ?1
+                     ORDER BY decided_at, step_index, from_device_id, suggestion_id",
+                )
+                .map_err(db("list transferred decisions"))?;
+            let rows = stmt
+                .query_map([workpack_id.to_string()], |row| {
+                    Ok(TransferredRow {
+                        from_device_id: row.get(0)?,
+                        suggestion_id: row.get(1)?,
+                        step_index: row.get(2)?,
+                        req_id: row.get(3)?,
+                        text: row.get(4)?,
+                        origin: row.get(5)?,
+                        decision: row.get(6)?,
+                        decided_at: row.get(7)?,
+                        decided_by: row.get(8)?,
+                        reason: row.get(9)?,
+                        lead: row.get(10)?,
+                    })
+                })
+                .map_err(db("list transferred decisions"))?;
+            rows.map(|row| transferred_of(&row.map_err(db("read a transferred decision"))?)).collect()
+        })
+    }
+
+    pub fn save_transferred_decisions(
+        &self,
+        workpack_id: WorkpackId,
+        signer_device_id: DeviceId,
+        written_at: UtcMillis,
+        decisions: &[TransferredDecision],
+    ) -> PortResult<usize> {
+        if written_at.get() < 0 {
+            return Err(PortError::new(PortErrorKind::Invalid, "decision trail timestamp must be non-negative"));
+        }
+        let tid = workpack_id.to_string();
+        let signer = signer_device_id.to_string();
+        let encoded_leads: Vec<Option<String>> = decisions
+            .iter()
+            .map(|d| d.lead.as_ref().map(serde_json::to_string).transpose().map_err(|_| encoding_error()))
+            .collect::<PortResult<_>>()?;
+        self.with_conn(|conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(db("begin saving transferred decisions"))?;
+            if !live_tender_exists(&tx, &tid)? {
+                return Ok(0);
+            }
+            let mut inserted = 0usize;
+            for (d, lead) in decisions.iter().zip(&encoded_leads) {
+                let origin = match d.origin {
+                    Origin::OwnRecord => "own_record",
+                    Origin::External => "external",
+                };
+                let changed = tx
+                    .execute(
+                        "INSERT INTO transferred_decision
+                            (tender_id, from_device_id, suggestion_id, step_index, req_id, text, origin, decision,
+                             decided_at, decided_by, reason, lead)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                         ON CONFLICT (tender_id, from_device_id, suggestion_id, step_index) DO NOTHING",
+                        params![
+                            tid,
+                            d.from_device_id.to_string(),
+                            d.suggestion_id.to_string(),
+                            i64::from(d.step_index),
+                            d.req_id.to_string(),
+                            d.text.as_str(),
+                            origin,
+                            d.kind.as_str(),
+                            d.at.get(),
+                            d.by.map(|key| key.to_string()),
+                            d.reason.as_ref().map(NonEmptyText::as_str),
+                            lead,
+                        ],
+                    )
+                    .map_err(db("save a transferred decision"))?;
+                inserted += changed;
+            }
+            tx.execute(
+                "INSERT INTO imported_decision_trail (tender_id, signer_device_id, written_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT (tender_id, signer_device_id, written_at) DO NOTHING",
+                params![tid, signer, written_at.get()],
+            )
+            .map_err(db("record imported decision trail"))?;
+            tx.commit().map_err(db("commit transferred decisions"))?;
+            Ok(inserted)
+        })
+    }
+
+    pub fn imported_decision_trail_count(
+        &self,
+        workpack_id: WorkpackId,
+        signer_device_id: DeviceId,
+    ) -> PortResult<usize> {
+        self.with_read_conn(|conn| {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT count(*) FROM imported_decision_trail WHERE tender_id = ?1 AND signer_device_id = ?2",
+                    params![workpack_id.to_string(), signer_device_id.to_string()],
+                    |row| row.get(0),
+                )
+                .map_err(db("count imported decision trails"))?;
+            usize::try_from(count).map_err(|_| corrupt())
+        })
+    }
+
+    pub fn last_sent_decision_trail_at(&self, workpack_id: WorkpackId) -> PortResult<Option<UtcMillis>> {
+        self.with_read_conn(|conn| {
+            let raw: Option<i64> = conn
+                .query_row(
+                    "SELECT last_written_at FROM sent_decision_trail WHERE tender_id = ?1",
+                    [workpack_id.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(db("read last sent decision trail timestamp"))?;
+            raw.map(|ts| UtcMillis::new(ts).map_err(|_| corrupt())).transpose()
+        })
+    }
+
+    pub fn has_imported_decision_trail(
+        &self,
+        workpack_id: WorkpackId,
+        signer_device_id: DeviceId,
+        written_at: UtcMillis,
+    ) -> PortResult<bool> {
+        self.with_read_conn(|conn| {
+            conn.query_row(
+                "SELECT EXISTS (
+                    SELECT 1 FROM imported_decision_trail
+                    WHERE tender_id = ?1 AND signer_device_id = ?2 AND written_at = ?3
+                )",
+                params![workpack_id.to_string(), signer_device_id.to_string(), written_at.get()],
+                |row| row.get(0),
+            )
+            .map_err(db("check imported decision trail"))
+        })
+    }
+
+    pub fn keep_decision_trail_outbox(&self, trail: &PendingDecisionTrail) -> PortResult<()> {
+        if trail.written_at.get() < 0 {
+            return Err(PortError::new(PortErrorKind::Invalid, "decision trail timestamp must be non-negative"));
+        }
+        let tid = trail.tender_id.to_string();
+        self.with_conn(|conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(db("begin saving decision trail outbox"))?;
+            if !live_tender_exists(&tx, &tid)? {
+                return Ok(());
+            }
+            tx.execute(
+                "INSERT INTO decision_trail_outbox (tender_id, recipient_id, written_at, payload)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (tender_id, recipient_id, written_at) DO UPDATE SET
+                    payload = excluded.payload",
+                params![tid, trail.recipient_id.to_string(), trail.written_at.get(), trail.payload],
+            )
+            .map_err(db("save decision trail outbox"))?;
+            tx.execute(
+                "INSERT INTO sent_decision_trail (tender_id, last_written_at)
+                 VALUES (?1, ?2)
+                 ON CONFLICT (tender_id) DO UPDATE SET
+                    last_written_at = max(sent_decision_trail.last_written_at, excluded.last_written_at)",
+                params![tid, trail.written_at.get()],
+            )
+            .map_err(db("record sent decision trail timestamp"))?;
+            tx.commit().map_err(db("commit decision trail outbox"))
+        })
+    }
+
+    pub fn pending_decision_trails(&self, only: Option<WorkpackId>) -> PortResult<Vec<PendingDecisionTrail>> {
+        self.with_read_conn(|conn| {
+            let map_row = |row: &rusqlite::Row<'_>| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                ))
+            };
+            let rows = if let Some(workpack_id) = only {
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT tender_id, recipient_id, written_at, payload
+                         FROM decision_trail_outbox WHERE tender_id = ?1 ORDER BY written_at, recipient_id",
+                    )
+                    .map_err(db("list pending decision trails"))?;
+                stmt.query_map([workpack_id.to_string()], map_row)
+                    .map_err(db("list pending decision trails"))?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(db("read pending decision trail"))?
+            } else {
+                let mut stmt = conn
+                    .prepare_cached(
+                        "SELECT tender_id, recipient_id, written_at, payload
+                         FROM decision_trail_outbox ORDER BY written_at, tender_id, recipient_id",
+                    )
+                    .map_err(db("list pending decision trails"))?;
+                stmt.query_map([], map_row)
+                    .map_err(db("list pending decision trails"))?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(db("read pending decision trail"))?
+            };
+            rows.into_iter()
+                .map(|(tid, recipient, written_at, payload)| {
+                    Ok(PendingDecisionTrail {
+                        tender_id: tid.parse().map_err(|_| corrupt())?,
+                        recipient_id: recipient.parse().map_err(|_| corrupt())?,
+                        written_at: UtcMillis::new(written_at).map_err(|_| corrupt())?,
+                        payload,
+                    })
+                })
+                .collect()
+        })
+    }
+
+    pub fn clear_decision_trail_outbox(
+        &self,
+        tender_id: WorkpackId,
+        recipient_id: DeviceId,
+        written_at: UtcMillis,
+    ) -> PortResult<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM decision_trail_outbox WHERE tender_id = ?1 AND recipient_id = ?2 AND written_at = ?3",
+                params![tender_id.to_string(), recipient_id.to_string(), written_at.get()],
+            )
+            .map_err(db("clear decision trail outbox"))?;
+            Ok(())
+        })
+    }
 }
 
 fn suggestions_in(conn: &Connection, workpack_id: WorkpackId) -> PortResult<Vec<StoredSuggestion>> {
@@ -402,11 +672,60 @@ struct StepRow {
     lead: Option<String>,
 }
 
-fn step_of(row: &StepRow) -> PortResult<SuggestionStep> {
+struct TransferredRow {
+    from_device_id: String,
+    suggestion_id: String,
+    step_index: i64,
+    req_id: String,
+    text: String,
+    origin: String,
+    decision: String,
+    decided_at: i64,
+    decided_by: Option<String>,
+    reason: Option<String>,
+    lead: Option<String>,
+}
+
+fn live_tender_exists(conn: &Connection, tid: &str) -> PortResult<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tender WHERE tender_id = ?1)
+            AND NOT EXISTS (SELECT 1 FROM shredded_work_pack WHERE workpack_id = ?1)",
+        [tid],
+        |row| row.get(0),
+    )
+    .map_err(db("check live tender for decision trail"))
+}
+
+fn parse_step_kind(raw: &str) -> PortResult<StepKind> {
     let kinds = [StepKind::Accepted, StepKind::Rejected, StepKind::TakenBack];
+    kinds.into_iter().find(|kind| kind.as_str() == raw).ok_or_else(corrupt)
+}
+
+fn step_of(row: &StepRow) -> PortResult<SuggestionStep> {
     Ok(SuggestionStep {
         suggestion_id: row.sid.parse().map_err(|_| corrupt())?,
-        kind: kinds.into_iter().find(|kind| kind.as_str() == row.decision).ok_or_else(corrupt)?,
+        kind: parse_step_kind(&row.decision)?,
+        at: UtcMillis::new(row.decided_at).map_err(|_| corrupt())?,
+        by: row.decided_by.as_deref().map(str::parse).transpose().map_err(|_| corrupt())?,
+        reason: row.reason.as_deref().map(NonEmptyText::new).transpose().map_err(|_| corrupt())?,
+        lead: row.lead.as_deref().map(serde_json::from_str).transpose().map_err(|_| corrupt())?,
+    })
+}
+
+fn transferred_of(row: &TransferredRow) -> PortResult<TransferredDecision> {
+    let origin = match row.origin.as_str() {
+        "own_record" => Origin::OwnRecord,
+        "external" => Origin::External,
+        _ => return Err(corrupt()),
+    };
+    Ok(TransferredDecision {
+        from_device_id: row.from_device_id.parse().map_err(|_| corrupt())?,
+        suggestion_id: row.suggestion_id.parse().map_err(|_| corrupt())?,
+        step_index: u32::try_from(row.step_index).map_err(|_| corrupt())?,
+        req_id: row.req_id.parse().map_err(|_| corrupt())?,
+        text: NonEmptyText::new(&row.text).map_err(|_| corrupt())?,
+        origin,
+        kind: parse_step_kind(&row.decision)?,
         at: UtcMillis::new(row.decided_at).map_err(|_| corrupt())?,
         by: row.decided_by.as_deref().map(str::parse).transpose().map_err(|_| corrupt())?,
         reason: row.reason.as_deref().map(NonEmptyText::new).transpose().map_err(|_| corrupt())?,

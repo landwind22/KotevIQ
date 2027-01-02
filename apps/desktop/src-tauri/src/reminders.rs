@@ -316,6 +316,8 @@ impl App {
         }
         let _ = self.collect_offers(None, index);
         let _ = self.repair_offers(index);
+        let _ = self.flush_decision_trail_outbox(None);
+        let _ = self.collect_decision_trails(None, index);
         self.collect_standby_delivery(index);
         let directory = self.org.current()?;
         let sms_enabled = self.store.org_policy()?.sms_enabled;

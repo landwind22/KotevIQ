@@ -567,3 +567,79 @@ fn f11_each_narrow_read_returns_what_filtering_every_event_returns() {
     assert_eq!(store.held_since(wp, late).unwrap(), since_late);
     assert_eq!(store.held_since(wp, early).unwrap().len(), all.len());
 }
+
+#[test]
+fn g_38_transferred_decisions_and_outbox_round_trip_deduplicate_and_ignore_shredded() {
+    let w = scripted_tender();
+    let temp = temp_store();
+    let store = &temp.store;
+    service(store.clone(), now()).receive(w.workpack_id, w.events.clone()).unwrap();
+    let entry = kotev_store::TransferredDecision {
+        from_device_id: kotev_testkit::fixtures::id(101),
+        suggestion_id: kotev_testkit::fixtures::id(910),
+        step_index: 0,
+        req_id: kotev_testkit::fixtures::id(911),
+        text: text("Rejected clause response"),
+        origin: kotev_domain::suggestion::Origin::OwnRecord,
+        kind: kotev_store::StepKind::Rejected,
+        at: now(),
+        by: Some(w.authority),
+        reason: Some(text("Outdated scope")),
+        lead: None,
+    };
+    let later = ts("2027-03-02T09:00:00Z");
+    assert_eq!(store.imported_decision_trail_count(w.workpack_id, entry.from_device_id).unwrap(), 0);
+    assert_eq!(store.last_sent_decision_trail_at(w.workpack_id), Ok(None));
+    assert_eq!(
+        store.save_transferred_decisions(w.workpack_id, entry.from_device_id, now(), std::slice::from_ref(&entry)),
+        Ok(1)
+    );
+    assert_eq!(store.imported_decision_trail_count(w.workpack_id, entry.from_device_id).unwrap(), 1);
+    assert!(store.has_imported_decision_trail(w.workpack_id, entry.from_device_id, now()).unwrap());
+    assert!(!store.has_imported_decision_trail(w.workpack_id, entry.from_device_id, later).unwrap());
+    assert_eq!(
+        store.save_transferred_decisions(w.workpack_id, entry.from_device_id, later, std::slice::from_ref(&entry)),
+        Ok(0)
+    );
+    assert_eq!(store.imported_decision_trail_count(w.workpack_id, entry.from_device_id).unwrap(), 2);
+    assert_eq!(store.transferred_decisions(w.workpack_id).unwrap(), vec![entry.clone()]);
+
+    let outbox = kotev_store::PendingDecisionTrail {
+        tender_id: w.workpack_id,
+        recipient_id: kotev_testkit::fixtures::id(102),
+        written_at: later,
+        payload: b"sealed-trail".to_vec(),
+    };
+    let negative = kotev_store::PendingDecisionTrail { written_at: UtcMillis::new(-1).unwrap(), ..outbox.clone() };
+    assert_eq!(
+        store
+            .save_transferred_decisions(w.workpack_id, entry.from_device_id, UtcMillis::new(-1).unwrap(), &[])
+            .unwrap_err()
+            .kind,
+        kotev_app::ports::PortErrorKind::Invalid
+    );
+    assert_eq!(store.keep_decision_trail_outbox(&negative).unwrap_err().kind, kotev_app::ports::PortErrorKind::Invalid);
+    store.keep_decision_trail_outbox(&outbox).unwrap();
+    assert_eq!(store.last_sent_decision_trail_at(w.workpack_id), Ok(Some(later)));
+    let earlier_outbox = kotev_store::PendingDecisionTrail { written_at: now(), ..outbox.clone() };
+    store.keep_decision_trail_outbox(&earlier_outbox).unwrap();
+    assert_eq!(store.last_sent_decision_trail_at(w.workpack_id), Ok(Some(later)));
+    assert_eq!(
+        store.pending_decision_trails(Some(w.workpack_id)).unwrap(),
+        vec![earlier_outbox.clone(), outbox.clone()]
+    );
+    assert_eq!(store.pending_decision_trails(None).unwrap(), vec![earlier_outbox.clone(), outbox.clone()]);
+    store.clear_decision_trail_outbox(w.workpack_id, outbox.recipient_id, later).unwrap();
+    assert_eq!(store.pending_decision_trails(Some(w.workpack_id)).unwrap(), vec![earlier_outbox]);
+    store.clear_decision_trail_outbox(w.workpack_id, outbox.recipient_id, now()).unwrap();
+    assert_eq!(store.pending_decision_trails(None).unwrap(), []);
+    assert_eq!(store.last_sent_decision_trail_at(w.workpack_id), Ok(Some(later)));
+    let missing_wp = kotev_testkit::fixtures::workpack(999);
+    assert_eq!(
+        store.save_transferred_decisions(missing_wp, entry.from_device_id, now(), std::slice::from_ref(&entry)),
+        Ok(0)
+    );
+    store.keep_decision_trail_outbox(&kotev_store::PendingDecisionTrail { tender_id: missing_wp, ..outbox }).unwrap();
+    assert_eq!(store.pending_decision_trails(Some(missing_wp)).unwrap(), []);
+    assert_eq!(store.last_sent_decision_trail_at(missing_wp), Ok(None));
+}

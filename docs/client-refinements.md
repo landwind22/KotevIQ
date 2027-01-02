@@ -1,7 +1,7 @@
 # What became of the client's eight refinements
 
 The client sent eight requests in "Proposed Refinements and Clarifications". This page answers each one: what KotevIQ
-does now, what it does not do, and what only the client can decide. It describes 29 December 2026.
+does now, what it does not do, and what only the client can decide. It describes 2 January 2027.
 
 ## What is decided, and what we still need from the client
 
@@ -48,7 +48,7 @@ answers it, and whether it is closed. A gate comes from the words of the tender,
 a reason. Only the Authority can take one away.
 
 The app also names each component of your list that no clause asks for, so that a person looks. This does not hold the
-release. It reads requirements in English only ([gap G-37](production-gaps.md)).
+release. It reads requirements in English and French ([gap G-37](production-gaps.md), closed).
 
 Record: [ADR-0074](adr/ADR-0074-a-bid-is-ready-at-90-percent-with-every-mandatory-gate-closed.md).
 
@@ -89,8 +89,10 @@ nothing of it.
 
 The names of the source files stay on the PC of the Authority. Word, PDF, Office, and image drafts are quoted via the
 local parsing worker with ephemeral private staging ([ADR-0106](adr/ADR-0106-superseded-policy-detection-worker-draft-quoting-and-ocr-ci-metrics.md),
-G-35 closed). What the Authority rejected or took back stays on that PC and does not move to a new one
-([gap G-38](production-gaps.md)).
+G-35 closed). On a trusted Authority PC handover, rejected, taken-back, and unreleased accepted decisions
+move double-sealed (without source names or passages) to the successor Authority PC
+([ADR-0108](adr/ADR-0108-portable-authority-decision-trail-across-handover.md), G-38 closed); un-released
+decisions on a lost or stolen PC never leave it before handover.
 
 Record: [ADR-0075](adr/ADR-0075-every-change-after-the-leads-keeps-its-source-its-reason-and-what-the-lead-wrote.md).
 

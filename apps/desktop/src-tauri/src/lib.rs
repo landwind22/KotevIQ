@@ -23,6 +23,7 @@ pub mod bid_rules;
 pub mod blind_test;
 pub mod ceremonies;
 pub mod change_trace;
+pub mod decision_trail;
 pub mod diagnostics;
 pub mod disk_encryption;
 pub mod doubts;

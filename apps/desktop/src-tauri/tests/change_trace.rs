@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use common::{
     NextTime, Pc, Team, answer, finance_section, gate, hse_section, make_ready, open_tender, propose_text,
-    released_text, requirements_of, started_with,
+    released_text, requirements_of, sign_next, started_with,
 };
 use kotev_desktop::change_trace::{ChangeTraceView, LeadPassage, TracedChangeView, TracedWhat};
 use kotev_desktop::release_review::{DecidedWith, OwnReleaseView};
@@ -18,7 +18,7 @@ use kotev_domain::event::{
     ApprovalReleased, DocumentAdded, EventBody, ImportedForPolish, RequirementsExtracted, Superseded,
 };
 use kotev_domain::ids::{DocId, ReqId, SectionId, SuggestionId, WorkpackId};
-use kotev_domain::org::Department;
+use kotev_domain::org::{Department, Role};
 use kotev_domain::suggestion::{Insertion, Origin};
 use kotev_domain::tender::{DocKind, PageNo, ReadabilityReport, RequirementStatus, Supersession, TenderStatus};
 use kotev_testkit::fixtures::{id, sha, text, ts};
@@ -730,4 +730,305 @@ fn uc_08_a_word_or_pdf_draft_is_quoted_via_the_worker_and_staged_files_are_remov
         .unwrap();
     team.authority.app().request_early_shred(wp, &team.kit[0], &team.kit[1]).unwrap();
     assert_staging_empty(&team.authority.data_dir);
+}
+
+fn trail_files_for(workpack_dir: &std::path::Path, wp: WorkpackId) -> Vec<std::path::PathBuf> {
+    let suffix = format!("-{wp}.json");
+    std::fs::read_dir(workpack_dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("decision-trail-") && name.ends_with(&suffix))
+        })
+        .collect()
+}
+
+fn successor_pc(
+    team: &mut Team,
+    old_pc: &App,
+    name: &str,
+    seed: u64,
+    wp: WorkpackId,
+    old_directory: &[u8],
+) -> (Pc, Vec<u8>, String) {
+    let lost = old_pc.device_id();
+    let next = Pc::new(team.root.path(), name, team.authority.key_id, Role::Authority, &team.workpack_dir, seed);
+    next.set_clock(ts("2027-02-05T10:00:00Z"));
+    for entry in &mut team.listed.devices {
+        if entry.device.device_id == lost {
+            entry.status = kotev_crypto::directory::DeviceStatus::Inactive;
+        }
+    }
+    team.listed.devices.push(kotev_crypto::directory::DirectoryEntry {
+        device: next.app().device_public().unwrap(),
+        key_id: next.key_id,
+        role: Role::Authority,
+        status: kotev_crypto::directory::DeviceStatus::Active,
+    });
+    let signed = sign_next(next.app(), &mut team.listed);
+    let code = next.app().fingerprint_code().unwrap();
+    for pc in [&team.bid_manager, &team.hse_lead, &team.finance_lead] {
+        pc.app().enrol(&signed, &code, kotev_crypto::enrolment::RePin::Confirmed).unwrap();
+    }
+    let old_code = old_pc.fingerprint_code().unwrap();
+    next.app().sync().unwrap();
+    let recovered = next.app().recover_keys(wp, old_directory, &old_code, &team.kit[0], &team.kit[2]).unwrap();
+    assert!(recovered.epochs.starts_with(&[1]) && recovered.refused.is_empty(), "{recovered:?}");
+    next.app().sync().unwrap();
+    (next, signed, code)
+}
+
+fn seal_signed_trail(
+    signer: &Pc,
+    recipient: &kotev_crypto::DevicePublic,
+    wp: WorkpackId,
+    written_at: kotev_domain::time::UtcMillis,
+    req_id: ReqId,
+    suggestion_id: SuggestionId,
+    body: &str,
+) -> Vec<u8> {
+    use kotev_crypto::content_key::ContentKeyId;
+    use kotev_crypto::device::DeviceIdentity;
+    use kotev_crypto::entropy::SeededEntropy;
+    use kotev_crypto::object::seal_object_chunked;
+    use kotev_crypto::team_objects::{DECISION_TRAIL_SIGNATURE, DecisionTrailFile, SealedRoute};
+    use kotev_crypto::vault::KeyVault as _;
+    use kotev_crypto::wrap::seal_bytes;
+    use kotev_desktop::secrets::{SecretName, SecretStore as _};
+
+    let id_bytes = signer.secrets.load(SecretName::DeviceIdentity).unwrap().unwrap();
+    let identity = DeviceIdentity::from_keystore_bytes(signer.app().device_id(), id_bytes[16..80].try_into().unwrap());
+    let key = signer.store().load(ContentKeyId { workpack_id: wp, epoch: 1 }).unwrap().unwrap();
+    let entropy = SeededEntropy::new(77);
+    let plain = serde_json::json!({
+        "decisions": [{
+            "from_device_id": signer.app().device_id(),
+            "suggestion_id": suggestion_id,
+            "step_index": 0,
+            "req_id": req_id,
+            "text": body,
+            "origin": "own_record",
+            "kind": "rejected",
+            "at": written_at,
+            "by": signer.key_id,
+            "reason": "forged",
+            "lead": null
+        }]
+    });
+    let inner = seal_object_chunked(&serde_json::to_vec(&plain).unwrap(), &key, &entropy).unwrap().bytes;
+    let route = SealedRoute {
+        tender_id: wp,
+        signer_device_id: signer.app().device_id(),
+        sealed_for: recipient.device_id,
+        written_at,
+    };
+    let sealed = seal_bytes(recipient, &route.decision_trail_purpose(), &inner, &entropy).unwrap();
+    let signature = identity.sign(&route.framed(DECISION_TRAIL_SIGNATURE, sealed.as_bytes()));
+    serde_json::to_vec(&DecisionTrailFile { route, sealed, signature }).unwrap()
+}
+
+fn assert_shred_cleans_decision_trail(team: &Team, wp: WorkpackId, pc_b: &Pc, pc_c: &Pc, saved_copy: &[u8]) {
+    use kotev_desktop::secrets::{SecretName, SecretStore as _};
+
+    pc_c.app().record_outcome_and_archive(wp, kotev_store::TenderOutcome::NoBid, "Closed".into(), 100, 10).unwrap();
+    pc_c.app().request_early_shred(wp, &team.kit[0], &team.kit[1]).unwrap();
+    assert_eq!(
+        trail_files_for(&team.workpack_dir, wp),
+        Vec::<std::path::PathBuf>::new(),
+        "clear_shredded removes folder decision trail files immediately on shred"
+    );
+    let trail_file: kotev_crypto::team_objects::DecisionTrailFile = serde_json::from_slice(saved_copy).unwrap();
+    let restored = team.workpack_dir.join(format!("decision-trail-{}-{wp}.json", trail_file.route.signer_device_id));
+    std::fs::write(&restored, saved_copy).unwrap();
+    let id_bytes = pc_b.secrets.load(SecretName::DeviceIdentity).unwrap().unwrap();
+    let outer = kotev_crypto::wrap::open_bytes(
+        &kotev_crypto::device::DeviceIdentity::from_keystore_bytes(
+            pc_b.app().device_id(),
+            id_bytes[16..80].try_into().unwrap(),
+        ),
+        &trail_file.route.decision_trail_purpose(),
+        &trail_file.sealed,
+    )
+    .unwrap();
+    let inner_id = kotev_crypto::names::version_id(&outer);
+    assert!(
+        kotev_crypto::object::open_object(&outer, wp, inner_id, &pc_c.store()).is_err(),
+        "C-15: leftover trail copy is unreadable once C shreds tender key"
+    );
+    assert!(
+        kotev_crypto::object::open_object(&outer, wp, inner_id, &team.bid_manager.store()).is_ok(),
+        "still readable before bid manager shreds"
+    );
+    team.bid_manager.app().sync().unwrap();
+    assert_eq!(
+        trail_files_for(&team.workpack_dir, wp),
+        Vec::<std::path::PathBuf>::new(),
+        "bid manager shredding also deletes any restored decision trail file"
+    );
+    assert!(
+        kotev_crypto::object::open_object(&outer, wp, inner_id, &team.bid_manager.store()).is_err(),
+        "C-15: leftover trail copy is unreadable once bid manager shreds tender key"
+    );
+}
+
+fn seed_authority_decisions(team: &Team, wp: WorkpackId) -> (ReqId, ReqId) {
+    let req_released = gate(&team.hse_lead, hse_section());
+    let req_fin = requirements_of(&team.finance_lead, finance_section())[0].req_id;
+    let hse_other = requirements_of(&team.hse_lead, hse_section())
+        .into_iter()
+        .find(|req| req.req_id != req_released)
+        .unwrap()
+        .req_id;
+    answer(&team.hse_lead, wp, hse_section(), "6.1 ISO 45001 draft", &[]);
+    answer(&team.finance_lead, wp, finance_section(), "FINANCE-TEXT", &[]);
+    team.sync_all();
+
+    let old_a = team.authority.app();
+    team.set_clocks("2027-02-02T09:00:00Z");
+    propose(&team.authority, wp, req_released, id(930));
+    old_a.decide_suggestion(wp, id(930), true, WHY).unwrap();
+    make_ready(team, wp);
+    old_a.release_bid(wp).unwrap();
+    team.sync_all();
+    let release = release_of(&team.hse_lead, wp);
+    team.hse_lead.app().review_release(wp, hse_section(), release.approval_id, false).unwrap();
+    team.sync_all();
+
+    team.set_clocks("2027-02-03T09:00:00Z");
+    propose_text(&team.authority, wp, hse_other, id(931), "Rejected draft text.");
+    old_a.decide_suggestion(wp, id(931), false, "Outdated standard").unwrap();
+    team.set_clocks("2027-02-03T10:00:00Z");
+    propose_text(&team.authority, wp, hse_other, id(932), "Taken-back draft text.");
+    old_a.decide_suggestion(wp, id(932), true, "Temporary accept").unwrap();
+    team.set_clocks("2027-02-03T11:00:00Z");
+    old_a.take_back_suggestion(wp, id(932)).unwrap();
+    team.set_clocks("2027-02-03T12:00:00Z");
+    propose_text(&team.authority, wp, req_fin, id(933), "Unreleased accepted text.");
+    old_a.decide_suggestion(wp, id(933), true, "Waiting for round 2").unwrap();
+    (req_fin, hse_other)
+}
+
+type DecidedRow = (&'static str, String, bool, Option<u32>, Option<String>);
+
+fn decided_rows(pc: &Pc, wp: WorkpackId) -> Vec<DecidedRow> {
+    use kotev_domain::tender::NonEmptyText;
+
+    trace(pc, wp)
+        .changes
+        .into_iter()
+        .filter_map(|c| match c.what {
+            TracedWhat::TextDecided { decision, text, sources, released_in, .. } => Some((
+                decision,
+                text.as_str().to_owned(),
+                sources.is_none(),
+                released_in,
+                c.reason.as_ref().map(NonEmptyText::as_str).map(str::to_owned),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn g_38_handing_over_the_authority_role_moves_rejected_taken_back_and_unreleased_decisions_to_the_new_pc() {
+    let mut team = Team::enrolled();
+    let wp = open_tender(&team);
+    let (req_fin, hse_other) = seed_authority_decisions(&team, wp);
+    let old_dir = team.directory.clone();
+    let old_a = team.authority.app_arc();
+    let (pc_b, signed_b, code_b) = successor_pc(&mut team, &old_a, "authority-b", 5, wp, &old_dir);
+    let bm_forged = seal_signed_trail(
+        &team.bid_manager,
+        &pc_b.app().device_public().unwrap(),
+        wp,
+        ts("2027-02-03T13:00:00Z"),
+        req_fin,
+        id(990),
+        "Forged Bid Manager trail.",
+    );
+    let forged = team.workpack_dir.join(format!("decision-trail-{}-{wp}.json", team.bid_manager.app().device_id()));
+    std::fs::write(&forged, bm_forged).unwrap();
+    old_a.hand_over_view(wp, &signed_b, &code_b).unwrap();
+    let files_after_a = trail_files_for(&team.workpack_dir, wp);
+    assert!(files_after_a.iter().any(|p| p.to_string_lossy().contains(&old_a.device_id().to_string())));
+    pc_b.app().sync().unwrap();
+    team.bid_manager.app().sync().unwrap();
+
+    let row = |d: &'static str, t: &str, rel: Option<u32>, r: Option<&str>| {
+        (d, t.to_owned(), true, rel, r.map(str::to_owned))
+    };
+    assert_eq!(
+        decided_rows(&pc_b, wp),
+        [
+            row("accepted", "Unreleased accepted text.", None, Some("Waiting for round 2")),
+            row("taken_back", "Taken-back draft text.", None, None),
+            row("accepted", "Taken-back draft text.", None, Some("Temporary accept")),
+            row("rejected", "Rejected draft text.", None, Some("Outdated standard")),
+            row("accepted", INSERTED, Some(1), Some(WHY)),
+        ]
+    );
+    assert_eq!(pc_b.app().final_polish(wp).unwrap().suggestions, []);
+    assert_eq!(decided_rows(&team.bid_manager, wp).into_iter().map(|r| r.1).collect::<Vec<_>>(), [INSERTED]);
+
+    let extra_from_a = seal_signed_trail(
+        &team.authority,
+        &pc_b.app().device_public().unwrap(),
+        wp,
+        ts("2027-02-03T14:00:00Z"),
+        req_fin,
+        id(992),
+        "Extra trail from A without second handover.",
+    );
+    let old_a_trail_path =
+        files_after_a.iter().find(|p| p.to_string_lossy().contains(&old_a.device_id().to_string())).unwrap().clone();
+    let saved_copy = std::fs::read(&old_a_trail_path).unwrap();
+    std::fs::write(&old_a_trail_path, extra_from_a).unwrap();
+    pc_b.app().sync().unwrap();
+    assert!(!decided_rows(&pc_b, wp).iter().any(|(_, t, ..)| t == "Extra trail from A without second handover."));
+
+    pc_b.set_clock(ts("2027-02-03T08:59:00Z"));
+    propose_text(&pc_b, wp, hse_other, id(935), "After rollback on B.");
+    pc_b.app().decide_suggestion(wp, id(935), false, "After rollback").unwrap();
+    let rollback_at = trace(&pc_b, wp)
+        .changes
+        .into_iter()
+        .find(|c| matches!(&c.what, TracedWhat::TextDecided { text, .. } if text.as_str() == "After rollback on B."))
+        .unwrap()
+        .at;
+    assert_eq!(rollback_at.get(), ts("2027-02-03T11:00:00Z").get() + 1);
+
+    team.set_clocks("2027-02-04T09:00:00Z");
+    propose_text(&pc_b, wp, req_fin, id(934), "Rejected on B text.");
+    pc_b.app().decide_suggestion(wp, id(934), false, "Refused by successor B").unwrap();
+    let (pc_c, signed_c, code_c) = successor_pc(&mut team, pc_b.app(), "authority-c", 6, wp, &signed_b);
+    let no_spine_a_to_c = seal_signed_trail(
+        &team.authority,
+        &pc_c.app().device_public().unwrap(),
+        wp,
+        ts("2027-02-04T10:00:00Z"),
+        req_fin,
+        id(991),
+        "Old A trail without spine handover to C.",
+    );
+    let forged_a_path = team.workpack_dir.join(format!("decision-trail-{}-{wp}.json", old_a.device_id()));
+    std::fs::write(&forged_a_path, no_spine_a_to_c).unwrap();
+    pc_b.app().hand_over_view(wp, &signed_c, &code_c).unwrap();
+    pc_c.app().sync().unwrap();
+    let c_texts: Vec<_> = decided_rows(&pc_c, wp).into_iter().map(|(d, t, ..)| (d, t)).collect();
+    for (decision, body) in [
+        ("rejected", "Rejected on B text."),
+        ("rejected", "After rollback on B."),
+        ("rejected", "Rejected draft text."),
+        ("taken_back", "Taken-back draft text."),
+        ("accepted", "Unreleased accepted text."),
+    ] {
+        assert!(c_texts.contains(&(decision, body.to_owned())), "missing ({decision}, {body}): {c_texts:?}");
+    }
+    assert!(!c_texts.iter().any(|(_, t)| t == "Old A trail without spine handover to C."));
+    assert!(!c_texts.iter().any(|(_, t)| t == "Forged Bid Manager trail."));
+    assert_eq!(c_texts.iter().filter(|(d, t)| *d == "accepted" && t == INSERTED).count(), 1);
+    assert_shred_cleans_decision_trail(&team, wp, &pc_b, &pc_c, &saved_copy);
 }

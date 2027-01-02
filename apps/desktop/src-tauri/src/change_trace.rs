@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kotev_domain::ids::{KeyId, ReqId, VersionId, WorkpackId};
+use kotev_domain::ids::{DeviceId, KeyId, ReqId, VersionId, WorkpackId};
 use kotev_domain::org::{Department, Role};
 use kotev_domain::state::TenderState;
 use kotev_domain::suggestion::{Insertion, Origin, SuggestionSource};
@@ -12,7 +12,7 @@ use kotev_domain::tender::{
     RequirementStatus,
 };
 use kotev_domain::time::{PlainDate, UtcMillis};
-use kotev_store::{StepKind, StoredSuggestion, SuggestionStep};
+use kotev_store::{StepKind, StoredSuggestion, SuggestionStep, TransferredDecision};
 use serde::Serialize;
 
 use crate::app::App;
@@ -282,6 +282,14 @@ fn outside_source(label: &NonEmptyText) -> NonEmptyText {
     rest.unwrap_or_else(|| label.clone())
 }
 
+fn decision_name(kind: StepKind) -> &'static str {
+    match kind {
+        StepKind::Accepted => "accepted",
+        StepKind::Rejected => "rejected",
+        StepKind::TakenBack => "taken_back",
+    }
+}
+
 fn decided_text(leads: &Leads<'_>, item: &StoredSuggestion, step: &SuggestionStep) -> Result<TracedWhat, CommandError> {
     let who = |key_id: Option<KeyId>| key_id.map(|key| leads.person(key, Role::BidManager, None)).transpose();
     let source_of = |source: &SuggestionSource| -> Result<TracedSourceView, CommandError> {
@@ -297,11 +305,7 @@ fn decided_text(leads: &Leads<'_>, item: &StoredSuggestion, step: &SuggestionSte
         })
     };
     Ok(TracedWhat::TextDecided {
-        decision: match step.kind {
-            StepKind::Accepted => "accepted",
-            StepKind::Rejected => "rejected",
-            StepKind::TakenBack => "taken_back",
-        },
+        decision: decision_name(step.kind),
         text: item.text.clone(),
         origin: item.origin,
         sources: Some(item.sources.iter().map(source_of).collect::<Result<_, _>>()?),
@@ -309,6 +313,16 @@ fn decided_text(leads: &Leads<'_>, item: &StoredSuggestion, step: &SuggestionSte
             .then(|| released_in(leads.state, item.req_id, step.at))
             .flatten(),
     })
+}
+
+fn transferred_text(state: &TenderState, entry: &TransferredDecision) -> TracedWhat {
+    TracedWhat::TextDecided {
+        decision: decision_name(entry.kind),
+        text: entry.text.clone(),
+        origin: entry.origin,
+        sources: None,
+        released_in: (entry.kind == StepKind::Accepted).then(|| released_in(state, entry.req_id, entry.at)).flatten(),
+    }
 }
 
 /// What a release tells a PC that did not make the decision.
@@ -331,6 +345,9 @@ impl App {
     pub fn change_trace(&self, tender_id: WorkpackId) -> Result<ChangeTraceView, CommandError> {
         if !self.actor()?.runs_the_bid() {
             return Err(NOT_ALLOWED);
+        }
+        if self.actor()?.is_authority() {
+            let _ = self.collect_decision_trails(Some(tender_id), None);
         }
         let (_, state) = self.tender(tender_id)?;
         let tender_title = state.tender.as_ref().ok_or(NOT_FOUND)?.title.clone();
@@ -360,21 +377,38 @@ impl App {
             changes.extend(leads.change(made.req_id, what, &made_then)?);
         }
         let (stored, steps) = self.store.suggestion_record(tender_id)?;
-        let mut accepted_here = BTreeMap::new();
+        let me = self.device_id();
+        let mut accepted_here: BTreeMap<(ReqId, UtcMillis), (DeviceId, _)> = BTreeMap::new();
         let mut taken_back = BTreeSet::new();
         for step in &steps {
             let Some(item) = stored.iter().find(|item| item.suggestion_id == step.suggestion_id) else { continue };
             match step.kind {
                 StepKind::Accepted => {
-                    accepted_here.insert((item.req_id, step.at), item.suggestion_id);
-                    taken_back.remove(&item.suggestion_id);
+                    accepted_here.insert((item.req_id, step.at), (me, item.suggestion_id));
+                    taken_back.remove(&(me, item.suggestion_id));
                 }
-                StepKind::TakenBack => drop(taken_back.insert(item.suggestion_id)),
+                StepKind::TakenBack => drop(taken_back.insert((me, item.suggestion_id))),
                 StepKind::Rejected => {}
             }
             let made = Made { by: step.by, at: step.at, reason: step.reason.as_ref(), lead: step.lead };
             let what = decided_text(&leads, item, step)?;
             changes.extend(leads.change(item.req_id, what, &made)?);
+        }
+        for entry in self.store.transferred_decisions(tender_id)? {
+            if entry.from_device_id == me {
+                continue;
+            }
+            match entry.kind {
+                StepKind::Accepted => {
+                    accepted_here.insert((entry.req_id, entry.at), (entry.from_device_id, entry.suggestion_id));
+                    taken_back.remove(&(entry.from_device_id, entry.suggestion_id));
+                }
+                StepKind::TakenBack => drop(taken_back.insert((entry.from_device_id, entry.suggestion_id))),
+                StepKind::Rejected => {}
+            }
+            let made = Made { by: entry.by, at: entry.at, reason: entry.reason.as_ref(), lead: entry.lead };
+            let what = transferred_text(&state, &entry);
+            changes.extend(leads.change(entry.req_id, what, &made)?);
         }
         // Another PC made these decisions. It shared them with the release.
         let mut seen = BTreeSet::new();
@@ -390,7 +424,7 @@ impl App {
         }
         for (_, insertion, after) in left_out(&state) {
             let here = accepted_here.get(&(insertion.req_id, insertion.accepted_at));
-            if here.is_some_and(|suggestion_id| taken_back.contains(suggestion_id)) {
+            if here.is_some_and(|key| taken_back.contains(key)) {
                 continue;
             }
             let what = shared_text(insertion, "left_out", Some(after.round));
