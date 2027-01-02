@@ -60,30 +60,3 @@ crates/kotev-domain/src/fold.rs: replace || with && in Graph<'a>::removed_at
 crates/kotev-domain/src/fold.rs: replace || with && in Graph<'a>::take_over_cut
 crates/kotev-domain/src/org.rs: replace > with >= in KeyRing::raise_package
 crates/kotev-domain/src/readiness.rs: replace < with <= in explain_change
-crates/kotev-domain/src/state.rs: delete field confidence from struct Requirement expression in TenderState::new_reading
-crates/kotev-domain/src/state.rs: delete field counting_ruling from struct Requirement expression in TenderState::new_reading
-crates/kotev-domain/src/state.rs: delete field extracted_at from struct Requirement expression in TenderState::new_reading
-crates/kotev-domain/src/state.rs: delete field gate_ruling from struct Requirement expression in TenderState::new_reading
-crates/kotev-domain/src/state.rs: delete field override_reason from struct Requirement expression in TenderState::new_reading
-crates/kotev-domain/src/state.rs: delete field req_id from struct Requirement expression in TenderState::new_reading
-crates/kotev-domain/src/state.rs: replace != with == in TenderState::extract_requirements
-crates/kotev-domain/src/state.rs: replace != with == in TenderState::resolve_missing_item
-crates/kotev-domain/src/state.rs: replace && with || in TenderState::claimed_of
-crates/kotev-domain/src/state.rs: replace && with || in TenderState::claimed_of
-crates/kotev-domain/src/state.rs: replace && with || in TenderState::claimed_of
-crates/kotev-domain/src/state.rs: replace && with || in TenderState::extract_requirements
-crates/kotev-domain/src/state.rs: replace && with || in TenderState::found_wrong
-crates/kotev-domain/src/state.rs: replace && with || in TenderState::move_other_doubts
-crates/kotev-domain/src/state.rs: replace && with || in TenderState::reassign_requirement
-crates/kotev-domain/src/state.rs: replace && with || in TenderState::reassign_requirement
-crates/kotev-domain/src/state.rs: replace && with || in TenderState::rule_on_gate
-crates/kotev-domain/src/state.rs: replace && with || in TenderState::text_of
-crates/kotev-domain/src/state.rs: replace == with != in TenderState::change_deadline
-crates/kotev-domain/src/state.rs: replace == with != in TenderState::reassign_requirement
-crates/kotev-domain/src/state.rs: replace == with != in TenderState::release_approval
-crates/kotev-domain/src/state.rs: replace > with >= in TenderState::extract_requirements
-crates/kotev-domain/src/state.rs: replace TenderState::check_before_submission -> Result<(), DomainError> with Ok(())
-crates/kotev-domain/src/state.rs: replace TenderState::due_date -> Option<PlainDate> with None
-crates/kotev-domain/src/state.rs: replace TenderState::due_date -> Option<PlainDate> with Some(Default::default())
-crates/kotev-domain/src/state.rs: replace TenderState::keep_what_was_held with ()
-crates/kotev-domain/src/state.rs: replace TenderState::today -> PlainDate with Default::default()

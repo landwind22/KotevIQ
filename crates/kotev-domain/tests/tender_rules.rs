@@ -1489,3 +1489,441 @@ fn e_the_authority_withdraws_a_requirement_with_an_addendum() {
     let today = w.state().today(w.now);
     assert_eq!(w.state().blocking_gaps(today), BTreeSet::new());
 }
+
+#[test]
+fn fr_107_new_reading_replaces_id_confidence_rulings_override_and_timestamp() {
+    use kotev_domain::tender::Confidence;
+
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    let doc_id = w.add_document(DocKind::Annex, 4);
+    let t0 = w.now;
+    let mut spec = w.new_requirement(ReqSpec::pass_fail(w.hse_section));
+    spec.confidence = Some(Confidence::Low);
+    let old_id = spec.req_id;
+    let extracted = RequirementsExtracted { doc_id, requirements: vec![spec], superseded: Vec::new() };
+    w.write(w.bid_manager, EventBody::RequirementsExtracted(extracted));
+
+    let gate_ruled = GateRuled { req_id: old_id, is_gate: false, reason: text("Clarified not a gate") };
+    w.write(w.authority, EventBody::GateRuled(gate_ruled));
+    let overridden = RequirementOverridden { req_id: old_id, status: Met, reason: text("Verified by registrar") };
+    w.write(w.authority, EventBody::RequirementOverridden(overridden));
+
+    let t1 = t0.plus_days(2);
+    w.now = t1;
+    let doubt_id: DoubtId = w.fresh();
+    let raised = DoubtRaised {
+        doubt_id,
+        req_id: old_id,
+        about: AiOutput::Reading,
+        kind: DoubtKind::WrongWords,
+        note: text("Clause wording differs"),
+    };
+    w.write(w.bid_manager, EventBody::DoubtRaised(raised));
+    let new_id: ReqId = w.fresh();
+    let settled = DoubtSettled {
+        doubt_id,
+        outcome: DoubtOutcome::Corrected {
+            req_id: new_id,
+            quote: text("The bidder shall submit a signed policy."),
+            binding: Binding::Required,
+        },
+        reason: text("Corrected against page 2"),
+    };
+    let settle_ev = w.write(w.authority, EventBody::DoubtSettled(settled));
+
+    let settled_at = w.fold().verdict(settle_ev).unwrap().at;
+    let corrected = &w.state().requirements[&new_id];
+    assert_eq!(corrected.req_id, new_id);
+    assert_eq!(corrected.confidence, Some(Confidence::High));
+    assert_eq!(corrected.gate_ruling, None);
+    assert_eq!(corrected.override_reason, None);
+    assert_eq!(corrected.extracted_at, settled_at);
+    assert_ne!(corrected.extracted_at, w.state().requirements[&old_id].extracted_at);
+}
+
+#[test]
+fn fr_01_extract_requirements_checks_last_page_and_shared_sections() {
+    use kotev_domain::tender::PageNo;
+
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    let doc_id = w.add_document(DocKind::Annex, 4);
+    let mut valid = w.new_requirement(ReqSpec::weighted(w.hse_section, 1_000));
+    valid.page = PageNo::new(4).unwrap();
+    valid.shared_with = BTreeSet::from([w.finance_section]);
+    let extract = |req| {
+        EventBody::RequirementsExtracted(RequirementsExtracted {
+            doc_id,
+            requirements: vec![req],
+            superseded: Vec::new(),
+        })
+    };
+    w.write(w.bid_manager, extract(valid));
+
+    let unknown_sec = w.fresh();
+    let mut self_share = w.new_requirement(ReqSpec::weighted(w.hse_section, 1_000));
+    self_share.shared_with = BTreeSet::from([w.hse_section]);
+    assert_eq!(w.try_write(w.bid_manager, extract(self_share)), Err(DomainError::UnknownReference));
+
+    let mut bad_share = w.new_requirement(ReqSpec::weighted(w.hse_section, 1_000));
+    bad_share.shared_with = BTreeSet::from([unknown_sec]);
+    assert_eq!(w.try_write(w.bid_manager, extract(bad_share)), Err(DomainError::UnknownReference));
+
+    let bad_owner = w.new_requirement(ReqSpec::weighted(unknown_sec, 1_000));
+    assert_eq!(w.try_write(w.bid_manager, extract(bad_owner)), Err(DomainError::UnknownReference));
+}
+
+#[test]
+fn fr_15_resolve_missing_item_appends_new_evidence_and_skips_duplicate() {
+    let (mut w, hse_req, _) = two_section_tender();
+    let ev1 = evidence(1, None);
+    let ev2 = evidence(2, None);
+    w.answer(w.hse_lead, w.hse_section, vec![World::entry(hse_req, PartlyMet, vec![ev1.clone()])]).unwrap();
+
+    let (item1, open1) = missing_item(&mut w, hse_req);
+    w.write(w.hse_lead, open1);
+    let res1 = MissingItemResolved { item_id: item1, evidence: ev2 };
+    w.write(w.hse_lead, EventBody::MissingItemResolved(res1));
+    assert_eq!(w.state().requirements[&hse_req].evidence.len(), 2);
+
+    let (item2, open2) = missing_item(&mut w, hse_req);
+    w.write(w.hse_lead, open2);
+    let res2 = MissingItemResolved { item_id: item2, evidence: ev1 };
+    w.write(w.hse_lead, EventBody::MissingItemResolved(res2));
+    assert_eq!(w.state().requirements[&hse_req].evidence.len(), 2);
+}
+
+#[test]
+fn reassign_requirement_preserves_status_and_moves_only_matching_open_items() {
+    let (mut w, reqs) = World::open_tender(|w| vec![ReqSpec::weighted(w.hse_section, 1_000); 3]);
+    let (r1, r2, r3) = (reqs[0], reqs[1], reqs[2]);
+
+    w.write(
+        w.bid_manager,
+        EventBody::RequirementReassigned(RequirementReassigned { req_id: r1, to_section_id: w.finance_section }),
+    );
+    assert_eq!(w.state().requirements[&r1].section_id, w.finance_section);
+    assert_eq!(w.state().hand_changes, []);
+
+    w.write(
+        w.bid_manager,
+        EventBody::RequirementReassigned(RequirementReassigned { req_id: r1, to_section_id: w.hse_section }),
+    );
+    w.answer(w.hse_lead, w.hse_section, vec![World::entry(r1, Met, vec![evidence(1, None)])]).unwrap();
+    w.write(
+        w.bid_manager,
+        EventBody::RequirementReassigned(RequirementReassigned { req_id: r1, to_section_id: w.hse_section }),
+    );
+    assert_eq!(w.state().requirements[&r1].status, Met);
+    assert_eq!(w.state().hand_changes, []);
+
+    let (i_closed, open_closed) = missing_item(&mut w, r1);
+    w.write(w.hse_lead, open_closed);
+    w.write(w.authority, EventBody::MissingItemWaived(MissingItemWaived { item_id: i_closed, reason: text("Waived") }));
+    let (i1, open1) = missing_item(&mut w, r1);
+    w.write(w.hse_lead, open1);
+    let (i_other, open_other) = missing_item(&mut w, r2);
+    w.write(w.hse_lead, open_other);
+    let i_bm: MissingItemId = w.fresh();
+    w.write(
+        w.hse_lead,
+        EventBody::MissingItemOpened(MissingItemOpened {
+            item_id: i_bm,
+            req_id: r3,
+            brief: text("Bid manager item"),
+            required_format: None,
+            standard_ref: None,
+            source_hint: None,
+            owner_key_id: w.bid_manager,
+            due_date: None,
+        }),
+    );
+
+    w.write(
+        w.bid_manager,
+        EventBody::RequirementReassigned(RequirementReassigned { req_id: r1, to_section_id: w.finance_section }),
+    );
+    w.write(
+        w.bid_manager,
+        EventBody::RequirementReassigned(RequirementReassigned { req_id: r3, to_section_id: w.finance_section }),
+    );
+    let items = &w.state().missing_items;
+    assert_eq!(items[&i1].owner_key_id, w.finance_lead);
+    assert_eq!(items[&i_closed].owner_key_id, w.hse_lead);
+    assert_eq!(items[&i_other].owner_key_id, w.hse_lead);
+    assert_eq!(items[&i_bm].owner_key_id, w.bid_manager);
+}
+
+#[test]
+fn c_10_authority_removing_a_gate_keeps_its_document_easing() {
+    let (mut w, reqs) = World::open_tender(|w| vec![ReqSpec::pass_fail(w.hse_section)]);
+    let req_id = reqs[0];
+    let ease = CountingRuled {
+        req_id,
+        counting: Counting { importance: Importance::Normal, needs_document: false, applies: true },
+        reason: text("No certificate asked"),
+    };
+    w.write(w.authority, EventBody::CountingRuled(ease));
+    let drop_gate = GateRuled { req_id, is_gate: false, reason: text("Not disqualifying") };
+    w.write(w.authority, EventBody::GateRuled(drop_gate));
+
+    let req = &w.state().requirements[&req_id];
+    assert!(!req.is_gate());
+    assert!(!req.needs_document());
+}
+
+#[test]
+fn fr_107_move_other_doubts_moves_only_open_reading_doubts_for_that_requirement() {
+    let (mut w, r1, r2) = two_section_tender();
+    let accepted_at = w.now;
+    w.import_for_polish();
+    let mut approval = w.approval_body(BTreeSet::new());
+    let approval_id = approval.approval_id;
+    approval.insertions = vec![Insertion {
+        req_id: r1,
+        text: text("Text One"),
+        origin: Origin::OwnRecord,
+        reason: None,
+        accepted_at,
+        lead: None,
+    }];
+    w.write(w.authority, EventBody::ApprovalReleased(approval));
+    w.write(
+        w.hse_lead,
+        EventBody::ReviewDecided(ReviewDecided {
+            approval_id,
+            section_id: w.hse_section,
+            decision: ReviewDecision::Rejected,
+        }),
+    );
+
+    let raise = |w: &mut World, req_id, about| {
+        let doubt_id: DoubtId = w.fresh();
+        w.write(
+            w.bid_manager,
+            EventBody::DoubtRaised(DoubtRaised {
+                doubt_id,
+                req_id,
+                about,
+                kind: DoubtKind::WrongWords,
+                note: text("Check wording"),
+            }),
+        );
+        doubt_id
+    };
+    let d_settled = raise(&mut w, r1, AiOutput::Reading);
+    w.write(
+        w.authority,
+        EventBody::DoubtSettled(DoubtSettled {
+            doubt_id: d_settled,
+            outcome: DoubtOutcome::Stands,
+            reason: text("Ok"),
+        }),
+    );
+    let d_answer = raise(&mut w, r1, AiOutput::Reading);
+    let d_open_reading = raise(&mut w, r1, AiOutput::Reading);
+    let d_open_inserted = raise(&mut w, r1, AiOutput::InsertedText { accepted_at });
+    let d_other_req = raise(&mut w, r2, AiOutput::Reading);
+
+    let new_id: ReqId = w.fresh();
+    w.write(
+        w.authority,
+        EventBody::DoubtSettled(DoubtSettled {
+            doubt_id: d_answer,
+            outcome: DoubtOutcome::Corrected {
+                req_id: new_id,
+                quote: text("Corrected clause"),
+                binding: Binding::Required,
+            },
+            reason: text("Fixed"),
+        }),
+    );
+
+    let doubts = &w.state().doubts;
+    assert_eq!(doubts[&d_settled].req_id, r1);
+    assert_eq!(doubts[&d_answer].req_id, r1);
+    assert_eq!(doubts[&d_open_reading].req_id, new_id);
+    assert_eq!(doubts[&d_open_inserted].req_id, r1);
+    assert_eq!(doubts[&d_other_req].req_id, r2);
+}
+
+#[test]
+fn fr_107_found_wrong_matches_only_struck_doubts_for_the_same_clause_and_timestamp() {
+    let (mut w, r1, r2) = two_section_tender();
+    let at_1 = w.now;
+    let at_2 = at_1.plus_days(1);
+    w.import_for_polish();
+    let mut r1_approval = w.approval_body(BTreeSet::new());
+    let a1 = r1_approval.approval_id;
+    r1_approval.insertions = vec![
+        Insertion {
+            req_id: r1,
+            text: text("Text One"),
+            origin: Origin::OwnRecord,
+            reason: None,
+            accepted_at: at_1,
+            lead: None,
+        },
+        Insertion {
+            req_id: r2,
+            text: text("Text Other"),
+            origin: Origin::OwnRecord,
+            reason: None,
+            accepted_at: at_2,
+            lead: None,
+        },
+    ];
+    w.write(w.authority, EventBody::ApprovalReleased(r1_approval));
+    let d_stands: DoubtId = w.fresh();
+    w.write(
+        w.bid_manager,
+        EventBody::DoubtRaised(DoubtRaised {
+            doubt_id: d_stands,
+            req_id: r2,
+            about: AiOutput::InsertedText { accepted_at: at_2 },
+            kind: DoubtKind::WeakSource,
+            note: text("Check"),
+        }),
+    );
+    w.write(
+        w.authority,
+        EventBody::DoubtSettled(DoubtSettled {
+            doubt_id: d_stands,
+            outcome: DoubtOutcome::Stands,
+            reason: text("Valid"),
+        }),
+    );
+    w.write(
+        w.hse_lead,
+        EventBody::ReviewDecided(ReviewDecided {
+            approval_id: a1,
+            section_id: w.hse_section,
+            decision: ReviewDecision::Rejected,
+        }),
+    );
+
+    let at_3 = at_1.plus_days(2);
+    w.import_for_polish();
+    let mut r2_approval = w.approval_body(BTreeSet::new());
+    r2_approval.insertions = vec![Insertion {
+        req_id: r1,
+        text: text("Text Two"),
+        origin: Origin::OwnRecord,
+        reason: None,
+        accepted_at: at_3,
+        lead: None,
+    }];
+    w.write(w.authority, EventBody::ApprovalReleased(r2_approval));
+
+    let d_struck: DoubtId = w.fresh();
+    w.write(
+        w.bid_manager,
+        EventBody::DoubtRaised(DoubtRaised {
+            doubt_id: d_struck,
+            req_id: r1,
+            about: AiOutput::InsertedText { accepted_at: at_3 },
+            kind: DoubtKind::NotInSource,
+            note: text("Unsupported"),
+        }),
+    );
+    w.write(
+        w.authority,
+        EventBody::DoubtSettled(DoubtSettled {
+            doubt_id: d_struck,
+            outcome: DoubtOutcome::Struck,
+            reason: text("Removed"),
+        }),
+    );
+
+    let state = w.state();
+    assert!(state.found_wrong(r1, &text("Text Two")));
+    assert!(!state.found_wrong(r1, &text("Text One")));
+    assert!(!state.found_wrong(r2, &text("Text Two")));
+    assert!(!state.found_wrong(r2, &text("Text Other")));
+}
+
+#[test]
+fn c_18_deadline_changes_and_release_approvals_reject_only_reused_ids() {
+    let (mut w, _, _) = two_section_tender();
+    let c1 = w.fresh();
+    let c2 = w.fresh();
+    let d1 = Deadline { at: ts("2027-04-01T15:00:00Z"), tz: tz("Africa/Lagos") };
+    let d2 = Deadline { at: ts("2027-04-15T15:00:00Z"), tz: tz("Africa/Lagos") };
+    let d3 = Deadline { at: ts("2027-05-01T15:00:00Z"), tz: tz("Africa/Lagos") };
+    w.write(
+        w.authority,
+        EventBody::DeadlineChanged(DeadlineChanged { change_id: c1, deadline: d1, source_doc_id: None }),
+    );
+    w.write(
+        w.authority,
+        EventBody::DeadlineChanged(DeadlineChanged { change_id: c2, deadline: d2, source_doc_id: None }),
+    );
+    assert_eq!(
+        w.try_write(
+            w.authority,
+            EventBody::DeadlineChanged(DeadlineChanged { change_id: c1, deadline: d3, source_doc_id: None })
+        ),
+        Err(DomainError::DuplicateId)
+    );
+
+    w.import_for_polish();
+    let ap1 = w.approval_body(BTreeSet::new());
+    let id1 = ap1.approval_id;
+    w.write(w.authority, EventBody::ApprovalReleased(ap1));
+    w.write(
+        w.hse_lead,
+        EventBody::ReviewDecided(ReviewDecided {
+            approval_id: id1,
+            section_id: w.hse_section,
+            decision: ReviewDecision::Rejected,
+        }),
+    );
+
+    w.import_for_polish();
+    let ap2 = w.approval_body(BTreeSet::new());
+    let id2 = ap2.approval_id;
+    w.write(w.authority, EventBody::ApprovalReleased(ap2));
+    w.write(
+        w.hse_lead,
+        EventBody::ReviewDecided(ReviewDecided {
+            approval_id: id2,
+            section_id: w.hse_section,
+            decision: ReviewDecision::Rejected,
+        }),
+    );
+
+    w.import_for_polish();
+    let mut reused = w.approval_body(BTreeSet::new());
+    reused.approval_id = id1;
+    assert_eq!(w.try_write(w.authority, EventBody::ApprovalReleased(reused)), Err(DomainError::DuplicateId));
+}
+
+#[test]
+fn state_due_date_today_submission_guard_and_claimed_with() {
+    let mut w = World::new();
+    w.create_tender();
+    let doc_id = w.add_document(DocKind::Main, 10);
+    let reqs = w.extract(doc_id, &[ReqSpec::weighted(w.hse_section, 1_000), ReqSpec::weighted(w.hse_section, 1_000)]);
+    let (r1, r2) = (reqs[0], reqs[1]);
+
+    assert_eq!(w.state().due_date(), None);
+    assert_eq!(w.state().today(ts("2027-03-09T23:30:00Z")), date("2027-03-09"));
+    assert_eq!(w.state().check_before_submission(), Ok(()));
+
+    w.confirm_deadline();
+    assert_eq!(w.state().due_date(), Some(date("2027-03-10")));
+    assert_eq!(w.state().today(ts("2027-03-09T23:30:00Z")), date("2027-03-10"));
+
+    w.answer(w.hse_lead, w.hse_section, vec![World::entry(r1, PartlyMet, vec![])]).unwrap();
+    w.answer(w.hse_lead, w.hse_section, vec![World::entry(r1, Met, vec![])]).unwrap();
+    let state = w.state();
+    let hse = &state.sections[&w.hse_section];
+    assert_eq!(state.claimed_with(hse, 1, r1), Some(PartlyMet));
+    assert_eq!(state.claimed_with(hse, 2, r1), Some(Met));
+    assert_eq!(state.claimed_with(hse, 2, r2), None);
+
+    w.import_for_polish();
+    let approval = w.approval_body(BTreeSet::new());
+    w.write(w.authority, EventBody::ApprovalReleased(approval));
+    w.write(w.authority, EventBody::TenderSubmitted(TenderSubmitted {}));
+    assert_eq!(w.state().check_before_submission(), Err(DomainError::WrongTenderState));
+}

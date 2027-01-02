@@ -1577,3 +1577,76 @@ fn the_kits_word_counts_on_a_take_over_and_a_request_to_delete_by_the_authority_
     assert!(!counts(&b, take_over(&a, None)), "only the Authority writes them");
     assert!(!counts(&b, checkpoint()));
 }
+
+#[test]
+fn c_10_keep_what_was_held_strips_unheld_later_draft_and_claim_on_hand_change() {
+    let mut w = Mini::new();
+    let (a, bm, m1, m2) = (w.dev(Authority), w.dev(BidManager), w.dev(DepartmentLead), w.dev(DepartmentLead));
+    let c = w.create(&a, &a, (&m1, &m2));
+    let doc = w.doc(1);
+    let EventBody::DocumentAdded(DocumentAdded { doc_id, .. }) = doc else { panic!("a document") };
+    let d = w.ev(&bm, &[c], None, doc, 1);
+    let (r1, clause1) = w.clause(doc_id);
+    let x = w.ev(&bm, &[d], Some(d), clause1, 2);
+    let deadline = DeadlineConfirmed { deadline: World::deadline(), submission_method: text("electronicSubmission") };
+    let o = w.seq(&a, &[x], Some(c), EventBody::DeadlineConfirmed(deadline), 3);
+
+    let v1_id = VersionId::from_bytes([1; 32]);
+    let v1 = w.ev(
+        &m1,
+        &[o],
+        None,
+        EventBody::SectionVersionPublished(SectionVersionPublished {
+            version_id: v1_id,
+            section_id: id(60),
+            seq: 1,
+            parent_version_id: None,
+        }),
+        4,
+    );
+    let man1 = w.ev(
+        &m1,
+        &[v1],
+        Some(v1),
+        EventBody::ManifestPublished(ManifestPublished {
+            version_id: v1_id,
+            entries: vec![World::entry(r1, RequirementStatus::PartlyMet, Vec::new())],
+        }),
+        5,
+    );
+
+    let v2_id = VersionId::from_bytes([2; 32]);
+    let v2 = w.ev(
+        &m1,
+        &[man1],
+        Some(man1),
+        EventBody::SectionVersionPublished(SectionVersionPublished {
+            version_id: v2_id,
+            section_id: id(60),
+            seq: 2,
+            parent_version_id: Some(v1_id),
+        }),
+        6,
+    );
+    let man2 = w.ev(
+        &m1,
+        &[v2],
+        Some(v2),
+        EventBody::ManifestPublished(ManifestPublished {
+            version_id: v2_id,
+            entries: vec![World::entry(r1, RequirementStatus::Met, Vec::new())],
+        }),
+        7,
+    );
+
+    let gate = GateRuled { req_id: r1, is_gate: true, reason: text("Clause requires gate") };
+    let g = w.ev(&bm, &[man1], Some(x), EventBody::GateRuled(gate), 6);
+    w.seq_with(&a, &[man2, g], Some(o), checkpoint(), 8, vec![v1, man1, v2, man2, g]);
+
+    let f = w.fold(w.all());
+    assert_eq!(verdict(&f, g), "A");
+    assert_eq!(
+        f.state.hand_changes.last().unwrap().lead.draft,
+        Some(LeadDraft { version_id: v1_id, status: Some(RequirementStatus::PartlyMet) })
+    );
+}
