@@ -12,6 +12,8 @@ use kotev_domain::time::UtcMillis;
 use kotev_store::InAppAlert;
 use serde::Serialize;
 
+use crate::alert_detail::{AlertDetail, new_in_app_alert};
+
 use crate::app::App;
 
 /// How long the warning stands on the Authority's PC before that PC asks for the deletion.
@@ -66,21 +68,18 @@ impl App {
             return Ok(None);
         };
         let day = until.date_in(&self.time_zone);
-        let next = if self.is_deleted_by_itself(workpack_id)? {
-            "KotevIQ then deletes it on every PC. Save what you need before that day."
-        } else {
-            "KotevIQ cannot delete it by itself. The Authority deletes it with two recovery shares."
-        };
-        Ok(Some(InAppAlert {
-            alert_id: self.ids.next(),
-            tender_id: Some(workpack_id),
-            code: WARNING.to_owned(),
-            recipient_key: None,
-            summary: format!("The retention period of {} ends on {day}. {next}", tender.title),
-            created_at: now,
-            acknowledged_at: None,
-            dedupe_key: format!("{WARNING}/{workpack_id}/{}", until.get()),
-        }))
+        let auto_delete = self.is_deleted_by_itself(workpack_id)?;
+        let detail =
+            AlertDetail::RetentionEnding { tender_title: tender.title.as_str().to_owned(), ends_on: day, auto_delete };
+        Ok(Some(new_in_app_alert(
+            self.ids.next(),
+            Some(workpack_id),
+            WARNING,
+            None,
+            &detail,
+            now,
+            format!("{WARNING}/{workpack_id}/{}", until.get()),
+        )?))
     }
 
     /// Asks for the deletion of each closed tender whose retention period has ended, once this PC

@@ -587,7 +587,7 @@ export function sampleReadinessDetail(ids: SampleIds, created: number): WireRead
         at: ms("2027-02-05T10:00:00Z"),
         basis_points: 2500,
         gate_open: 3,
-        label: "Extraction complete",
+        label: { kind: "snapshot", number: 1 },
         change: null,
         counts: null,
         model: 1,
@@ -596,7 +596,7 @@ export function sampleReadinessDetail(ids: SampleIds, created: number): WireRead
         at: ms("2027-02-12T15:30:00Z"),
         basis_points: 5410,
         gate_open: 3,
-        label: "Core Technical draft",
+        label: { kind: "snapshot", number: 2 },
         change: null,
         counts: sampleCounts(5, 1, 6),
         model: 2,
@@ -605,7 +605,7 @@ export function sampleReadinessDetail(ids: SampleIds, created: number): WireRead
         at: ms("2027-02-19T14:00:00Z"),
         basis_points: 7500,
         gate_open: 2,
-        label: "QA/QC and Core published",
+        label: { kind: "snapshot", number: 3 },
         change: { scope_bp: -210, expired_bp: -400, work_bp: 2700 },
         counts: sampleCounts(7, 2, 3),
         model: 2,
@@ -614,7 +614,7 @@ export function sampleReadinessDetail(ids: SampleIds, created: number): WireRead
         at: ms("2027-02-26T08:55:00Z"),
         basis_points: 8333,
         gate_open: 2,
-        label: "Latest Compliance Rail pass",
+        label: { kind: "latest_pass" },
         change: { scope_bp: 0, expired_bp: 0, work_bp: 833 },
         counts: sampleCounts(8, 2, 2),
         model: 2,
@@ -930,7 +930,7 @@ export function sampleAlertsDelivery(ids: SampleIds, tenderTitle: string): WireA
       {
         alert_id: id(801),
         code: "N-01",
-        label: "D-14 submission deadline reminder",
+        subject: { kind: "deadline" },
         scheduled_at: ms("2027-02-24T15:00:00Z"),
         channel: "in_app",
         recipient_person: "Ngozi Eze",
@@ -945,7 +945,7 @@ export function sampleAlertsDelivery(ids: SampleIds, tenderTitle: string): WireA
       {
         alert_id: id(802),
         code: "N-01",
-        label: "D-14 critical SMS reminder",
+        subject: { kind: "deadline" },
         scheduled_at: ms("2027-02-24T15:00:00Z"),
         channel: "sms",
         recipient_person: "Ngozi Eze",
@@ -960,7 +960,7 @@ export function sampleAlertsDelivery(ids: SampleIds, tenderTitle: string): WireA
       {
         alert_id: id(808),
         code: "N-01",
-        label: "D-14 Bid Manager email reminder",
+        subject: { kind: "deadline" },
         scheduled_at: ms("2027-02-24T15:00:00Z"),
         channel: "email",
         recipient_person: "Ibrahim Sule",
@@ -975,7 +975,7 @@ export function sampleAlertsDelivery(ids: SampleIds, tenderTitle: string): WireA
       {
         alert_id: id(809),
         code: "N-01",
-        label: "D-14 Bid Manager standby push reminder",
+        subject: { kind: "deadline" },
         scheduled_at: ms("2027-02-24T15:02:00Z"),
         channel: "push",
         recipient_person: "Ibrahim Sule",
@@ -990,7 +990,7 @@ export function sampleAlertsDelivery(ids: SampleIds, tenderTitle: string): WireA
       {
         alert_id: id(803),
         code: "N-03",
-        label: "HSE ISO 45001 renewal milestone (D-1)",
+        subject: { kind: "milestone", name: "HSE ISO 45001 renewal milestone (D-1)" },
         scheduled_at: ms("2027-03-02T21:30:00Z"),
         channel: "sms",
         recipient_person: "Ibrahim Sule",
@@ -1005,7 +1005,7 @@ export function sampleAlertsDelivery(ids: SampleIds, tenderTitle: string): WireA
       {
         alert_id: id(804),
         code: "N-01",
-        label: "D-7 submission deadline reminder",
+        subject: { kind: "deadline" },
         scheduled_at: ms("2027-03-03T15:00:00Z"),
         channel: "email",
         recipient_person: "Ngozi Eze",
@@ -1020,7 +1020,7 @@ export function sampleAlertsDelivery(ids: SampleIds, tenderTitle: string): WireA
       {
         alert_id: id(805),
         code: "N-01",
-        label: "D-3 deadline reminder (Calendar .ics & SMS)",
+        subject: { kind: "deadline" },
         scheduled_at: ms("2027-03-07T15:00:00Z"),
         channel: "ics",
         recipient_person: "Ngozi Eze",
@@ -1035,7 +1035,7 @@ export function sampleAlertsDelivery(ids: SampleIds, tenderTitle: string): WireA
       {
         alert_id: id(806),
         code: "N-01",
-        label: "D-1 final 24-hour reminder",
+        subject: { kind: "deadline" },
         scheduled_at: ms("2027-03-09T15:00:00Z"),
         channel: "sms",
         recipient_person: "Ngozi Eze",
@@ -1050,7 +1050,7 @@ export function sampleAlertsDelivery(ids: SampleIds, tenderTitle: string): WireA
       {
         alert_id: id(807),
         code: "N-01",
-        label: "Submission morning 07:00 alert",
+        subject: { kind: "deadline" },
         scheduled_at: ms("2027-03-10T07:00:00Z"),
         channel: "os",
         recipient_person: "Ngozi Eze",
@@ -1111,8 +1111,6 @@ export function sampleAlertsDelivery(ids: SampleIds, tenderTitle: string): WireA
 export function samplePilotMetrics(): WirePilotMetrics {
   return {
     dataset_kind: "synthetic",
-    dataset_note:
-      "Synthetic pilot dataset — no real customer tenders have been run yet. Benchmark rows and model hashes reflect verified December 2026 CPU runs; 200k-chunk scan and 8 GB / 32 GB laptop tiers remain unmeasured.",
     useful_forgotten: [
       { department: "qa_qc", useful_known: 9, useful_forgotten: 4, not_useful: 2, total_rated: 15 },
       { department: "hse", useful_known: 7, useful_forgotten: 6, not_useful: 1, total_rated: 14 },
@@ -1199,39 +1197,39 @@ export function samplePilotMetrics(): WirePilotMetrics {
     models: [
       {
         name: "Qwen3-8B-Q4_K_M.gguf",
-        role: "Local generation (16 GB laptops)",
+        role: "generation_16gb",
         licence: "Apache-2.0",
         pin_state: "pinned",
         sha256_prefix: "d98cdcbd03e1",
         size_mb: 5028,
-        status_note: "Pinned SHA-256 verified on CPU (5.43 tok/s median; 4.72 tok/s soaked)",
+        status: { kind: "pinned_reference_cpu", median_tok_s_hundredths: 543 },
       },
       {
         name: "bge-m3-q8_0.gguf",
-        role: "Local semantic embeddings (1,024-dim cosine)",
+        role: "embedding",
         licence: "MIT",
         pin_state: "pinned",
         sha256_prefix: "aa473d51f451",
         size_mb: 635,
-        status_note: "Pinned SHA-256 verified (ADR-0057, 100+ languages, English & French)",
+        status: { kind: "pinned_embedding" },
       },
       {
         name: "Phi-4-mini-instruct-Q4_K_M.gguf",
-        role: "Local generation (8 GB laptops)",
+        role: "generation_8gb",
         licence: "MIT",
         pin_state: "unpinned",
         sha256_prefix: null,
         size_mb: null,
-        status_note: "Unpinned: refused until reviewed GGUF build is hashed and benchmarked",
+        status: { kind: "unpinned" },
       },
       {
         name: "Qwen3-14B-Q4_K_M.gguf",
-        role: "Local generation (32 GB laptops)",
+        role: "generation_32gb",
         licence: "Apache-2.0",
         pin_state: "unpinned",
         sha256_prefix: null,
         size_mb: null,
-        status_note: "Unpinned: refused until 32 GB reference laptop run is completed",
+        status: { kind: "unpinned" },
       },
     ],
     ai_telemetry: [

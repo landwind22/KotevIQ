@@ -19,7 +19,6 @@ use kotev_crypto::signature::Signature;
 use kotev_domain::ids::{DeviceId, KeyId, WorkpackId};
 use kotev_domain::org::{KeyHolder, KeyRing, KeyStatus, Package, Role};
 use kotev_domain::time::UtcMillis;
-use kotev_store::InAppAlert;
 use serde::{Deserialize, Serialize};
 
 pub(crate) const KEY_RING_FILE: &str = "key-ring.json";
@@ -28,6 +27,7 @@ const KEY_RING_ACCEPTED: &str = "key-ring.accepted";
 pub(crate) const REVOKED_KEYS_FILE: &str = "revoked-keys.json";
 const REVOKED_KEYS_PURPOSE: &str = "KotevIQ/revoked-keys/v1";
 
+use crate::alert_detail::{AlertDetail, new_in_app_alert};
 use crate::app::{App, keep_code, keep_from_code, with_key_of};
 use crate::error::{CommandError, ErrorCode};
 
@@ -664,7 +664,7 @@ impl App {
         self.save_revoked_keys(&ring)?;
         self.save_key_ring(&ring)?;
         self.take_off_the_list()?;
-        self.raise_key_change_alert("A person was removed");
+        self.raise_key_change_alert(&AlertDetail::PersonRemoved)?;
         Ok(KeyChangeView { key_id: key_id.to_string(), removed_device: removed.map(|id| id.to_string()) })
     }
 
@@ -680,7 +680,7 @@ impl App {
     /// PC: a new Authority PC takes over the lost one's key ring, and whoever has the lost PC can sign such a file.
     pub(crate) fn finish_removals(&self) -> Result<(), CommandError> {
         if self.actor()?.is_authority() && self.take_off_the_list()? {
-            self.raise_key_change_alert("A person was removed");
+            self.raise_key_change_alert(&AlertDetail::PersonRemoved)?;
         }
         Ok(())
     }
@@ -727,7 +727,7 @@ impl App {
         self.store.forget_notification_address(key_id)?;
         self.save_key_ring(&ring)?;
         self.take_off_the_list()?;
-        self.raise_key_change_alert("A key passed to someone else");
+        self.raise_key_change_alert(&AlertDetail::KeyHandedOver)?;
         Ok(KeyChangeView { key_id: key_id.to_string(), removed_device: removed.map(|id| id.to_string()) })
     }
 
@@ -1077,18 +1077,19 @@ impl App {
         self.save_revoked_keys(ring)
     }
 
-    fn raise_key_change_alert(&self, summary: &str) {
-        let alert = InAppAlert {
-            alert_id: self.ids.next(),
-            tender_id: None,
-            code: "N-13".to_owned(),
-            recipient_key: None,
-            summary: summary.to_owned(),
-            created_at: self.clock.now(),
-            acknowledged_at: None,
-            dedupe_key: format!("N-13/key-change/{}", self.clock.now().get()),
-        };
+    fn raise_key_change_alert(&self, detail: &AlertDetail) -> Result<(), CommandError> {
+        let now = self.clock.now();
+        let alert = new_in_app_alert(
+            self.ids.next(),
+            None,
+            "N-13",
+            None,
+            detail,
+            now,
+            format!("N-13/key-change/{}", now.get()),
+        )?;
         let _ = self.store.record_in_app_alert(&alert);
+        Ok(())
     }
 }
 

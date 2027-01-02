@@ -72,6 +72,8 @@ valide = "valide"
 # Unaccented French month names matched by critical_fields.rs after OCR accent loss.
 aout = "aout"
 decembre = "decembre"
+# French word in "(sans objet)" asserted by the localized missing-mail-subject test.
+objet = "objet"
 
 [default.extend-identifiers]
 # India Standard Time, in the list of ambiguous zone abbreviations.

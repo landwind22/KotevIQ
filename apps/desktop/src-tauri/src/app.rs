@@ -54,7 +54,7 @@ use kotev_sectionalizer::{
     answer_with_embedder_cached as answer_question_with_embedder_cached, diff_addendum, draft_tender_record, extract,
     scan, scan_addendum,
 };
-use kotev_store::{InAppAlert, NewChunk, SourceFile, Store, SuccessLogEntry, TenderOutcome};
+use kotev_store::{NewChunk, SourceFile, Store, SuccessLogEntry, TenderOutcome};
 use kotev_sync::hosted::{CLOCK_OFF, HostedTransport};
 use kotev_sync::round::{EPOCH_CONTESTED, UNREACHABLE_AFTER_MS};
 use kotev_sync::{FolderTransport, OrgDirectory, PullReport, PushReport, Recovered, WorkPackSync};
@@ -62,6 +62,7 @@ use kotev_worker_client::{WorkerClient, WorkerCommand};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use crate::alert_detail::{AlertDetail, new_in_app_alert};
 use crate::app_lock::{AppLockState, AppLockStatus, configure_passcode, verify_passcode};
 use crate::ceremonies::WaitingKit;
 use crate::diagnostics::Diagnostics;
@@ -1224,16 +1225,15 @@ impl App {
         self.pull(workpack_id)?;
         let rotation = self.sync.rotate_key(workpack_id, &self.actor()?, removed)?;
         self.push()?;
-        let alert = InAppAlert {
-            alert_id: self.ids.next(),
-            tender_id: Some(workpack_id),
-            code: "N-13".to_owned(),
-            recipient_key: None,
-            summary: "This PC changed the key of the tender".to_owned(),
-            created_at: self.clock.now(),
-            acknowledged_at: None,
-            dedupe_key: format!("N-13/{workpack_id}/{rotation}"),
-        };
+        let alert = new_in_app_alert(
+            self.ids.next(),
+            Some(workpack_id),
+            "N-13",
+            None,
+            &AlertDetail::KeyRotatedHere,
+            self.clock.now(),
+            format!("N-13/{workpack_id}/{rotation}"),
+        )?;
         let _ = self.store.record_in_app_alert(&alert);
         Ok(rotation)
     }
@@ -1664,26 +1664,28 @@ impl App {
         &self,
         bytes: &[u8],
         vendor_key: &VerifyingKey,
-    ) -> Result<(VerifiedLicence, LicenceStanding), LicenceError> {
+    ) -> PortResult<Result<(VerifiedLicence, LicenceStanding), LicenceError>> {
         let now = self.clock.now();
-        let verified = verify_licence_doc(bytes, vendor_key, self.device_id(), now)?;
+        let verified = match verify_licence_doc(bytes, vendor_key, self.device_id(), now) {
+            Ok(verified) => verified,
+            Err(err) => return Ok(Err(err)),
+        };
         let standing = verified.standing(now);
         if matches!(standing, LicenceStanding::ExpiresWithin30Days | LicenceStanding::ExpiresWithin7Days) {
-            let days_left = verified.days_to_expiry(now);
-            let alert = InAppAlert {
-                alert_id: self.ids.next(),
-                tender_id: None,
-                code: "N-14".to_owned(),
-                recipient_key: Some(verified.licence().key_id),
-                summary: format!("Licence expires in {days_left} days"),
-                created_at: now,
-                acknowledged_at: None,
+            let days_left = u32::try_from(verified.days_to_expiry(now).max(0)).unwrap_or(u32::MAX);
+            let alert = new_in_app_alert(
+                self.ids.next(),
+                None,
+                "N-14",
+                Some(verified.licence().key_id),
+                &AlertDetail::LicenceExpiring { days_left },
+                now,
                 // Once at 30 days and once at 7, not once a day.
-                dedupe_key: format!("N-14/{}/{standing:?}", verified.licence().licence_id),
-            };
+                format!("N-14/{}/{standing:?}", verified.licence().licence_id),
+            )?;
             let _ = self.store.record_in_app_alert(&alert);
         }
-        Ok((verified, standing))
+        Ok(Ok((verified, standing)))
     }
 
     /// Verifies and persists a signed offline licence inside SQLCipher so startup checks run automatically.
@@ -1692,7 +1694,7 @@ impl App {
         bytes: &[u8],
         vendor_key: &VerifyingKey,
     ) -> PortResult<Result<(VerifiedLicence, LicenceStanding), LicenceError>> {
-        match self.verify_licence(bytes, vendor_key) {
+        match self.verify_licence(bytes, vendor_key)? {
             Ok(verified) => {
                 self.store.save_local_licence(bytes, self.clock.now())?;
                 Ok(Ok(verified))
@@ -1709,18 +1711,17 @@ impl App {
         let Some(bytes) = self.store.local_licence()? else {
             return Ok(None);
         };
-        let checked = self.verify_licence(&bytes, vendor_key);
+        let checked = self.verify_licence(&bytes, vendor_key)?;
         if checked == Err(LicenceError::Expired) {
-            let _ = self.store.record_in_app_alert(&InAppAlert {
-                alert_id: self.ids.next(),
-                tender_id: None,
-                code: "N-14".to_owned(),
-                recipient_key: self.actor().ok().map(|actor| actor.key_id),
-                summary: "Licence has expired".to_owned(),
-                created_at: self.clock.now(),
-                acknowledged_at: None,
-                dedupe_key: format!("N-14/expired/{}", hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes))),
-            });
+            let _ = self.store.record_in_app_alert(&new_in_app_alert(
+                self.ids.next(),
+                None,
+                "N-14",
+                self.actor().ok().map(|actor| actor.key_id),
+                &AlertDetail::LicenceExpired,
+                self.clock.now(),
+                format!("N-14/expired/{}", hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&bytes))),
+            )?);
         }
         Ok(Some(checked))
     }
@@ -1774,19 +1775,15 @@ impl App {
         if summary.ended_early {
             return Ok(summary);
         }
-        let alert = InAppAlert {
-            alert_id: self.ids.next(),
-            tender_id: None,
-            code: "N-15".to_owned(),
-            recipient_key: self.actor().ok().map(|a| a.key_id),
-            summary: format!(
-                "Local indexing finished: {} files indexed, {} locked",
-                summary.files_indexed, summary.files_locked
-            ),
-            created_at: now,
-            acknowledged_at: None,
-            dedupe_key: "N-15/first-run".to_owned(),
-        };
+        let alert = new_in_app_alert(
+            self.ids.next(),
+            None,
+            "N-15",
+            self.actor().ok().map(|a| a.key_id),
+            &AlertDetail::IndexingFinished { files_indexed: summary.files_indexed, files_locked: summary.files_locked },
+            now,
+            "N-15/first-run".to_owned(),
+        )?;
         let _ = self.store.record_in_app_alert(&alert);
         Ok(summary)
     }
@@ -2221,21 +2218,19 @@ impl App {
                     diff.event.requirements.iter().map(|r| r.section_id).collect();
                 for sid in affected_sections {
                     if let Some(sec) = state.sections.get(&sid) {
-                        alerts.push(InAppAlert {
-                            alert_id: self.ids.next(),
-                            tender_id: Some(workpack_id),
-                            code: "N-08".to_owned(),
-                            recipient_key: Some(sec.owner_key_id),
-                            summary: format!(
-                                "Addendum updated your section ({} added, {} changed, {} removed)",
-                                diff.added.len(),
-                                diff.changed.len(),
-                                diff.removed.len()
-                            ),
-                            created_at: self.clock.now(),
-                            acknowledged_at: None,
-                            dedupe_key: format!("N-08/{doc_id}/{sid}"),
-                        });
+                        alerts.push(new_in_app_alert(
+                            self.ids.next(),
+                            Some(workpack_id),
+                            "N-08",
+                            Some(sec.owner_key_id),
+                            &AlertDetail::AddendumUpdated {
+                                added: u32::try_from(diff.added.len()).unwrap_or(u32::MAX),
+                                changed: u32::try_from(diff.changed.len()).unwrap_or(u32::MAX),
+                                removed: u32::try_from(diff.removed.len()).unwrap_or(u32::MAX),
+                            },
+                            self.clock.now(),
+                            format!("N-08/{doc_id}/{sid}"),
+                        )?);
                     }
                 }
                 let added = diff.added.len() + diff.changed.len();

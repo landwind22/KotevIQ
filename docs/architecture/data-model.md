@@ -70,6 +70,9 @@ file at a whole version. A file with a higher version than the app knows is refu
 | 33 | `0033_the_blind_test.sql` | Drops `evaluator_scorecard`; adds `blind_pack` and `blind_score`, the blind test of a released bid (ADR-0094) |
 | 34 | `0034_a_short_code_finds_a_vector.sql` | Replaces `chunk_vec` with `chunk_vector` and `chunk_code`, and moves each vector (ADR-0095) |
 | 35 | `crates/kotev-store/src/migrate.rs` (`reencode_chunk_codes`) | Re-encodes `chunk_code` rows in 1,024-row batches with deterministic Rademacher + 10-stage FWHT rotation (ADR-0099) |
+| 36 | `0036_ocr_provenance.sql` | Adds OCR provenance columns on `chunk` and local `ocr_run` ledger (ADR-0103) |
+| 37 | `0037_extraction_review_and_source_path.sql` | Adds composite-PK local `requirement_review` and `tender_source_path` tables (ADR-0104) |
+| 38 | `0038_structured_in_app_alert_detail.sql` | Adds nullable `detail_json` on `in_app_alert` for typed localized alert rendering while preserving `dedupe_key` and `summary` for legacy rows (ADR-0107) |
 
 A released migration is never edited. A schema change is a new file at the end of the list.
 Nothing is released yet, so version 1 was edited once: `removed_key` became `removed_device`
@@ -147,7 +150,7 @@ Nothing in these tables is synced.
 | `external_send_log` | `send_id` | Mode B sends, with the excerpt hash only (C-13). `Store` implements `kotev_app::ports::ExternalSendLog` over this table (`crates/kotev-store/src/pilot.rs`) |
 | `success_log` | `tender_id` | Closed tender outcomes with the reason for a loss, readiness basis points, debrief notes, baseline vs actual hours, and hours saved (`FR-50`, `FR-98`, `FR-109`, `UC-15`). It outlives the tender. The PC of the Bid Manager holds the outcome without the debrief and the hours |
 | `submission_quality` | `tender_id` | What the last release of a tender was weak in, as counts for each department (`FR-108`, ADR-0077). It outlives the tender and holds no words of it. The PC of a lead holds only the own department |
-| `in_app_alert` | `alert_id`; unique `dedupe_key` | In-app operational alerts (`N-01` to `N-20`) deduplicated per tender/event |
+| `in_app_alert` | `alert_id`; unique `dedupe_key` | In-app operational alerts (`N-01` to `N-20`) deduplicated per tender/event, with structured `detail_json` for EN/FR wording (ADR-0107; `NULL` decodes legacy `summary`) |
 | `heritage_folder` | `folder_path` | Local read-only folder allow/exclude rules (`FR-10`, `UC-03`) — never leaves this PC |
 | `match_rating` | `rating_id` | Pilot "useful & forgotten" department ratings (`FR-105`), purged per tender on shred after rolling numeric counts into `dept_roi_rollup` |
 | `reuse_allowed` | `sha256` | The files with a privacy flag that a person on this PC allowed to be used again, by content, with the flags that they were told of (`FR-16`, ADR-0092). A wipe of the index deletes it |

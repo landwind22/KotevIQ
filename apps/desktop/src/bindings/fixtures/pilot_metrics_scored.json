@@ -1,6 +1,5 @@
 {
   "dataset_kind": "synthetic",
-  "dataset_note": "No live pilot ratings or scores of blind tests recorded on this PC yet. Model manifest rows reflect kotev_ai::MANIFEST; benchmark rows explicitly disclose Synthetic vs Pilot provenance.",
   "useful_forgotten": [],
   "dept_roi_rollups": [],
   "suppressed_roi_cohorts": 0,
@@ -59,39 +58,48 @@
   "models": [
     {
       "name": "Phi-4-mini-instruct-Q4_K_M.gguf",
-      "role": "Local generation (8 GB tier)",
+      "role": "generation_8gb",
       "licence": "MIT",
       "pin_state": "unpinned",
       "sha256_prefix": null,
       "size_mb": null,
-      "status_note": "Unpinned: refused until reviewed GGUF hash is recorded"
+      "status": {
+        "kind": "unpinned"
+      }
     },
     {
       "name": "Qwen3-8B-Q4_K_M.gguf",
-      "role": "Local generation (16 GB tier)",
+      "role": "generation_16gb",
       "licence": "Apache-2.0",
       "pin_state": "pinned",
       "sha256_prefix": "d98cdcbd03e1",
       "size_mb": 5028,
-      "status_note": "Pinned SHA-256 verified on reference CPU suite (5.43 tok/s median)"
+      "status": {
+        "kind": "pinned_reference_cpu",
+        "median_tok_s_hundredths": 543
+      }
     },
     {
       "name": "Qwen3-14B-Q4_K_M.gguf",
-      "role": "Local generation (32 GB tier)",
+      "role": "generation_32gb",
       "licence": "Apache-2.0",
       "pin_state": "unpinned",
       "sha256_prefix": null,
       "size_mb": null,
-      "status_note": "Unpinned: refused until reviewed GGUF hash is recorded"
+      "status": {
+        "kind": "unpinned"
+      }
     },
     {
       "name": "bge-m3-q8_0.gguf",
-      "role": "Local semantic embeddings (1,024-dim cosine)",
+      "role": "embedding",
       "licence": "MIT",
       "pin_state": "pinned",
       "sha256_prefix": "aa473d51f451",
       "size_mb": 635,
-      "status_note": "Pinned SHA-256 verified (ADR-0057, 100+ languages)"
+      "status": {
+        "kind": "pinned_embedding"
+      }
     }
   ],
   "ai_telemetry": [],

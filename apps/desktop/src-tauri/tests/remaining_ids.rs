@@ -100,6 +100,12 @@ fn fr_91_the_win_draft_quotes_only_this_organisations_record() {
     assert!(draft.summary.contains("ISO 14001 certificate is on file"), "{draft:?}");
     assert!(!draft.summary.contains("invented-zephyr-claim"));
     assert!(draft.sources.iter().any(|s| s.contains("ISO 14001 certificate is on file")));
+    assert!(draft.unread.is_empty(), "{draft:?}");
+
+    team.hse_lead.app().publish_version(wp, hse_section(), b"%PDF-1.4\x00binary").unwrap();
+    team.sync_all();
+    let unread_draft = team.authority.app().draft_win_themes_view(wp).unwrap();
+    assert_eq!(unread_draft.unread, vec![kotev_domain::org::Department::Hse]);
 }
 
 #[test]
@@ -594,7 +600,7 @@ fn fr_17_a_local_mbox_archive_returns_the_matching_subject() {
     .unwrap();
     let hits = team.authority.app().search_mail_archive_view(&path, "ISO 14001").unwrap();
     assert_eq!(hits.len(), 1);
-    assert!(hits[0].subject.contains("Pipeline IT"));
+    assert!(hits[0].subject.as_deref().is_some_and(|s| s.contains("Pipeline IT")));
 }
 
 #[test]
@@ -603,7 +609,7 @@ fn fr_17_a_local_pst_archive_returns_the_matching_subject() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pstsdk-test_unicode.pst");
     let hits = team.authority.app().search_mail_archive_view(&path, "Terry Mahaffey").unwrap();
     assert_ne!(hits.len(), 0, "{hits:?}");
-    assert!(hits.iter().any(|hit| hit.subject == "Test" || hit.subject == "Post"), "{hits:?}");
+    assert!(hits.iter().any(|hit| matches!(hit.subject.as_deref(), Some("Test" | "Post"))), "{hits:?}");
     let missed = team.authority.app().search_mail_archive_view(&path, "invented-zephyr-claim").unwrap();
     assert_eq!(missed.len(), 0, "{missed:?}");
 }
@@ -614,7 +620,7 @@ fn fr_17_a_pst_with_only_a_compressed_rtf_body_returns_the_matching_subject() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rtf-only.pst");
     let hits = team.authority.app().search_mail_archive_view(&path, "zephyr-rtf-only-token").unwrap();
     assert_eq!(hits.len(), 1, "{hits:?}");
-    assert_eq!(hits[0].subject, "RTF only note");
+    assert_eq!(hits[0].subject.as_deref(), Some("RTF only note"));
     let missed = team.authority.app().search_mail_archive_view(&path, "invented-zephyr-claim").unwrap();
     assert_eq!(missed.len(), 0, "{missed:?}");
 }

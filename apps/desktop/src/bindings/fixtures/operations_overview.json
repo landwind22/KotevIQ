@@ -19,7 +19,9 @@
   "in_app_alerts": [
     {
       "code": "N-07",
-      "summary": "The bid does not comply until every mandatory gate is met",
+      "detail": {
+        "kind": "mandatory_gate_open"
+      },
       "created_at": 1801476000000
     }
   ],

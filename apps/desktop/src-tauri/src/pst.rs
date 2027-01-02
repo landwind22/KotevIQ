@@ -31,7 +31,7 @@ const RTF_UNCOMPRESSED: u32 = 0x414C_454D;
 
 /// One matching message. `text` is the field excerpting reads.
 pub(crate) struct PstHit {
-    pub subject: String,
+    pub subject: Option<String>,
     pub text: String,
 }
 
@@ -114,14 +114,14 @@ fn hit_from(props: &MessageProperties, query: &str) -> Option<PstHit> {
     let body = prop_text(props, BODY).unwrap_or_default();
     let html = prop_text(props, HTML_BODY).unwrap_or_default();
     let rtf = rtf_body(props);
-    let text = format!("{subject}\n{sender}\n{email}\n{body}\n{html}\n{rtf}");
+    let text = format!("{}\n{sender}\n{email}\n{body}\n{html}\n{rtf}", subject.as_deref().unwrap_or(""));
     if text.to_lowercase().contains(query) { Some(PstHit { subject, text }) } else { None }
 }
 
-fn message_subject(props: &MessageProperties) -> String {
+fn message_subject(props: &MessageProperties) -> Option<String> {
     let raw = prop_text(props, SUBJECT).or_else(|| prop_text(props, NORMALIZED_SUBJECT)).unwrap_or_default();
     let decoded = decode_subject(&raw);
-    if decoded.is_empty() { "(no subject)".to_owned() } else { decoded }
+    (!decoded.is_empty()).then_some(decoded)
 }
 
 fn decode_subject(raw: &str) -> String {

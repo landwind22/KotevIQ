@@ -5,6 +5,7 @@
 //! points with the band and the rule beside it. No reply carries a path.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
 use std::sync::PoisonError;
 use std::time::Duration;
 
@@ -36,11 +37,12 @@ use kotev_readiness::{
     expiring_evidence, forecast_readiness,
 };
 use kotev_store::{
-    InAppAlert, StepKind, StoredSuggestion, SuggestionDecision, SuggestionStep, TenderOutcome, TenderReadinessPoint,
+    StepKind, StoredSuggestion, SuggestionDecision, SuggestionStep, TenderOutcome, TenderReadinessPoint,
 };
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
+use crate::alert_detail::{AlertDetail, ReleaseMeta, new_in_app_alert};
 use crate::analytics::{
     AiModelTelemetryView, AutomationHygieneView, DeptRoiRollupView, OperationalAnalyticsView, TelemetryEmbedder,
 };
@@ -350,12 +352,19 @@ pub struct MilestoneView {
     pub department: Option<Department>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReadinessPointLabel {
+    Snapshot { number: NonZeroU32 },
+    LatestPass,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReadinessPointView {
     pub at: UtcMillis,
     pub basis_points: u16,
     pub gate_open: u32,
-    pub label: NonEmptyText,
+    pub label: ReadinessPointLabel,
     /// Why the score moved since the point before. None for the first one and for a point of another formula.
     pub change: Option<ScoreChange>,
     /// None for a point from before the app counted them.
@@ -370,7 +379,7 @@ pub struct DeadlineChangeView {
     pub from_tz: TzName,
     pub to_at: UtcMillis,
     pub to_tz: TzName,
-    pub reason: NonEmptyText,
+    pub reason: Option<NonEmptyText>,
     pub changed_at: UtcMillis,
 }
 
@@ -482,10 +491,19 @@ pub struct FinalPolishView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ScheduledAlertSubject {
+    Deadline,
+    Milestone { name: Option<NonEmptyText> },
+    ClockSkew { offset_minutes: i32 },
+    SyncContested { unchecked: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ScheduledAlertView {
     pub alert_id: kotev_domain::ids::Uuid7,
     pub code: &'static str,
-    pub label: NonEmptyText,
+    pub subject: ScheduledAlertSubject,
     pub scheduled_at: UtcMillis,
     pub channel: Channel,
     pub recipient_person: NonEmptyText,
@@ -567,21 +585,42 @@ pub struct BenchmarkRunView {
     pub measured_on: PlainDate,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum ModelRoleCode {
+    #[serde(rename = "generation_8gb")]
+    Generation8Gb,
+    #[serde(rename = "generation_16gb")]
+    Generation16Gb,
+    #[serde(rename = "generation_32gb")]
+    Generation32Gb,
+    #[serde(rename = "embedding")]
+    Embedding,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ModelStatus {
+    PinnedObserved { median_tok_s_hundredths: u32 },
+    PinnedEmbedding,
+    PinnedReferenceCpu { median_tok_s_hundredths: u32 },
+    PinnedUnmeasured,
+    Unpinned,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ModelInventoryView {
     pub name: NonEmptyText,
-    pub role: NonEmptyText,
+    pub role: ModelRoleCode,
     pub licence: NonEmptyText,
     pub pin_state: &'static str,
     pub sha256_prefix: Option<NonEmptyText>,
     pub size_mb: Option<u32>,
-    pub status_note: NonEmptyText,
+    pub status: ModelStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PilotMetricsView {
     pub dataset_kind: &'static str,
-    pub dataset_note: NonEmptyText,
     pub useful_forgotten: Vec<DepartmentUsefulView>,
     pub dept_roi_rollups: Vec<DeptRoiRollupView>,
     pub suppressed_roi_cohorts: u32,
@@ -803,7 +842,9 @@ fn trend_of(snapshots: &[TenderReadinessPoint], by_others: bool) -> Result<Vec<R
                 basis_points,
                 // Points from before the count was kept say only that the bid was blocked.
                 gate_open: snap.open_gates.unwrap_or_else(|| u32::from(snap.blocked)),
-                label: non_empty(&format!("Compliance Rail snapshot #{}", i + 1))?,
+                label: ReadinessPointLabel::Snapshot {
+                    number: u32::try_from(i + 1).ok().and_then(NonZeroU32::new).unwrap_or(NonZeroU32::MAX),
+                },
                 change: snap.change.filter(|change| Some(change.total()) == step),
                 counts: snap.counts,
                 model: snap.model,
@@ -1111,17 +1152,15 @@ impl App {
         let deadline_changes = state
             .deadline_changes
             .iter()
-            .map(|c| -> Result<DeadlineChangeView, CommandError> {
-                Ok(DeadlineChangeView {
-                    from_at: c.old.at,
-                    from_tz: c.old.tz.clone(),
-                    to_at: c.new.at,
-                    to_tz: c.new.tz.clone(),
-                    reason: non_empty("Deadline revised by Authority")?,
-                    changed_at: c.changed_at,
-                })
+            .map(|c| DeadlineChangeView {
+                from_at: c.old.at,
+                from_tz: c.old.tz.clone(),
+                to_at: c.new.at,
+                to_tz: c.new.tz.clone(),
+                reason: None,
+                changed_at: c.changed_at,
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect();
         let now = self.clock.now();
         let rule = state.rules.release;
         let domain_readiness = Rail.compute(&state, now);
@@ -1137,7 +1176,7 @@ impl App {
                     at: readiness.computed_at,
                     basis_points,
                     gate_open,
-                    label: non_empty("Latest Compliance Rail pass")?,
+                    label: ReadinessPointLabel::LatestPass,
                     change: None,
                     counts: Some(readiness.counts),
                     model: READINESS_MODEL,
@@ -1367,7 +1406,7 @@ impl App {
             self.accepted_texts(tender_id, &state)?;
         }
         released?;
-        self.tell_of_the_release(tender_id, &state, tender.title.as_str(), round, change_count, now);
+        self.tell_of_the_release(tender_id, &state, tender.title.as_str(), round, change_count, now)?;
         drop(bid_turn);
         self.final_polish(tender_id)
     }
@@ -1380,31 +1419,33 @@ impl App {
         round: u32,
         change_count: u32,
         now: UtcMillis,
-    ) {
-        let alert = InAppAlert {
-            alert_id: self.ids.next(),
-            tender_id: Some(tender_id),
-            code: "N-10".to_owned(),
-            recipient_key: None,
-            summary: format!("Release approved for {title} (round {round}, {change_count} insertions)"),
-            created_at: now,
-            acknowledged_at: None,
-            dedupe_key: format!("N-10/{tender_id}/{round}"),
-        };
+    ) -> Result<(), CommandError> {
+        let alert = new_in_app_alert(
+            self.ids.next(),
+            Some(tender_id),
+            "N-10",
+            None,
+            &AlertDetail::ReleaseApproved {
+                tender_title: title.to_owned(),
+                release: Some(ReleaseMeta { round, insertions: change_count }),
+            },
+            now,
+            format!("N-10/{tender_id}/{round}"),
+        )?;
         let _ = self.store.record_in_app_alert(&alert);
         for section in state.sections.values() {
-            let review = InAppAlert {
-                alert_id: self.ids.next(),
-                tender_id: Some(tender_id),
-                code: "N-11".to_owned(),
-                recipient_key: Some(section.owner_key_id),
-                summary: format!("Review the approved release for {title}"),
-                created_at: now,
-                acknowledged_at: None,
-                dedupe_key: review_alert_key(tender_id, round, section.section_id),
-            };
+            let review = new_in_app_alert(
+                self.ids.next(),
+                Some(tender_id),
+                "N-11",
+                Some(section.owner_key_id),
+                &AlertDetail::ReviewRelease { tender_title: title.to_owned() },
+                now,
+                review_alert_key(tender_id, round, section.section_id),
+            )?;
             let _ = self.store.record_in_app_alert(&review);
         }
+        Ok(())
     }
 
     fn persisted_alerts_and_deliveries(
@@ -1424,15 +1465,12 @@ impl App {
         let mut schedule = Vec::with_capacity(persisted.len());
         let mut deliveries = Vec::new();
         for row in persisted {
-            let code = match row.slot.reminder {
-                Reminder::Deadline => "N-01",
-                Reminder::Milestone(_) => "N-03",
-            };
-            let label = match row.slot.reminder {
-                Reminder::Deadline => non_empty("Submission deadline reminder")?,
-                Reminder::Milestone(mid) => {
-                    state.milestones.get(&mid).map_or(non_empty("Milestone reminder")?, |m| m.name.clone())
-                }
+            let (code, subject) = match row.slot.reminder {
+                Reminder::Deadline => ("N-01", ScheduledAlertSubject::Deadline),
+                Reminder::Milestone(mid) => (
+                    "N-03",
+                    ScheduledAlertSubject::Milestone { name: state.milestones.get(&mid).map(|m| m.name.clone()) },
+                ),
             };
             let recipient_role = holders.get(&row.slot.recipient).map_or(Role::Authority, |h| h.role);
             let recipient_person = holders
@@ -1474,7 +1512,7 @@ impl App {
             schedule.push(ScheduledAlertView {
                 alert_id: row.notification_id.get(),
                 code,
-                label,
+                subject,
                 scheduled_at: row.slot.scheduled_at,
                 channel: row.slot.channel,
                 recipient_person,
@@ -1511,7 +1549,7 @@ impl App {
                     schedule.push(ScheduledAlertView {
                         alert_id: self.ids.next(),
                         code: "N-01",
-                        label: non_empty("Submission deadline reminder")?,
+                        subject: ScheduledAlertSubject::Deadline,
                         scheduled_at,
                         channel: Channel::InApp,
                         recipient_person: authority_person.clone(),
@@ -1601,14 +1639,8 @@ impl App {
             || !blind_scores.is_empty()
             || !dept_roi_rollups.is_empty()
             || benchmark_runs.iter().any(|r| r.dataset_kind == "pilot");
-        let dataset_note = if has_pilot_evidence {
-            "Live pilot ratings, scores of blind tests, or imported pilot benchmarks from this PC. Any benchmark row labelled Synthetic reflects golden test fixtures, never live bids."
-        } else {
-            "No live pilot ratings or scores of blind tests recorded on this PC yet. Model manifest rows reflect kotev_ai::MANIFEST; benchmark rows explicitly disclose Synthetic vs Pilot provenance."
-        };
         Ok(PilotMetricsView {
             dataset_kind: if has_pilot_evidence { "pilot" } else { "synthetic" },
-            dataset_note: non_empty(dataset_note)?,
             useful_forgotten,
             dept_roi_rollups,
             suppressed_roi_cohorts,
@@ -1626,13 +1658,12 @@ impl App {
         let key_id = self.actor()?.key_id;
         let (_, state) = self.tender(tender_id)?;
         let due = reviews_due(&state, tender_id, key_id);
-        Ok(self
-            .alerts_that_hold(tender_id, &state)?
+        self.alerts_that_hold(tender_id, &state)?
             .into_iter()
             .filter(|alert| alert.recipient_key.is_none() || alert.recipient_key == Some(key_id))
             .filter(|alert| alert.code != "N-11" || due.contains(&alert.dedupe_key))
-            .map(|alert| InAppAlertView { code: alert.code, summary: alert.summary, created_at: alert.created_at })
-            .collect())
+            .map(InAppAlertView::from_stored)
+            .collect::<Result<Vec<_>, _>>()
     }
 
     /// Hybrid heritage search over this PC's local FTS5 + sqlite-vec index (C-11, C-19, FR-60).
@@ -2131,47 +2162,41 @@ fn build_model_inventory(ai_telemetry: &[AiModelTelemetryView]) -> Result<Vec<Mo
     MANIFEST
         .iter()
         .map(|entry| -> Result<ModelInventoryView, CommandError> {
-            let role_label = match entry.role {
-                ModelRole::Generation(Tier::Ram8Gb) => "Local generation (8 GB tier)",
-                ModelRole::Generation(Tier::Ram16Gb) => "Local generation (16 GB tier)",
-                ModelRole::Generation(Tier::Ram32Gb) => "Local generation (32 GB tier)",
-                ModelRole::Embedding => "Local semantic embeddings (1,024-dim cosine)",
+            let role = match entry.role {
+                ModelRole::Generation(Tier::Ram8Gb) => ModelRoleCode::Generation8Gb,
+                ModelRole::Generation(Tier::Ram16Gb) => ModelRoleCode::Generation16Gb,
+                ModelRole::Generation(Tier::Ram32Gb) => ModelRoleCode::Generation32Gb,
+                ModelRole::Embedding => ModelRoleCode::Embedding,
             };
             let live_tok_s = ai_telemetry
                 .iter()
                 .find(|t| t.model_name.as_str() == entry.file_name)
                 .and_then(|t| t.median_tok_s_hundredths);
-            let (pin_state, sha256_prefix, size_mb, status_note) = match entry.pin {
+            let (pin_state, sha256_prefix, size_mb, status) = match entry.pin {
                 Pin::Sha256 { hex, size_bytes } => {
                     let mb = u32::try_from((size_bytes + 500_000) / 1_000_000).ok();
                     let prefix = hex.get(..12).map(non_empty).transpose()?;
-                    let note = if let Some(hundredths) = live_tok_s {
-                        format!(
-                            "Pinned SHA-256 verified ({}.{:02} tok/s median observed on this PC)",
-                            hundredths / 100,
-                            hundredths % 100
-                        )
+                    let status = if let Some(hundredths) = live_tok_s {
+                        ModelStatus::PinnedObserved { median_tok_s_hundredths: hundredths }
                     } else if entry.role == ModelRole::Embedding {
-                        "Pinned SHA-256 verified (ADR-0057, 100+ languages)".to_owned()
+                        ModelStatus::PinnedEmbedding
                     } else if entry.role == ModelRole::Generation(Tier::Ram16Gb) {
-                        "Pinned SHA-256 verified on reference CPU suite (5.43 tok/s median)".to_owned()
+                        ModelStatus::PinnedReferenceCpu { median_tok_s_hundredths: 543 }
                     } else {
-                        "Pinned SHA-256 verified (unmeasured on this PC)".to_owned()
+                        ModelStatus::PinnedUnmeasured
                     };
-                    ("pinned", prefix, mb, note)
+                    ("pinned", prefix, mb, status)
                 }
-                Pin::Unset => {
-                    ("unpinned", None, None, "Unpinned: refused until reviewed GGUF hash is recorded".to_owned())
-                }
+                Pin::Unset => ("unpinned", None, None, ModelStatus::Unpinned),
             };
             Ok(ModelInventoryView {
                 name: non_empty(entry.file_name)?,
-                role: non_empty(role_label)?,
+                role,
                 licence: non_empty(entry.licence)?,
                 pin_state,
                 sha256_prefix,
                 size_mb,
-                status_note: non_empty(&status_note)?,
+                status,
             })
         })
         .collect()

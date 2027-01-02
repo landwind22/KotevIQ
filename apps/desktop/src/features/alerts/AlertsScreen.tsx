@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import type { TFunction } from "i18next";
 import { type FormEvent, type ReactNode, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
@@ -255,9 +256,7 @@ export function AlertsScreen({ tenderId }: { tenderId: TenderId }) {
                 >
                   <th scope="row" className={ROW_TH_CLASS}>
                     <span className="block">{alertName(slot.code)}</span>
-                    <span lang="en" className="block font-normal text-ink-2 text-xs">
-                      {slot.label}
-                    </span>
+                    <span className="block font-normal text-ink-2 text-xs">{slotSubject(slot.subject, t, lng)}</span>
                   </th>
                   <td className={`${TD_CLASS} text-xs`}>
                     <div className="flex flex-col gap-0.5">
@@ -305,6 +304,24 @@ export function AlertsScreen({ tenderId }: { tenderId: TenderId }) {
       )}
     </div>
   );
+}
+
+function slotSubject(subject: ScheduledAlert["subject"], t: TFunction, lng: Language): string {
+  switch (subject.kind) {
+    case "deadline":
+      return t("alerts.subject.deadline");
+    case "milestone":
+      return subject.name ?? t("alerts.subject.milestone");
+    case "clock_skew": {
+      const signed = `${subject.offset_minutes >= 0 ? "+" : ""}${formatCount(subject.offset_minutes, lng)}`;
+      return t("alerts.subject.clock_skew", { signed });
+    }
+    case "sync_contested":
+      return t("alerts.subject.sync_contested", {
+        count: subject.unchecked,
+        n: formatCount(subject.unchecked, lng),
+      });
+  }
 }
 
 function SlotStatus({ slot }: { slot: ScheduledAlert }) {

@@ -117,6 +117,7 @@ it.
 | [ADR-0104](ADR-0104-critical-field-lookalike-detection-review-persistence-and-source-crop-ui.md) | Add critical-field look-alike detection, local review persistence, source crop inspection, and scan provenance badges | accepted | AI agent; owner review pending |
 | [ADR-0105](ADR-0105-worker-backed-ocr-evaluation-harness-and-stage3-hardening.md) | Add worker-backed OCR evaluation harness (`kotev-eval --worker`) and Stage 3 hardening | accepted | AI agent; owner review pending |
 | [ADR-0106](ADR-0106-superseded-policy-detection-worker-draft-quoting-and-ocr-ci-metrics.md) | Superseded policy detection (`G-39`), worker-backed draft quoting (`G-35`), and OCR CI metric output | accepted | AI agent; owner review pending |
+| [ADR-0107](ADR-0107-structured-alert-and-view-codes-for-french-i18n.md) | Structured alert and view codes for French window localization (`G-23`) | accepted | AI agent; owner review pending |
 
 ## Write a new record
 

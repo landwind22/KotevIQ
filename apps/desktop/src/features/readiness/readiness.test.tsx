@@ -314,7 +314,21 @@ describe("Readiness detail screen", () => {
 
   it("passes axe and asks for no missing translation in English and French", async () => {
     for (const language of ["en", "fr"] as const) {
-      const { missingKeys, unmount } = await renderApp({ path: READINESS, language });
+      const world = sampleWorld();
+      world.readinessDetail.deadline_changes.push({
+        from_at: Date.parse("2027-03-10T15:00:00Z"),
+        from_tz: "Africa/Lagos",
+        to_at: Date.parse("2027-03-14T15:00:00Z"),
+        to_tz: "Africa/Lagos",
+        reason: null,
+        changed_at: Date.parse("2027-02-27T11:30:00Z"),
+      });
+      const { missingKeys, unmount } = await renderApp({ path: READINESS, language, world });
+      if (language === "fr") {
+        expect(await screen.findByText(/Relevé du rail de conformité n°\s1/)).toBeTruthy();
+        expect(screen.getByText("Dernier passage du rail de conformité")).toBeTruthy();
+        expect(screen.getByText("Échéance révisée par l’Autorité")).toBeTruthy();
+      }
       await expectNoAxeViolations();
       expect(missingKeys).toEqual([]);
       unmount();

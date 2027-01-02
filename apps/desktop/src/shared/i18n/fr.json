@@ -474,6 +474,9 @@
     "milestonesTitle": "Jalons et changements d’échéance",
     "noMilestones": "Aucun jalon interne défini.",
     "deadlineChanged": "Échéance modifiée le {{at}} : {{from}} → {{to}}",
+    "deadlineRevisedByAuthority": "Échéance révisée par l’Autorité",
+    "trendSnapshot": "Relevé du rail de conformité n° {{n}}",
+    "trendLatestPass": "Dernier passage du rail de conformité",
     "noDeadlineChanges": "L’échéance n’a pas changé.",
     "forecastTitle": "Où va la préparation",
     "forecastVelocity": "Évolution par jour",
@@ -933,6 +936,13 @@
     "colStatus": "Statut",
     "deferredTo": "Attend {{time}} (heures calmes)",
     "standbyEscalated": "Confié au second PC",
+    "subject": {
+      "deadline": "Rappel d’échéance de dépôt",
+      "milestone": "Rappel de jalon",
+      "clock_skew": "Écart d’horloge supérieur au seuil de 10 min ({{signed}} min)",
+      "sync_contested_one": "Récupération du Work Pack contestée — {{n}} événement de succession non vérifié",
+      "sync_contested_other": "Récupération du Work Pack contestée — {{n}} événements de succession non vérifiés"
+    },
     "noSchedule": "Aucun rappel ne correspond aux filtres choisis.",
     "deliveryTitle": "Ce qui a été envoyé",
     "c12Notice": "Ce journal garde le titre de l’appel d’offres, l’échéance, le canal, le destinataire et le résultat. Il ne garde jamais le message, une adresse e-mail ou un numéro de téléphone.",
@@ -1208,6 +1218,8 @@
         "title": "Arguments gagnants",
         "body": "Rédige un résumé et les points en votre faveur, à partir de vos seuls dossiers.",
         "button": "Rédiger les arguments",
+        "empty": "Aucun brouillon lisible ni aucun appel d’offres gagné n’est encore présent sur ce PC.",
+        "unread": "KotevIQ ne peut pas lire le brouillon de {{sections}}. Vérifiez-le vous-même.",
         "sources": "Sources"
       },
       "layout": {
@@ -1247,6 +1259,7 @@
         "none": "Aucun message ne correspond.",
         "found_one": "{{count}} message correspond.",
         "found_other": "{{count}} messages correspondent.",
+        "noSubject": "(sans objet)",
         "failed": "La recherche n’a pas eu lieu. Fermez la boîte dans votre messagerie, puis choisissez un fichier .mbox ou .pst."
       }
     },
@@ -1377,6 +1390,23 @@
     "title": "Mesures du pilote",
     "syntheticBadge": "Jeu de données synthétique — aucun appel d’offres réel traité",
     "pilotBadge": "Jeu de données pilote réel",
+    "datasetNote": {
+      "pilot": "Évaluations pilotes réelles, notes de tests à l’aveugle ou bancs d’essai pilotes importés sur ce PC. Toute ligne marquée Synthétique correspond aux jeux de test, jamais à des offres réelles.",
+      "synthetic": "Aucune évaluation pilote réelle ni note de test à l’aveugle enregistrées sur ce PC pour l’instant. Les lignes de modèles reflètent le manifeste IA intégré ; les bancs d’essai distinguent explicitement les provenances Synthétique et Pilote."
+    },
+    "modelRole": {
+      "generation_8gb": "Génération locale (palier 8 Go)",
+      "generation_16gb": "Génération locale (palier 16 Go)",
+      "generation_32gb": "Génération locale (palier 32 Go)",
+      "embedding": "Plongements sémantiques locaux (cosinus 1 024 dim.)"
+    },
+    "modelStatus": {
+      "pinned_observed": "SHA-256 épinglé et vérifié ({{val}} tok/s en médiane, observé sur ce PC)",
+      "pinned_embedding": "SHA-256 épinglé et vérifié (ADR-0057, plus de 100 langues)",
+      "pinned_reference_cpu": "SHA-256 épinglé et vérifié sur la suite CPU de référence ({{val}} tok/s en médiane)",
+      "pinned_unmeasured": "SHA-256 épinglé et vérifié (non mesuré sur ce PC)",
+      "unpinned": "Non épinglé : refusé jusqu’à l’enregistrement d’une empreinte GGUF validée"
+    },
     "usefulTitle": "Documents passés qui ont servi, par département",
     "usefulSubtitle": "Part des documents historiques jugés utiles par les responsables de département, en distinguant ceux qu’ils avaient oubliés de ceux qu’ils connaissaient déjà.",
     "legendForgotten": "Utiles et oubliés (hachures)",
@@ -1929,6 +1959,41 @@
     "N-18": "Fin de la durée de conservation",
     "N-19": "L’horloge d’un PC est fausse",
     "N-20": "Une preuve expire bientôt"
+  },
+  "alertDetail": {
+    "deadline_reminder": "Rappel d’échéance de dépôt",
+    "deadline_confirmed": "Échéance de dépôt confirmée pour {{title}}",
+    "deadline_updated": "Échéance de dépôt mise à jour pour {{title}}",
+    "milestone_reminder": "Rappel de jalon : {{name}}",
+    "milestone_reminder_unnamed": "Rappel de jalon",
+    "section_published": "La section {{department}} a une nouvelle version",
+    "readiness_changed": "De {{from}} à {{to}}",
+    "readiness_changed_blocked": "De {{from}} à {{to}}, et des conditions obligatoires bloquent encore l’offre",
+    "mandatory_gate_open": "L’offre n’est pas conforme tant que toutes les conditions obligatoires ne sont pas remplies",
+    "addendum_updated": "Un additif a mis à jour votre section (ajouts : {{added}}, modifications : {{changed}}, retraits : {{removed}})",
+    "missing_item_due": "Toujours manquant, échéance {{due}} : {{brief}}",
+    "release_approved": "Diffusion approuvée pour {{title}}",
+    "release_approved_round": "Diffusion approuvée pour {{title}} (tour {{round}}, {{insertions}})",
+    "release_insertions_one": "{{n}} insertion",
+    "release_insertions_other": "{{n}} insertions",
+    "review_release": "Relisez la diffusion approuvée pour {{title}}",
+    "with_authority": "L’Autorité travaille sur le brouillon combiné",
+    "key_rotated_here": "Ce PC a changé la clé de l’appel d’offres",
+    "tender_key_epoch": "Cet appel d’offres utilise désormais la clé n° {{epoch}}",
+    "person_removed": "Une personne a été retirée",
+    "key_handed_over": "Une clé a été transmise à quelqu’un d’autre",
+    "licence_expiring_one": "La licence expire dans {{n}} jour",
+    "licence_expiring_other": "La licence expire dans {{n}} jours",
+    "licence_expired": "La licence a expiré",
+    "indexing_finished": "Indexation locale terminée : {{indexed}}, {{locked}}",
+    "files_indexed_one": "{{n}} fichier indexé",
+    "files_indexed_other": "{{n}} fichiers indexés",
+    "files_locked_one": "{{n}} verrouillé",
+    "files_locked_other": "{{n}} verrouillés",
+    "retention_ending_auto": "La durée de conservation de l’appel d’offres {{title}} prend fin le {{date}}. KotevIQ le supprime alors sur chaque PC. Enregistrez ce qu’il vous faut avant ce jour.",
+    "retention_ending_manual": "La durée de conservation de l’appel d’offres {{title}} prend fin le {{date}}. KotevIQ ne peut pas le supprimer seul. L’Autorité le supprime avec deux parts de récupération.",
+    "evidence_expiring": "La preuve pour {{clause}} expire le {{date}}",
+    "evidence_expiring_unnamed": "La preuve pour cette exigence expire le {{date}}"
   },
   "proven": {
     "title": "Fichiers pour votre successeur",

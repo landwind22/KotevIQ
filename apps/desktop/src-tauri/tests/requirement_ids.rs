@@ -55,11 +55,11 @@ fn alert_codes(team: &Team, wp: kotev_domain::ids::WorkpackId) -> Vec<String> {
 }
 
 /// What the alerts on this PC say is still missing: in Operations for who runs the bid, in My section for a lead.
-fn missing_on(pc: &Pc, wp: kotev_domain::ids::WorkpackId) -> Vec<String> {
+fn missing_on(pc: &Pc, wp: kotev_domain::ids::WorkpackId) -> Vec<kotev_desktop::alert_detail::AlertDetail> {
     let app = pc.app();
     let overview = app.operations_overview(wp).map(|overview| overview.in_app_alerts);
     let alerts = overview.unwrap_or_else(|_| app.my_in_app_alerts(wp).unwrap());
-    alerts.into_iter().filter(|alert| alert.code == "N-09").map(|alert| alert.summary).collect()
+    alerts.into_iter().filter(|alert| alert.code == "N-09").map(|alert| alert.detail).collect()
 }
 
 #[test]
@@ -505,7 +505,11 @@ fn e_09_an_item_that_is_still_missing_a_week_before_the_deadline_notifies_the_ow
     let req = requirements_of(&team.hse_lead, hse_section())[0].req_id;
     team.hse_lead.app().log_missing_item(wp, req, NonEmptyText::new("ISO 45001 certificate").unwrap()).unwrap();
     team.sync_all();
-    let wanted = ["Still missing, due Wed 10 Mar 2027, 16:00 WAT: ISO 45001 certificate"];
+    let wanted = [kotev_desktop::alert_detail::AlertDetail::MissingItemDue {
+        brief: "ISO 45001 certificate".to_owned(),
+        due_at: ts("2027-03-10T15:00:00Z"),
+        due_tz: kotev_domain::time::TzName::parse("Africa/Lagos").unwrap(),
+    }];
     // The scripted deadline is 10 March, 16:00 in Lagos, which is 15:00 UTC. Midnight there is 23:00 UTC of the day
     // before.
     for (at, alerts) in [
@@ -517,7 +521,7 @@ fn e_09_an_item_that_is_still_missing_a_week_before_the_deadline_notifies_the_ow
         team.set_clocks(at);
         assert_eq!(missing_on(&team.authority, wp), alerts, "the Authority at {at}");
         assert_eq!(missing_on(&team.hse_lead, wp), alerts, "the owner at {at}");
-        assert_eq!(missing_on(&team.finance_lead, wp), <[&str; 0]>::default(), "another lead at {at}");
+        assert!(missing_on(&team.finance_lead, wp).is_empty(), "another lead at {at}");
     }
 }
 
@@ -532,7 +536,7 @@ fn e_09_the_alert_follows_the_owner_and_the_deadline_and_goes_once_nothing_is_mi
     let item_id = lead.log_missing_item(wp, req, brief).unwrap().missing_items[0].item_id;
     team.sync_all();
     team.set_clocks("2027-03-04T09:00:00Z");
-    let nothing = <[&str; 0]>::default();
+    let nothing: Vec<kotev_desktop::alert_detail::AlertDetail> = Vec::new();
     assert_eq!(missing_on(&team.hse_lead, wp).len(), 1);
     assert_eq!(missing_on(&team.finance_lead, wp), nothing);
 
@@ -544,12 +548,16 @@ fn e_09_the_alert_follows_the_owner_and_the_deadline_and_goes_once_nothing_is_mi
     assert_eq!(missing_on(&team.authority, wp).len(), 1);
 
     // The same moment has another hour on the clock of another place.
-    for (zone, due) in [("Africa/Lagos", "17:00 WAT"), ("Europe/London", "16:00 GMT")] {
+    for zone in ["Africa/Lagos", "Europe/London"] {
         authority.confirm_or_change_deadline(wp, ts("2027-03-09T16:00:00Z").get(), zone, "Portal").unwrap();
         team.sync_all();
-        let alert = format!("Still missing, due Tue 9 Mar 2027, {due}: ISO 45001 certificate");
+        let alert = kotev_desktop::alert_detail::AlertDetail::MissingItemDue {
+            brief: "ISO 45001 certificate".to_owned(),
+            due_at: ts("2027-03-09T16:00:00Z"),
+            due_tz: kotev_domain::time::TzName::parse(zone).unwrap(),
+        };
         for pc in [&team.authority, &team.finance_lead] {
-            assert_eq!(missing_on(pc, wp), [alert.as_str()]);
+            assert_eq!(missing_on(pc, wp), std::slice::from_ref(&alert));
         }
     }
 
@@ -588,7 +596,7 @@ fn e_09_a_missing_item_goes_with_the_clause_that_an_addendum_withdraws() {
     manager.execute(wp, EventBody::RequirementsExtracted(withdrawn)).unwrap();
     team.sync_all();
     for pc in [&team.authority, &team.hse_lead] {
-        assert_eq!(missing_on(pc, wp), <[&str; 0]>::default(), "nobody has to find what no clause asks for");
+        assert!(missing_on(pc, wp).is_empty(), "nobody has to find what no clause asks for");
     }
 }
 
@@ -648,7 +656,12 @@ fn n_06_a_readiness_band_change_notifies_the_authority() {
     assert_ne!(before, after.band, "meeting every HSE requirement must move a band");
     let overview = team.authority.app().operations_overview(wp).unwrap();
     let alert = overview.in_app_alerts.iter().find(|alert| alert.code == "N-06").expect("a change of band raises N-06");
-    assert_eq!(alert.summary.ends_with("mandatory gates still hold the bid"), after.blocked, "{}", alert.summary);
+    match &alert.detail {
+        kotev_desktop::alert_detail::AlertDetail::ReadinessChanged { blocked, .. } => {
+            assert_eq!(*blocked, after.blocked, "{:?}", alert.detail);
+        }
+        other => panic!("expected ReadinessChanged, got {other:?}"),
+    }
 }
 
 #[test]

@@ -131,8 +131,9 @@ function TrendChart({ detail, desk, lng }: { detail: ReadinessDetail; desk: Auth
                 const x = xForIdx(i);
                 const y = yForBp(pt.basis_points);
                 const blocked = pt.gate_open > 0;
+                const ptKey = `${pt.at}-${pt.label.kind}-${pt.label.kind === "snapshot" ? pt.label.number : "latest"}`;
                 return (
-                  <g key={`${pt.at}-${pt.label}`}>
+                  <g key={ptKey}>
                     <circle
                       cx={x}
                       cy={y}
@@ -150,26 +151,30 @@ function TrendChart({ detail, desk, lng }: { detail: ReadinessDetail; desk: Auth
             </svg>
           </ScrollFrame>
           <ol className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-            {trend.map((pt) => (
-              <li
-                key={`${pt.at}-${pt.label}`}
-                className="flex flex-col gap-0.5 border border-rule bg-paper px-3 py-2 text-xs"
-              >
-                <p className="font-semibold text-ink">
-                  {formatPercent(pt.basis_points, lng)} · {formatShortDay(pt.at, session.time_zone, lng)}
-                </p>
-                <p className="text-ink-2">{pt.label}</p>
-                <WhatMovedIt point={pt} latest={trend.at(-1)?.model} />
-                <p
-                  className={`inline-flex items-center gap-1 font-semibold ${pt.gate_open > 0 ? "text-nogo" : "text-go"}`}
-                >
-                  {pt.gate_open > 0 ? <BlockedIcon /> : <GoIcon />}
-                  {pt.gate_open > 0
-                    ? t("readiness.trendGateOpen", { count: pt.gate_open, n: formatCount(pt.gate_open, lng) })
-                    : t("readiness.trendUnblocked")}
-                </p>
-              </li>
-            ))}
+            {trend.map((pt) => {
+              const ptKey = `${pt.at}-${pt.label.kind}-${pt.label.kind === "snapshot" ? pt.label.number : "latest"}`;
+              const ptLabel =
+                pt.label.kind === "snapshot"
+                  ? t("readiness.trendSnapshot", { n: formatCount(pt.label.number, lng) })
+                  : t("readiness.trendLatestPass");
+              return (
+                <li key={ptKey} className="flex flex-col gap-0.5 border border-rule bg-paper px-3 py-2 text-xs">
+                  <p className="font-semibold text-ink">
+                    {formatPercent(pt.basis_points, lng)} · {formatShortDay(pt.at, session.time_zone, lng)}
+                  </p>
+                  <p className="text-ink-2">{ptLabel}</p>
+                  <WhatMovedIt point={pt} latest={trend.at(-1)?.model} />
+                  <p
+                    className={`inline-flex items-center gap-1 font-semibold ${pt.gate_open > 0 ? "text-nogo" : "text-go"}`}
+                  >
+                    {pt.gate_open > 0 ? <BlockedIcon /> : <GoIcon />}
+                    {pt.gate_open > 0
+                      ? t("readiness.trendGateOpen", { count: pt.gate_open, n: formatCount(pt.gate_open, lng) })
+                      : t("readiness.trendUnblocked")}
+                  </p>
+                </li>
+              );
+            })}
           </ol>
         </div>
       )}
@@ -427,7 +432,7 @@ function DocumentsAndMilestones({
                       to: formatInstant(chg.to_at, chg.to_tz, lng),
                     })}
                   </p>
-                  <p className="text-ink">{chg.reason}</p>
+                  <p className="text-ink">{chg.reason ?? t("readiness.deadlineRevisedByAuthority")}</p>
                 </li>
               ))}
             </ul>

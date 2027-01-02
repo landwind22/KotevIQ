@@ -21,7 +21,10 @@
       "at": 1801472400000,
       "basis_points": 0,
       "gate_open": 2,
-      "label": "Compliance Rail snapshot #1",
+      "label": {
+        "kind": "snapshot",
+        "number": 1
+      },
       "change": null,
       "counts": {
         "answered": 0,
@@ -37,7 +40,10 @@
       "at": 1801558800000,
       "basis_points": 6666,
       "gate_open": 2,
-      "label": "Compliance Rail snapshot #2",
+      "label": {
+        "kind": "snapshot",
+        "number": 2
+      },
       "change": {
         "scope_bp": 0,
         "expired_bp": 0,

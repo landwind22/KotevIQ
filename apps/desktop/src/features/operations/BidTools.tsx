@@ -3,6 +3,7 @@ import { type FormEvent, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { MailHit, TenderId, WinDraft } from "../../bindings/schema";
 import { useApi, useSession } from "../../shared/core";
+import { asLanguage, formatNames } from "../../shared/i18n/format";
 import { Button } from "../../shared/ui/button";
 import { Disclosure } from "../../shared/ui/disclosure";
 import { CheckboxField, Field, TextInput } from "../../shared/ui/field";
@@ -71,11 +72,24 @@ function WinThemes({ tenderId }: { tenderId: TenderId }) {
 }
 
 function WinThemesDraft({ draft }: { draft: WinDraft }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const lng = asLanguage(i18n.language);
+  const hasDraft = draft.summary !== "" || draft.themes.length > 0;
+  const unreadSections = formatNames(
+    draft.unread.map((department) => t(`department.${department}`)),
+    lng,
+  );
   return (
     <div className="flex flex-col gap-3">
-      <p className="max-w-[var(--prose-measure)] text-sm">{draft.summary}</p>
-      <Lines items={draft.themes} />
+      {hasDraft ? (
+        <>
+          {draft.summary !== "" && <p className="max-w-[var(--prose-measure)] text-sm">{draft.summary}</p>}
+          {draft.themes.length > 0 && <Lines items={draft.themes} />}
+        </>
+      ) : (
+        <Body>{t("operations.tools.win.empty")}</Body>
+      )}
+      {draft.unread.length > 0 && <Body>{t("operations.tools.win.unread", { sections: unreadSections })}</Body>}
       {draft.sources.length > 0 && (
         <>
           <h4 className="font-semibold text-sm">{t("operations.tools.win.sources")}</h4>
@@ -128,8 +142,8 @@ function MailHits({ hits }: { hits: MailHit[] }) {
       <p>{t("operations.tools.mail.found", { count: hits.length })}</p>
       <dl className="flex max-h-96 flex-col gap-2 overflow-y-auto">
         {hits.map((hit) => (
-          <div key={`${hit.subject}-${hit.excerpt}`}>
-            <dt className="font-semibold">{hit.subject}</dt>
+          <div key={`${hit.subject ?? ""}-${hit.excerpt}`}>
+            <dt className="font-semibold">{hit.subject ?? t("operations.tools.mail.noSubject")}</dt>
             <dd className="wrap-anywhere">{hit.excerpt}</dd>
           </div>
         ))}

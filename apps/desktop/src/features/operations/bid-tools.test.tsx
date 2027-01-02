@@ -192,4 +192,31 @@ describe("Tools for this bid", () => {
     expect(lists.getByText("yard-hse-plan.pdf")).toBeTruthy();
     await expectNoAxeViolations();
   });
+
+  it("g_23_localises_empty_win_themes_unread_sections_and_missing_mail_subject_in_french", async () => {
+    const user = userEvent.setup();
+    await renderApp({
+      path: OPS,
+      language: "fr",
+      around: (transport) => async (command, args) => {
+        if (command === "draft_win_themes") {
+          return { summary: "", themes: [], sources: [], unread: ["finance"] };
+        }
+        if (command === "search_mail_archive") {
+          return [{ subject: null, excerpt: "Annexe pipeline" }];
+        }
+        return transport(command, args);
+      },
+    });
+    const win = await openTask(user, "Arguments gagnants");
+    await user.click(win.getByRole("button", { name: "Rédiger les arguments" }));
+    expect(await win.findByText(/Aucun brouillon lisible/)).toBeTruthy();
+    expect(win.getByText(/ne peut pas lire le brouillon de Finances\./)).toBeTruthy();
+
+    const mail = await openTask(user, "Rechercher dans une boîte aux lettres");
+    await user.type(mail.getByLabelText("Mots à trouver"), "pipeline");
+    await user.click(mail.getByRole("button", { name: "Choisir une boîte et chercher" }));
+    expect(await mail.findByText("(sans objet)")).toBeTruthy();
+    await expectNoAxeViolations();
+  });
 });

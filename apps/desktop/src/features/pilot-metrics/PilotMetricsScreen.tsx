@@ -1,4 +1,5 @@
 import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
+import type { TFunction } from "i18next";
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ExportFormat, PilotMetrics, TenderId } from "../../bindings/schema";
@@ -20,6 +21,25 @@ import { Panel } from "../../shared/ui/panel";
 import { DataTable, ROW_TH_CLASS, TD_CLASS, TH_CLASS } from "../../shared/ui/table";
 import { BlindTest } from "./BlindTest";
 import { ImportEvalReport } from "./ImportEvalReport";
+
+function modelStatusText(status: PilotMetrics["models"][number]["status"], t: TFunction, lng: Language): string {
+  switch (status.kind) {
+    case "pinned_observed":
+      return t("pilot.modelStatus.pinned_observed", {
+        val: formatHundredths(status.median_tok_s_hundredths, lng),
+      });
+    case "pinned_embedding":
+      return t("pilot.modelStatus.pinned_embedding");
+    case "pinned_reference_cpu":
+      return t("pilot.modelStatus.pinned_reference_cpu", {
+        val: formatHundredths(status.median_tok_s_hundredths, lng),
+      });
+    case "pinned_unmeasured":
+      return t("pilot.modelStatus.pinned_unmeasured");
+    case "unpinned":
+      return t("pilot.modelStatus.unpinned");
+  }
+}
 
 function downloadBundle(filename: string, mime: string, content: string) {
   const blob = new Blob([content], { type: mime });
@@ -346,7 +366,7 @@ export function PilotMetricsScreen({ tenderId }: { tenderId: TenderId }) {
       <InlineAlert message={exportError} />
 
       <div className="border border-mid bg-mid-wash px-4 py-3 text-ink text-sm">
-        <p className="max-w-[var(--prose-measure)]">{metrics.dataset_note}</p>
+        <p className="max-w-[var(--prose-measure)]">{t(`pilot.datasetNote.${metrics.dataset_kind}`)}</p>
       </div>
 
       {metrics.useful_forgotten.length > 0 && <UsefulForgottenSection metrics={metrics} lng={lng} />}
@@ -474,7 +494,7 @@ export function PilotMetricsScreen({ tenderId }: { tenderId: TenderId }) {
                     </span>
                   )}
                 </th>
-                <td className={TD_CLASS}>{model.role}</td>
+                <td className={TD_CLASS}>{t(`pilot.modelRole.${model.role}`)}</td>
                 <td className={`${TD_CLASS} whitespace-nowrap`}>{model.licence}</td>
                 <td className={TD_CLASS}>
                   <div className="flex flex-col items-start gap-1">
@@ -493,7 +513,9 @@ export function PilotMetricsScreen({ tenderId }: { tenderId: TenderId }) {
                     )}
                   </div>
                 </td>
-                <td className={`${TD_CLASS} max-w-[var(--prose-measure)] text-xs`}>{model.status_note}</td>
+                <td className={`${TD_CLASS} max-w-[var(--prose-measure)] text-xs`}>
+                  {modelStatusText(model.status, t, lng)}
+                </td>
               </tr>
             ))}
           </tbody>

@@ -43,7 +43,7 @@ describe("locales", () => {
       expect(cleaned, key).not.toMatch(/[^\s\u00a0][;:?!%]/);
       expect(text, key).not.toMatch(/«(?!\u00a0)/);
       expect(text, key).not.toMatch(/(?<!\u00a0)»/);
-      expect(text, key).not.toMatch(/(?:\d|\}\}) (?:h|j|s|min|Mo|Mio|o|tok\/s)(?![\p{L}’'])/u);
+      expect(text, key).not.toMatch(/(?:\d|\}\}) (?:h|j|s|min|Go|Mo|Mio|o|tok\/s)(?![\p{L}’'])/u);
       expect(text, key).not.toMatch(/\b(?:p\.|n°) (?:\d|\{\{)/);
       expect(text, key).not.toContain("de le {{");
       expect(text, key).not.toContain("heure de {{city}}");

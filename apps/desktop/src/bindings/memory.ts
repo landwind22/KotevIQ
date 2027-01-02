@@ -46,6 +46,7 @@ import {
   wipeTracedSources,
 } from "./sample-trace";
 import type {
+  AlertDetail,
   AlertsDelivery,
   AuthorityDesk,
   Binding,
@@ -133,7 +134,7 @@ export interface MemoryWorld {
   pickedSheet?: WireBlindSheet | null;
   heritageFolders: WireFolders;
   operations: WireOperations;
-  sectionAlerts?: { code: string; summary: string; created_at: number }[];
+  sectionAlerts?: { code: string; detail: AlertDetail; created_at: number }[];
   modeB: WireModeBStatus;
   pendingModeBPreview?: {
     reqId: string;
@@ -779,12 +780,12 @@ export function sampleWorld(): MemoryWorld {
       in_app_alerts: [
         {
           code: "N-02",
-          summary: `Submission deadline confirmed for ${theTender.title}`,
+          detail: { kind: "deadline_confirmed", tender_title: theTender.title },
           created_at: ms("2027-02-03T10:00:00Z"),
         },
         {
           code: "N-15",
-          summary: "Local indexing finished: 14 files indexed, 0 locked",
+          detail: { kind: "indexing_finished", files_indexed: 14, files_locked: 0 },
           created_at: ms("2027-02-25T16:10:00Z"),
         },
       ],
@@ -2343,7 +2344,7 @@ function handleConfirmOrChangeDeadline(world: MemoryWorld, args: Record<string, 
       from_tz: prev.tz,
       to_at: deadlineMs,
       to_tz: tz,
-      reason: method,
+      reason: null,
       changed_at: SAMPLE_NOW,
     });
   }
@@ -2356,7 +2357,7 @@ function handleConfirmOrChangeDeadline(world: MemoryWorld, args: Record<string, 
   world.alertsDelivery.deadline = { at: deadlineMs, tz };
   world.operations.in_app_alerts.unshift({
     code: "N-02",
-    summary: `Submission deadline updated for ${world.desk.tender.title}`,
+    detail: { kind: "deadline_updated", tender_title: world.desk.tender.title },
     created_at: SAMPLE_NOW,
   });
   return syncOperationsSnapshot(world);
@@ -2522,7 +2523,7 @@ async function handleIngestFile(
   if (amends) {
     world.operations.in_app_alerts.unshift({
       code: "N-08",
-      summary: `Addendum ${nextAddendum} extracted (${added} requirement(s))`,
+      detail: { kind: "addendum_updated", added, changed: 0, removed: 0 },
       created_at: SAMPLE_NOW,
     });
   }
@@ -3338,7 +3339,13 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
       if (world.sectionAlerts) return world.sectionAlerts;
       const answered = ownSections(world).every((sec) => world.sections[sec.section_id]?.release?.review);
       return world.session.role === "department_lead" && !answered
-        ? [{ code: "N-11", summary: "Review the approved release for this tender", created_at: 1_801_476_000_000 }]
+        ? [
+            {
+              code: "N-11",
+              detail: { kind: "review_release", tender_title: world.desk.tender.title },
+              created_at: 1_801_476_000_000,
+            },
+          ]
         : [];
     },
     open_source: (args) => handleOpenSource(world, args),
@@ -3608,7 +3615,7 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
       };
       world.operations.in_app_alerts.unshift({
         code: "N-15",
-        summary: `Local indexing finished: ${summary.files_indexed} files indexed, 0 locked`,
+        detail: { kind: "indexing_finished", files_indexed: summary.files_indexed, files_locked: 0 },
         created_at: SAMPLE_NOW,
       });
       return summary;
@@ -4043,7 +4050,7 @@ export function memoryCore(world: MemoryWorld, chooseFiles: () => Promise<File[]
       checkTenderId(world, args);
       if (world.session.role === "department_lead") throw refusal("not_allowed");
       const source = "ISO 14001 certificate is on file for this yard.";
-      return { summary: source, themes: [source], sources: [source] };
+      return { summary: source, themes: [source], sources: [source], unread: [] };
     },
     layout_check: (args) => {
       checkTenderId(world, args);
