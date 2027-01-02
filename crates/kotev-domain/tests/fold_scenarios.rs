@@ -1650,3 +1650,395 @@ fn c_10_keep_what_was_held_strips_unheld_later_draft_and_claim_on_hand_change() 
         Some(LeadDraft { version_id: v1_id, status: Some(RequirementStatus::PartlyMet) })
     );
 }
+
+#[test]
+fn fold_as_released_tracks_only_accepted_releases_and_stops_at_last_release() {
+    let (mut w, _) = World::open_tender(|_| vec![]);
+    assert_eq!(w.fold().as_released(&w.events), None, "no release yet");
+
+    for (lead, section) in [(w.hse_lead, w.hse_section), (w.finance_lead, w.finance_section)] {
+        w.publish(lead, section);
+    }
+    w.import_for_polish();
+
+    let mut bad_release = w.approval_body(BTreeSet::new());
+    bad_release.round = 99;
+    let authority = w.actor(w.authority);
+    let bad = w.forge(
+        authority,
+        w.events.iter().rev().find(|e| e.meta.device_id == authority.device_id).map(|e| e.meta.event_id),
+        w.fold().heads,
+        EventBody::ApprovalReleased(bad_release),
+    );
+    let bad_id = bad.meta.event_id;
+    w.events.push(bad);
+    assert!(w.fold().rejected().any(|r| r.event_id == bad_id));
+    assert_eq!(w.fold().as_released(&w.events), None, "refused release does not count");
+
+    let approval = w.approval_body(BTreeSet::new());
+    let release_id = w.write(w.authority, EventBody::ApprovalReleased(approval));
+    let state_at_release = w.fold().state;
+    assert!(w.fold().applied().any(|e| e == release_id));
+    assert_eq!(w.fold().as_released(&w.events), Some(state_at_release.clone()));
+
+    let post_doc = document(&mut w, 240);
+    w.write(w.bid_manager, post_doc);
+    let after = w.fold();
+    assert_ne!(after.state, state_at_release);
+    assert_eq!(after.as_released(&w.events), Some(state_at_release));
+}
+
+#[test]
+fn draft_checks_sequencer_guards_order_batch_bounds_and_cut_epochs() {
+    let mut w = Mini::new();
+    let (a1, a2, bm, m) = (w.dev(Authority), w.dev(Authority), w.dev(BidManager), w.dev(DepartmentLead));
+    let c = w.create(&bm, &a1, (&m, &m));
+    let view: BTreeSet<EventId> = w.all().into_iter().collect();
+    let fold = w.fold(view.iter().copied());
+    assert_eq!(
+        fold.draft(w.workpack_id(), &a2, Mini::at(1), kotev_domain::ids::Salt::from_bytes([1; 16]), hand_over(&m)),
+        Err(DomainError::NotSequencer)
+    );
+    assert_eq!(
+        fold.draft(w.workpack_id(), &a2, Mini::at(1), kotev_domain::ids::Salt::from_bytes([2; 16]), checkpoint()),
+        Err(DomainError::NotSequencer)
+    );
+    let e1_doc = w.doc(2);
+    let e1 = w.ev(&m, &[c], None, e1_doc, 2);
+    let view_e1: BTreeSet<EventId> = w.all().into_iter().collect();
+    let non_seq_doc = w.doc(1);
+    let non_seq_doc = w.draft(&m, &view_e1, non_seq_doc, 2).unwrap();
+    assert!(w.event(non_seq_doc).payload.order.is_empty(), "non-sequencer draft carries no order");
+    let seq_k = w.draft(&a1, &view_e1, checkpoint(), 3).unwrap();
+    assert!(w.event(seq_k).payload.order.contains(&e1), "sequencer draft orders provisional events");
+
+    let mut w65 = Mini::new();
+    let (sa, sbm, sm) = (w65.dev(Authority), w65.dev(BidManager), w65.dev(DepartmentLead));
+    let sc = w65.create(&sbm, &sa, (&sm, &sm));
+    let closed_doc_body = w65.doc(1);
+    let closed_doc = w65.ev(&sm, &[sc], None, closed_doc_body, 1);
+    let sk = w65.seq(&sa, &[closed_doc], None, checkpoint(), 2);
+    let mut provisional = Vec::new();
+    for k in 2..=66u8 {
+        let doc = w65.doc(k);
+        provisional.push(w65.ev(&sm, &[sk], None, doc, 3));
+    }
+    let batch_ev = w65.draft(&sa, &w65.all().into_iter().collect(), checkpoint(), 4).unwrap();
+    let batch_order = &w65.event(batch_ev).payload.order;
+    assert!(!batch_order.contains(&closed_doc), "closed Final event excluded from provisional order");
+    assert!(batch_order.len() < provisional.len(), "MAX_AFTER caps provisional batch to events in past");
+    assert_ne!(batch_order.as_slice(), []);
+
+    let mut wt = Mini::new();
+    let (t1, t2, tbm) = (wt.dev(Authority), wt.dev(Authority), wt.dev(BidManager));
+    let tc = wt.create(&tbm, &t1, (&tbm, &tbm));
+    let rot2 = wt.seq(&t1, &[tc], None, rotate(2, &[]), 1);
+    let to2 = wt.write(&t2, &[rot2], None, take_over(&t1, Some(rot2)), 2, true, true, |_| true);
+    let rot3 = wt.seq(&t2, &[to2], Some(to2), rotate(3, &[]), 3);
+    let k3 = wt.seq(&t2, &[rot3], Some(rot3), checkpoint(), 4);
+    let all_view: BTreeSet<EventId> = wt.all().into_iter().collect();
+    let tf = wt.fold(all_view.iter().copied());
+
+    let draft_keep_k3 = wt.draft(&t2, &all_view, take_over(&t2, Some(k3)), 5).unwrap();
+    assert_eq!(wt.event(draft_keep_k3).meta.key_epoch, 3);
+    let draft_keep_none = wt.draft(&t2, &all_view, take_over(&t2, None), 6).unwrap();
+    assert_eq!(wt.event(draft_keep_none).meta.key_epoch, 2);
+    let draft_keep_rot2 = wt.draft(&t2, &all_view, take_over(&t2, Some(rot2)), 7).unwrap();
+    assert_eq!(wt.event(draft_keep_rot2).meta.key_epoch, 2);
+    let draft_keep_c = wt.draft(&t2, &all_view, take_over(&t2, Some(tc)), 8).unwrap();
+    assert_eq!(wt.event(draft_keep_c).meta.key_epoch, 1);
+    assert_eq!(
+        tf.take_over_epoch(&kotev_domain::event::TakeOver {
+            from: t2.device_id,
+            keep: Some(rot2),
+            removed: BTreeSet::new(),
+        }),
+        2
+    );
+    assert_eq!(
+        tf.take_over_epoch(&kotev_domain::event::TakeOver {
+            from: t2.device_id,
+            keep: Some(k3),
+            removed: BTreeSet::new(),
+        }),
+        3
+    );
+}
+
+#[test]
+fn walk_after_removed_checks_and_rewind_preserve_marks_and_holders() {
+    let mut w = Mini::new();
+    let (a1, a2, a3, m) = (w.dev(Authority), w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m, &m));
+    let k1 = w.seq(&a1, &[c], Some(c), checkpoint(), 1);
+    let rot_a3 = w.seq(&a1, &[k1], Some(k1), rotate(2, &[&a3]), 2);
+    let ho = w.seq(&a1, &[rot_a3], Some(rot_a3), hand_over(&a2), 3);
+    let k3 = w.seq(&a2, &[ho], None, checkpoint(), 4);
+    let t_removed = w.write(&a3, &[ho], None, take_over(&a2, Some(rot_a3)), 5, true, true, |_| true);
+    let f = w.fold(w.all());
+    assert_eq!(verdict(&f, t_removed), "X", "a3 was removed by rot_a3 at spine index 2");
+    assert_eq!(f.sequencer, Some(a2.device_id));
+    assert!(f.spine.contains(&k3));
+
+    let mut wr = Mini::new();
+    let (ra1, ra2, ra3, rm1, rm2) =
+        (wr.dev(Authority), wr.dev(Authority), wr.dev(Authority), wr.dev(DepartmentLead), wr.dev(DepartmentLead));
+    let rc = wr.create(&ra1, &ra1, (&rm1, &rm2));
+    let ra = wr.seq(&ra1, &[rc], Some(rc), rotate(2, &[&ra3]), 1);
+    let ho_ra = wr.seq(&ra1, &[ra], Some(ra), hand_over(&ra2), 2);
+    let rb = wr.seq(&ra1, &[rc], Some(rc), checkpoint(), 1);
+    let ho_keep = wr.seq(&ra1, &[rb], Some(rb), hand_over(&ra2), 2);
+    let rdoc1 = wr.doc(1);
+    wr.ev(&rm1, &[ho_keep], None, rdoc1, 3);
+    let rdoc2 = wr.doc(2);
+    wr.ev(&rm2, &[ho_keep], None, rdoc2, 3);
+    let t_removed_in_past = wr.write(&ra3, &[ho_ra], None, take_over(&ra2, None), 4, true, true, |_| true);
+    let rf = wr.fold(wr.all());
+    assert_eq!(verdict(&rf, t_removed_in_past), "R:NotSequencer", "a3 is removed in t's own past");
+    assert_eq!(rf.sequencer, Some(ra2.device_id));
+
+    let mut wg = Mini::new();
+    let (ga1, ga2, ga3, ga4, ga5) =
+        (wg.dev(Authority), wg.dev(Authority), wg.dev(Authority), wg.dev(Authority), wg.dev(Authority));
+    let (gm1, gm2, gm3, gm4, gm5) = (
+        wg.dev(DepartmentLead),
+        wg.dev(DepartmentLead),
+        wg.dev(DepartmentLead),
+        wg.dev(DepartmentLead),
+        wg.dev(DepartmentLead),
+    );
+    let gc = wg.create(&ga1, &ga1, (&gm1, &gm2));
+    let gra = wg.seq(&ga1, &[gc], Some(gc), rotate(2, &[&ga3]), 1);
+    let gho_ra = wg.seq(&ga1, &[gra], Some(gra), hand_over(&ga2), 2);
+    let gho_2 = wg.seq(&ga2, &[gho_ra], None, hand_over(&ga4), 3);
+    let gk4 = wg.seq(&ga4, &[gho_2], None, checkpoint(), 4);
+    let gho_3 = wg.seq(&ga4, &[gk4], Some(gk4), hand_over(&ga5), 5);
+    let gho_4 = wg.seq(&ga5, &[gho_3], None, hand_over(&ga4), 6);
+    for (idx, lead) in [gm1, gm2, gm3].iter().enumerate() {
+        let gdoc = wg.doc(u8::try_from(idx + 1).unwrap());
+        wg.ev(lead, &[gho_4], None, gdoc, 7);
+    }
+    let grb = wg.seq(&ga1, &[gc], Some(gc), checkpoint(), 1);
+    let gho_keep = wg.seq(&ga1, &[grb], Some(grb), hand_over(&ga4), 2);
+    let gd4 = wg.doc(4);
+    let g4 = wg.ev(&gm4, &[grb], None, gd4, 3);
+    let gd5 = wg.doc(5);
+    let g5 = wg.ev(&gm5, &[grb], None, gd5, 3);
+    let t_removed_globally =
+        wg.write(&ga3, &[gho_keep, gk4, g4, g5], None, take_over(&ga4, Some(gk4)), 8, true, true, |_| true);
+    let gf = wg.fold(wg.all());
+    assert_eq!(gf.spine, vec![gc, gra, gho_ra, gho_2, gk4, gho_3, gho_4]);
+    assert_eq!(verdict(&gf, t_removed_globally), "X", "a3 is removed before k4 on the global spine only");
+    assert_eq!(gf.sequencer, Some(ga4.device_id));
+
+    let mut wa = Mini::new();
+    let (aa, abm) = (wa.dev(Authority), wa.dev(BidManager));
+    let ac = wa.create(&abm, &aa, (&abm, &abm));
+    let ak = wa.seq(&aa, &[ac], None, checkpoint(), 1);
+    let lost = wa.seq(&aa, &[ak], Some(ak), checkpoint(), 2);
+    let reanchor = wa.write(&aa, &[ak], Some(ak), take_over(&aa, Some(ak)), 3, true, true, |_| true);
+    let t_lost = wa.write(&aa, &[lost], Some(lost), take_over(&aa, Some(lost)), 4, true, true, |_| true);
+    let af = wa.fold(wa.all());
+    assert_eq!(af.spine, vec![ac, ak, reanchor]);
+    assert_eq!(verdict(&af, t_lost), "X", "take-over built on lost event stays anchored out");
+
+    let mut wf = Mini::new();
+    let (fa1, fa2, fa3, fm) = (wf.dev(Authority), wf.dev(Authority), wf.dev(Authority), wf.dev(DepartmentLead));
+    let fc = wf.create(&fm, &fa1, (&fm, &fm));
+    let fho = wf.seq(&fa1, &[fc], None, hand_over(&fa2), 1);
+    let ft1 = wf.write(&fa3, &[fho], None, take_over(&fa2, Some(fc)), 2, true, true, |_| true);
+    let ff = wf.fold(wf.all());
+    assert_eq!(ff.spine, vec![fc, ft1]);
+    assert!(ff.had_charge().contains(&fa1.device_id), "rewinding to spine index 0 keeps initial holder");
+
+    let mut wm = Mini::new();
+    let (ma1, mpuppet, ms1, ms2, ms3, mm) = (
+        wm.dev(Authority),
+        wm.dev(Authority),
+        wm.dev(Authority),
+        wm.dev(Authority),
+        wm.dev(Authority),
+        wm.dev(DepartmentLead),
+    );
+    let mc = wm.create(&mm, &ma1, (&mm, &mm));
+    let mk1 = wm.seq(&ma1, &[mc], None, checkpoint(), 1);
+    let mho1 = wm.seq(&ma1, &[mk1], Some(mk1), hand_over(&mpuppet), 2);
+    let mt1 = wm.write(&ms1, &[mho1], None, take_over(&mpuppet, Some(mk1)), 3, true, true, |_| true);
+    let mrot = wm.seq(&ms1, &[mt1], Some(mt1), rotate(2, &[&mm]), 4);
+    let mka = wm.seq(&ms1, &[mrot], Some(mrot), checkpoint(), 5);
+    let mho2 = wm.seq(&ms1, &[mka], Some(mka), hand_over(&ms2), 6);
+    let mt2 = wm.write(&ms3, &[mho2], None, take_over(&ms2, Some(mt1)), 7, true, true, |_| true);
+    let mf = wm.fold(wm.all());
+    assert_eq!(mf.spine, vec![mc, mk1, mt1, mt2]);
+    assert!(!mf.state.removed_devices.contains(&mm.device_id), "second rewind to index 2 undoes mrot");
+    assert_eq!(verdict(&mf, mrot), "X");
+}
+
+#[test]
+fn graph_build_tracks_own_prev_links_visits_heads_and_creation_guards() {
+    let mut w = Mini::new();
+    let (a1, m) = (w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m, &m));
+    let mut own_only_payload = w.event(c).payload.clone();
+    own_only_payload.own_prev = Some(c);
+    own_only_payload.after = BTreeSet::new();
+    own_only_payload.salt = kotev_domain::ids::Salt::from_bytes([9; 16]);
+    let own_body = w.doc(1);
+    own_only_payload.body = own_body;
+    let mut own_only = w.event(c).clone();
+    own_only.meta.event_id = EventId::from_bytes([0xee; 32]);
+    own_only.payload = own_only_payload;
+    let without_c = Fold::of([&own_only]);
+    assert!(without_c.waiting.contains(&own_only.meta.event_id), "own_prev alone makes event wait when missing");
+    let with_c = Fold::of([w.event(c), &own_only]);
+    assert!(with_c.waiting.is_empty());
+    assert_eq!(with_c.heads, BTreeSet::from([own_only.meta.event_id]), "heads exclude named creation event");
+
+    let mut wv = Mini::new();
+    let (va1, vm) = (wv.dev(Authority), wv.dev(DepartmentLead));
+    let vc = wv.create(&va1, &va1, (&vm, &vm));
+    let missing_id = EventId::from_bytes([0xfa; 32]);
+    let wait_doc = wv.doc(1);
+    let wait_ev = wv.ev(&vm, &[missing_id], None, wait_doc, 1);
+    let live_ev = wv.ev(&va1, &[vc], Some(vc), checkpoint(), 2);
+    let vf = wv.fold([vc, wait_ev, live_ev]);
+    assert_eq!(vf.heads, BTreeSet::from([live_ev]));
+    assert_eq!(vf.waiting, BTreeSet::from([wait_ev]));
+    assert_eq!(vf.link_visits, 4, "2 build links + 1 live parent link + 1 Authority chain visit");
+
+    let mut w1 = Mini::new();
+    let (a1c, bmc) = (w1.dev(Authority), w1.dev(BidManager));
+    let cc = w1.create(&bmc, &a1c, (&bmc, &bmc));
+    let k1c = w1.seq(&a1c, &[cc], None, checkpoint(), 1);
+    let f1c = w1.fold([cc, k1c]);
+    assert_eq!(f1c.spine, vec![cc, k1c]);
+    assert_eq!(f1c.link_visits, 3, "1 build link + 1 live parent link + 1 single-event chain visit");
+
+    let mut wc = Mini::new();
+    let (ca1, cm) = (wc.dev(Authority), wc.dev(DepartmentLead));
+    let real_c = wc.create(&ca1, &ca1, (&cm, &cm));
+    let mk_creation = |by: &Actor, after: &[EventId], own_prev: Option<EventId>, id_cap: EventId, salt: u8| {
+        let mut ev = wc.event(real_c).clone();
+        ev.meta.device_id = by.device_id;
+        ev.payload.author_key_id = by.key_id;
+        ev.payload.own_prev = own_prev;
+        ev.payload.after = after.iter().copied().collect();
+        ev.payload.salt = kotev_domain::ids::Salt::from_bytes([salt; 16]);
+        ev.meta.event_id = id_cap;
+        ev
+    };
+    let lower_id = EventId::from_bytes([0; 32]);
+    let higher_id = EventId::from_bytes([0xff; 32]);
+    let bogus_after = mk_creation(&ca1, &[real_c], None, lower_id, 21);
+    let bogus_own = mk_creation(&ca1, &[], Some(real_c), lower_id, 22);
+    let second_root = mk_creation(&ca1, &[], None, higher_id, 23);
+
+    for bogus in [&bogus_after, &bogus_own] {
+        let f = Fold::of([wc.event(real_c), bogus]);
+        assert_eq!(f.spine.first(), Some(&real_c), "bogus creation with links must not displace real root");
+    }
+    let two_roots = Fold::of([wc.event(real_c), &second_root]);
+    assert_eq!(two_roots.spine.first(), Some(&real_c), "first creation by name stays the root");
+}
+
+#[test]
+fn successors_after_reanchor_handback_and_fork_pick_branch_membership() {
+    let mut w = Mini::new();
+    let (a1, a2, bm) = (w.dev(Authority), w.dev(Authority), w.dev(BidManager));
+    let c = w.create(&bm, &a1, (&bm, &bm));
+    let k1 = w.seq(&a1, &[c], None, checkpoint(), 1);
+    let lost = w.seq(&a1, &[k1], Some(k1), checkpoint(), 2);
+    let reanchor = w.write(&a1, &[k1], Some(k1), take_over(&a1, Some(k1)), 3, true, true, |_| true);
+    let h_to_a2 = w.seq(&a1, &[reanchor], Some(reanchor), hand_over(&a2), 4);
+    let h_back = w.seq(&a2, &[h_to_a2], None, hand_over(&a1), 5);
+    let k_back = w.seq(&a1, &[h_back], Some(h_to_a2), checkpoint(), 6);
+    let f = w.fold(w.all());
+    assert_eq!(f.spine, vec![c, k1, reanchor, h_to_a2, h_back, k_back]);
+    assert_eq!(verdict(&f, lost), "X");
+    assert_eq!(verdict(&f, k_back), "A");
+    assert_eq!(f.link_visits, 47, "anchored fallback counts all events of a1 rather than binary search");
+
+    let mut wf = Mini::new();
+    let (fa, fm1, fm2) = (wf.dev(Authority), wf.dev(DepartmentLead), wf.dev(DepartmentLead));
+    let fc = wf.create(&fa, &fa, (&fm1, &fm2));
+    let b1 = wf.ev(&fa, &[fc], Some(fc), checkpoint(), 1);
+    let b2 = wf.write(&fa, &[fc, b1], Some(fc), checkpoint(), 1, false, false, |n| n < b1);
+    let doc1 = wf.doc(1);
+    wf.ev(&fm1, &[b2], None, doc1, 2);
+    let doc2 = wf.doc(2);
+    wf.ev(&fm2, &[b2], None, doc2, 2);
+    let ff = wf.fold(wf.all());
+    assert_eq!(ff.reports.anchor_forked.get(&fc), Some(&[b2, b1].into()));
+    assert!(ff.spine.contains(&b2), "b2 wins tie because events after b2 also hold b1");
+}
+
+#[test]
+fn report_contested_excludes_sequencer_only_and_later_batch_reliance() {
+    let mut w = Mini::new();
+    let (a, m1, m2, m_rem) = (w.dev(Authority), w.dev(DepartmentLead), w.dev(DepartmentLead), w.dev(DepartmentLead));
+    let c = w.create(&a, &a, (&m1, &m2));
+    let rot = w.seq(&a, &[c], Some(c), rotate(2, &[&m_rem]), 1);
+    let off = Actor { role: DepartmentLead, ..a };
+    let d1 = w.doc(1);
+    let f1 = w.ev(&off, &[rot], Some(rot), d1, 2);
+    let d2 = w.doc(2);
+    let f2 = w.ev(&off, &[rot], Some(rot), d2, 2);
+    let d_m1 = w.doc(5);
+    let r1 = w.ev(&m1, &[f1], None, d_m1, 3);
+    let d3 = w.doc(3);
+    let seq_only = w.ev(&off, &[f2], Some(f2), d3, 3);
+    let d_rem = w.doc(6);
+    let rem_relier = w.ev(&m_rem, &[f2], None, d_rem, 3);
+    let k1 = w.seq(&a, &[r1, seq_only, rem_relier], Some(rot), checkpoint(), 4);
+    assert!(
+        w.fold(w.all()).reports.contested.is_empty(),
+        "sequencer-only and removed-device reliance are not contested"
+    );
+
+    let later_doc = w.doc(4);
+    let later = w.ev(&m2, &[f2], None, later_doc, 5);
+    w.seq(&a, &[later], Some(k1), checkpoint(), 6);
+    assert!(w.fold(w.all()).reports.contested.is_empty(), "later-batch reliance does not contest batch 1");
+
+    let mut w2 = Mini::new();
+    let (a2, m21, m22) = (w2.dev(Authority), w2.dev(DepartmentLead), w2.dev(DepartmentLead));
+    let c2 = w2.create(&a2, &a2, (&m21, &m22));
+    let off2 = Actor { role: DepartmentLead, ..a2 };
+    let gd1 = w2.doc(1);
+    let g1 = w2.ev(&off2, &[c2], Some(c2), gd1, 1);
+    let gd2 = w2.doc(2);
+    let g2 = w2.ev(&off2, &[c2], Some(c2), gd2, 1);
+    let gd3 = w2.doc(3);
+    let r1 = w2.ev(&m21, &[g1], None, gd3, 2);
+    let gd4 = w2.doc(4);
+    let r2 = w2.ev(&m22, &[g2], None, gd4, 2);
+    w2.seq(&a2, &[r1, r2], Some(c2), checkpoint(), 3);
+    assert!(w2.fold(w2.all()).reports.contested.contains_key(&a2.device_id));
+}
+
+#[test]
+fn succession_conflicts_excludes_ancestors_and_respects_budget_threshold() {
+    let mut w = Mini::new();
+    let (a1, a2, a3, m) = (w.dev(Authority), w.dev(Authority), w.dev(Authority), w.dev(DepartmentLead));
+    let c = w.create(&a1, &a1, (&m, &m));
+    let ho1 = w.seq(&a1, &[c], Some(c), hand_over(&a2), 1);
+    let ho2 = w.seq(&a2, &[ho1], None, hand_over(&a3), 2);
+    let ho3 = w.write(&a2, &[ho1], None, hand_over(&a1), 2, false, false, |n| n > ho2);
+    let f = w.fold(w.all());
+    assert_eq!(f.spine, vec![c, ho1, ho2]);
+    assert_eq!(f.reports.succession_conflict.get(&ho3), Some(&BTreeSet::from([ho2])));
+
+    let mut wb = Mini::new();
+    let (s1, s2, s3, bm) = (wb.dev(Authority), wb.dev(Authority), wb.dev(Authority), wb.dev(DepartmentLead));
+    let bc = wb.create(&s1, &s1, (&bm, &bm));
+    let mut prev = bc;
+    for day in 1..=20 {
+        prev = wb.seq(&s1, &[prev], Some(prev), checkpoint(), day);
+    }
+    for _ in 0..90 {
+        wb.ev(&s1, &[prev], Some(prev), hand_over(&s3), 25);
+    }
+    wb.write(&s2, &[bc], None, take_over(&s1, Some(bc)), 26, true, true, |_| true);
+    let bf = wb.fold(wb.all());
+    assert!(bf.reports.succession_unchecked.is_empty(), "budget 2*64*n covers ~95*n visits");
+}

@@ -1,62 +1,6 @@
 # Changes to the code that no test noticed when this list was made. scripts/check-mutants.mjs reads it (ADR-0088).
 # Write a test and take the line off. Do not add one, unless the change makes no difference to anybody.
-crates/kotev-domain/src/fold.rs: delete ! in Graph<'a>::build
-crates/kotev-domain/src/fold.rs: delete ! in Graph<'a>::build
-crates/kotev-domain/src/fold.rs: delete ! in Graph<'a>::fold
-crates/kotev-domain/src/fold.rs: delete ! in Graph<'a>::removed_at
-crates/kotev-domain/src/fold.rs: delete match arm EventBody::TakeOver(take_over) in Fold::draft
-crates/kotev-domain/src/fold.rs: replace != with == in Fold::tenure_start
-crates/kotev-domain/src/fold.rs: replace != with == in Graph<'a>::report
-crates/kotev-domain/src/fold.rs: replace != with == in Reports::new_since::changed
-crates/kotev-domain/src/fold.rs: replace && with || in Fold::as_released
-crates/kotev-domain/src/fold.rs: replace && with || in Fold::batch_of
-crates/kotev-domain/src/fold.rs: replace && with || in Graph<'a>::build
-crates/kotev-domain/src/fold.rs: replace && with || in Graph<'a>::build
-crates/kotev-domain/src/fold.rs: replace && with || in Graph<'a>::report
-crates/kotev-domain/src/fold.rs: replace && with || in Graph<'a>::report
-crates/kotev-domain/src/fold.rs: replace && with || in Graph<'a>::report_succession_conflicts
-crates/kotev-domain/src/fold.rs: replace && with || in Graph<'a>::successors
-crates/kotev-domain/src/fold.rs: replace * with + in Graph<'a>::report_succession_conflicts
-crates/kotev-domain/src/fold.rs: replace * with + in Graph<'a>::report_succession_conflicts
-crates/kotev-domain/src/fold.rs: replace + with * in Fold::as_released
-crates/kotev-domain/src/fold.rs: replace + with * in Graph<'a>::fold
-crates/kotev-domain/src/fold.rs: replace + with * in Graph<'a>::successors
 crates/kotev-domain/src/fold.rs: replace + with * in Graph<'a>::take_over_cut
-crates/kotev-domain/src/fold.rs: replace + with * in Walk::after
-crates/kotev-domain/src/fold.rs: replace + with * in Walk::rewind
-crates/kotev-domain/src/fold.rs: replace + with * in Walk::rewind
-crates/kotev-domain/src/fold.rs: replace + with - in Fold::as_released
-crates/kotev-domain/src/fold.rs: replace += with *= in Graph<'a>::build
-crates/kotev-domain/src/fold.rs: replace += with -= in Graph<'a>::build
-crates/kotev-domain/src/fold.rs: replace - with + in Graph<'a>::take_over_cut
-crates/kotev-domain/src/fold.rs: replace - with / in Graph<'a>::take_over_cut
-crates/kotev-domain/src/fold.rs: replace -= with += in causal_pasts
-crates/kotev-domain/src/fold.rs: replace -= with /= in causal_pasts
 crates/kotev-domain/src/fold.rs: replace < with <= in Graph<'a>::batch_order
-crates/kotev-domain/src/fold.rs: replace == with != in Fold::batch_of
-crates/kotev-domain/src/fold.rs: replace == with != in Fold::cut_by
-crates/kotev-domain/src/fold.rs: replace == with != in Graph<'a>::successors
-crates/kotev-domain/src/fold.rs: replace == with != in Reports::is_empty
-crates/kotev-domain/src/fold.rs: replace > with >= in causal_pasts
-crates/kotev-domain/src/fold.rs: replace Fold::as_released -> Option<TenderState> with None
-crates/kotev-domain/src/fold.rs: replace Fold::as_released -> Option<TenderState> with Some(Default::default())
-crates/kotev-domain/src/fold.rs: replace Fold::take_over_epoch -> u32 with 0
-crates/kotev-domain/src/fold.rs: replace Fold::take_over_epoch -> u32 with 1
-crates/kotev-domain/src/fold.rs: replace Fold::tenure_start -> Option<EventId> with None
-crates/kotev-domain/src/fold.rs: replace Graph<'a>::removed_at -> bool with false
-crates/kotev-domain/src/fold.rs: replace Reports::is_empty -> bool with false
-crates/kotev-domain/src/fold.rs: replace Reports::is_empty -> bool with true
-crates/kotev-domain/src/fold.rs: replace Reports::merge with ()
-crates/kotev-domain/src/fold.rs: replace Reports::new_since::changed -> BTreeMap<K, BTreeSet<EventId>> with BTreeMap::new()
-crates/kotev-domain/src/fold.rs: replace Walk::removed_by -> bool with false
-crates/kotev-domain/src/fold.rs: replace match guard creation.is_none() && event.payload.after.is_empty() && event.payload.own_prev.is_none() with true in Graph<'a>::build
-crates/kotev-domain/src/fold.rs: replace match guard is_branch(p) with false in Graph<'a>::fork_pick
-crates/kotev-domain/src/fold.rs: replace match guard sequencer with false in Fold::draft
-crates/kotev-domain/src/fold.rs: replace match guard sequencer with true in Fold::draft
-crates/kotev-domain/src/fold.rs: replace match guard sequencer with true in Fold::draft
-crates/kotev-domain/src/fold.rs: replace match guard sequencer with true in Fold::draft
-crates/kotev-domain/src/fold.rs: replace || with && in Fold::tenure_start
-crates/kotev-domain/src/fold.rs: replace || with && in Graph<'a>::removed_at
-crates/kotev-domain/src/fold.rs: replace || with && in Graph<'a>::take_over_cut
 crates/kotev-domain/src/org.rs: replace > with >= in KeyRing::raise_package
 crates/kotev-domain/src/readiness.rs: replace < with <= in explain_change
