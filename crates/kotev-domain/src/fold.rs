@@ -689,11 +689,13 @@ impl Walk {
         }
     }
 
+    fn removed_before(&self, device: DeviceId, mark: Mark) -> bool {
+        self.log[..mark.log].iter().any(|c| matches!(c, Change::Rotated(d) | Change::Ousted(d) if *d == device))
+    }
+
     /// Whether the walk had removed `device` by the end of the spine event at `p`.
     fn removed_by(&self, device: DeviceId, p: usize) -> bool {
-        self.log[..self.after(p).log]
-            .iter()
-            .any(|c| matches!(c, Change::Rotated(d) | Change::Ousted(d) if *d == device))
+        self.removed_before(device, self.after(p))
     }
 
     /// Every device that held the sequencer role after the spine event at `p`: `cur`, each
@@ -893,13 +895,6 @@ impl<'a> Graph<'a> {
             || self.anchored_out(&walk.anchors, i)
     }
 
-    /// Whether the walk had removed `i` by the end of the spine event at `p`.
-    fn removed_at(&self, walk: &Walk, i: usize, p: usize) -> bool {
-        let device = self.device(i);
-        (walk.removed_by(device, p) && walk.kept.get(&device).is_some_and(|kept| !self.keeps(kept, i)))
-            || self.anchored_out(&walk.anchors[..walk.after(p).anchors], i)
-    }
-
     /// Whether a re-anchor of `i`'s device removes it: outside what it keeps, and neither the
     /// take-over nor built on it. Every event of an Authority device keeps its past.
     fn anchored_out(&self, anchors: &[(DeviceId, Kept, usize)], i: usize) -> bool {
@@ -1074,8 +1069,11 @@ impl<'a> Graph<'a> {
         let writer = self.device(t);
         // A removal after the point the take-over cuts back to does not count against it.
         let back = keep.and_then(|k| walk.spine[..walk.start].iter().position(|&s| s == k));
-        let upto = back.unwrap_or(walk.spine.len() - 1);
-        if !self.in_scope(scope, t) || self.removed_at(walk, t, upto) || walk.removed_by(writer, upto) {
+        let mark = back.map_or_else(|| walk.now(), |p| walk.after(p));
+        if !self.in_scope(scope, t)
+            || walk.removed_before(writer, mark)
+            || self.anchored_out(&walk.anchors[..mark.anchors], t)
+        {
             return None;
         }
         let before = self.walk(Scope::Before(t));
@@ -1671,5 +1669,144 @@ impl<'a> Graph<'a> {
             && self.creation.is_some_and(|k| self.device(k) == self.device(c))
             && self.device(c) != self.device(r)
             && self.events[c].payload.author_key_id != self.events[r].payload.author_key_id
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a panic in a test is a failed assertion")]
+mod tests {
+    use super::*;
+    use crate::event::{CriticalFlagSet, DocumentAdded, EventMeta, TenderCreated};
+    use crate::ids::{DocId, KeyId, OrgId, Uuid7};
+    use crate::tender::{DocKind, NonEmptyText, ReadabilityReport, Sha256Hex};
+
+    fn uid(n: u8) -> Uuid7 {
+        Uuid7::from_parts(u64::from(n), &[n; 10])
+    }
+
+    fn dev(n: u8) -> DeviceId {
+        uid(n).into()
+    }
+
+    fn ev_id(n: u8) -> EventId {
+        EventId::from_bytes([n; 32])
+    }
+
+    fn sample_event(id_byte: u8, role: Role, after: &[EventId], body: EventBody) -> RecordedEvent {
+        RecordedEvent {
+            meta: EventMeta {
+                event_id: ev_id(id_byte),
+                workpack_id: WorkpackId::ZERO,
+                key_epoch: 1,
+                device_id: dev(id_byte),
+            },
+            payload: EventPayload {
+                rules: RULES_VERSION,
+                salt: Salt::from_bytes([id_byte; 16]),
+                author_key_id: KeyId::from(uid(id_byte)),
+                office: role,
+                own_prev: None,
+                after: after.iter().copied().collect(),
+                written_at: UtcMillis::new(1_700_000_000_000 + i64::from(id_byte)).unwrap(),
+                order: Vec::new(),
+                key_commitment: None,
+                body,
+            },
+            attestation: None,
+        }
+    }
+
+    fn doc_body(n: u8) -> EventBody {
+        EventBody::DocumentAdded(DocumentAdded {
+            doc_id: DocId::from(uid(n)),
+            file_name: NonEmptyText::new("doc.pdf").unwrap(),
+            sha256: Sha256Hex::from_digest([n; 32]),
+            pages: Some(1),
+            kind: DocKind::Annex,
+            readability: ReadabilityReport::default(),
+        })
+    }
+
+    #[test]
+    fn reports_is_empty_merge_and_new_since_cover_all_fields() {
+        let empty = Reports::default();
+        assert!(empty.is_empty());
+
+        let mut base = Reports {
+            forked: BTreeMap::from([(dev(1), BTreeSet::from([ev_id(10)]))]),
+            contested: BTreeMap::from([(dev(2), BTreeSet::from([ev_id(11)]))]),
+            anchor_forked: BTreeMap::from([(ev_id(3), BTreeSet::from([ev_id(12)]))]),
+            succession_conflict: BTreeMap::from([(ev_id(4), BTreeSet::from([ev_id(13)]))]),
+            succession_unchecked: BTreeSet::from([ev_id(14)]),
+            spine_cut: BTreeMap::from([(ev_id(5), BTreeSet::from([ev_id(15)]))]),
+            order_invalid: BTreeSet::from([ev_id(16)]),
+        };
+        assert!(!base.is_empty());
+
+        let later = Reports {
+            forked: BTreeMap::from([(dev(1), BTreeSet::from([ev_id(10), ev_id(20)]))]),
+            contested: BTreeMap::from([(dev(7), BTreeSet::from([ev_id(21)]))]),
+            anchor_forked: BTreeMap::from([(ev_id(8), BTreeSet::from([ev_id(22)]))]),
+            succession_conflict: BTreeMap::from([(ev_id(9), BTreeSet::from([ev_id(23)]))]),
+            succession_unchecked: BTreeSet::from([ev_id(24)]),
+            spine_cut: BTreeMap::from([(ev_id(10), BTreeSet::from([ev_id(25)]))]),
+            order_invalid: BTreeSet::from([ev_id(26)]),
+        };
+        let before = base.clone();
+        base.merge(later);
+        assert_eq!(base.forked[&dev(1)], BTreeSet::from([ev_id(10), ev_id(20)]));
+        assert_eq!(base.contested.len(), 2);
+        assert_eq!(base.anchor_forked.len(), 2);
+        assert_eq!(base.succession_conflict.len(), 2);
+        assert_eq!(base.succession_unchecked, BTreeSet::from([ev_id(14), ev_id(24)]));
+        assert_eq!(base.spine_cut.len(), 2);
+        assert_eq!(base.order_invalid, BTreeSet::from([ev_id(16), ev_id(26)]));
+
+        let diff = base.new_since(&before);
+        assert_eq!(diff.forked, BTreeMap::from([(dev(1), BTreeSet::from([ev_id(10), ev_id(20)]))]));
+        assert_eq!(diff.contested, BTreeMap::from([(dev(7), BTreeSet::from([ev_id(21)]))]));
+        assert_eq!(diff.anchor_forked, BTreeMap::from([(ev_id(8), BTreeSet::from([ev_id(22)]))]));
+        assert_eq!(diff.succession_conflict, BTreeMap::from([(ev_id(9), BTreeSet::from([ev_id(23)]))]));
+        assert_eq!(diff.succession_unchecked, BTreeSet::from([ev_id(24)]));
+        assert_eq!(diff.spine_cut, BTreeMap::from([(ev_id(10), BTreeSet::from([ev_id(25)]))]));
+        assert_eq!(diff.order_invalid, BTreeSet::from([ev_id(26)]));
+        assert!(before.new_since(&before).is_empty());
+    }
+
+    #[test]
+    fn causal_pasts_clears_finished_ordinary_nodes_and_keeps_readers() {
+        let creation = sample_event(
+            1,
+            Role::Authority,
+            &[],
+            EventBody::TenderCreated(TenderCreated {
+                org_id: OrgId::from(uid(1)),
+                title: NonEmptyText::new("T").unwrap(),
+                buyer: None,
+                reference_no: None,
+                jurisdiction: None,
+                sequencer: dev(1),
+                sections: Vec::new(),
+            }),
+        );
+        let auth = sample_event(
+            2,
+            Role::Authority,
+            &[ev_id(1)],
+            EventBody::CriticalFlagSet(CriticalFlagSet { critical: true }),
+        );
+        let doc1 = sample_event(3, Role::DepartmentLead, &[ev_id(2)], doc_body(3));
+        let doc2 = sample_event(4, Role::DepartmentLead, &[ev_id(3)], doc_body(4));
+        let events = [&creation, &auth, &doc1, &doc2];
+        let index: BTreeMap<EventId, usize> = events.iter().enumerate().map(|(i, e)| (e.meta.event_id, i)).collect();
+        let parents = vec![vec![], vec![0], vec![1], vec![2]];
+        let children = vec![vec![1], vec![2], vec![3], vec![]];
+        let waiting = [false; 4];
+        let topo = [0, 1, 2, 3];
+
+        let pasts = causal_pasts(&events, &index, &parents, &children, &waiting, &topo);
+        assert!(pasts[1].has(0), "Authority event past is retained");
+        assert_eq!(pasts[2], Bits::new(0), "finished ordinary parent past is cleared");
+        assert_eq!(pasts[3], Bits::new(0), "leaf ordinary event past is not retained");
     }
 }
