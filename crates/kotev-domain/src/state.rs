@@ -759,7 +759,6 @@ impl TenderState {
             pass_fail: *binding == Binding::Gate,
             read_before: old.read_before.iter().chain([&old.quote]).cloned().collect(),
             gate_ruling: old.gate_for_new_words(),
-            counting_ruling: None,
             // Somebody read this one.
             confidence: Some(Confidence::High),
             status: RequirementStatus::Assigned,
