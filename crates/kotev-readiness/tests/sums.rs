@@ -379,3 +379,71 @@ fn fr_51_the_words_of_ten_debriefs_are_the_ones_that_come_back_on_one_side_only(
     bids[9].debrief = "  ".to_owned();
     assert_eq!(winning_history(&bids, &BidProfile::default()).words, None, "nine are too few");
 }
+
+#[test]
+fn fr_109_clear_patterns_sort_before_unclear_ones_and_touching_intervals_stay_unclear() {
+    let seen = |addenda| BidProfile { seen: Some(Seen { addenda, ..NOTHING }), ..BidProfile::default() };
+    let of_count = |won: usize, total: usize, addenda: u32| -> Vec<DecidedBid> {
+        (0..total).map(|i| decided(i < won, seen(addenda))).collect()
+    };
+    let mut reverse_clear = of_count(0, 10, 1);
+    reverse_clear.extend(of_count(10, 10, 0));
+    let rev_history = winning_history(&reverse_clear, &BidProfile::default());
+    let [rev] = rev_history.patterns.as_slice() else { panic!("expected one pattern") };
+    assert_eq!((rev.clear, rev.with.high_bp < rev.without.low_bp), (true, true));
+
+    let mut tie_forward = of_count(4, 10, 1);
+    tie_forward.extend(of_count(0, 19, 0));
+    let forward_history = winning_history(&tie_forward, &BidProfile::default());
+    let [pat_forward] = forward_history.patterns.as_slice() else { panic!("expected one pattern") };
+    assert_eq!(pat_forward.with.low_bp, pat_forward.without.high_bp);
+    assert!(!pat_forward.clear);
+
+    let mut tie_reverse = of_count(0, 19, 1);
+    tie_reverse.extend(of_count(4, 10, 0));
+    let reverse_history = winning_history(&tie_reverse, &BidProfile::default());
+    let [pat_reverse] = reverse_history.patterns.as_slice() else { panic!("expected one pattern") };
+    assert_eq!(pat_reverse.without.low_bp, pat_reverse.with.high_bp);
+    assert!(!pat_reverse.clear);
+
+    let mut rank_bids = Vec::new();
+    for i in 0..11 {
+        rank_bids.push(DecidedBid {
+            won: i < 10,
+            profile: BidProfile { buyer: Some("ClearBuyer".into()), ..BidProfile::default() },
+            lost_because: None,
+            debrief: String::new(),
+        });
+    }
+    for i in 0..11 {
+        rank_bids.push(DecidedBid {
+            won: i == 0,
+            profile: BidProfile { buyer: Some("OtherClear".into()), ..BidProfile::default() },
+            lost_because: None,
+            debrief: String::new(),
+        });
+    }
+    for _ in 0..3 {
+        rank_bids.push(DecidedBid {
+            won: true,
+            profile: BidProfile { country: Some("UnclearA".into()), ..BidProfile::default() },
+            lost_because: None,
+            debrief: String::new(),
+        });
+        rank_bids.push(DecidedBid {
+            won: false,
+            profile: BidProfile { country: Some("UnclearB".into()), ..BidProfile::default() },
+            lost_because: None,
+            debrief: String::new(),
+        });
+    }
+    let ranked = winning_history(&rank_bids, &BidProfile::default()).patterns;
+    assert!(ranked.iter().all(|p| !p.in_this_bid));
+    let clear_pos = ranked.iter().position(|p| p.clear).unwrap();
+    let unclear_pos = ranked.iter().position(|p| !p.clear).unwrap();
+    assert!(clear_pos < unclear_pos, "clear pattern must sort ahead of unclear pattern: {ranked:?}");
+    assert!(
+        ranked[unclear_pos].with.rate_bp.abs_diff(ranked[unclear_pos].without.rate_bp)
+            > ranked[clear_pos].with.rate_bp.abs_diff(ranked[clear_pos].without.rate_bp)
+    );
+}

@@ -477,4 +477,256 @@ mod tests {
         let all = tally(&[(2_000, Score::Full), (1_000, Score::Zero), (500, Score::Half)]);
         assert_eq!(a.merged(b), all);
     }
+
+    fn line(id: u8, weight: u32, score: Score, reason: ScoreReason, is_gate: bool, needs_document: bool) -> ScoreLine {
+        use crate::ids::Uuid7;
+        ScoreLine {
+            req_id: Uuid7::from_parts(u64::from(id), &[id; 10]).into(),
+            weight: Weight::from_thousandths(weight).unwrap(),
+            score,
+            reason,
+            is_gate,
+            needs_document,
+            blocks_gate: false,
+        }
+    }
+
+    fn section_of(id: u8, counts: ItemCounts, lines: Vec<ScoreLine>) -> SectionReadiness {
+        use crate::ids::Uuid7;
+        let mut score = Scored::default();
+        for l in &lines {
+            score.add(l.weight, l.score, l.is_gate);
+        }
+        SectionReadiness {
+            section_id: Uuid7::from_parts(100 + u64::from(id), &[id; 10]).into(),
+            score,
+            band: ReleaseRule::default().band(&score),
+            gate_open: 0,
+            counts,
+            lines,
+        }
+    }
+
+    fn readiness_of(sections: Vec<SectionReadiness>, rule: ReleaseRule) -> TenderReadiness {
+        let score = sections.iter().fold(Scored::default(), |total, s| total.merged(s.score));
+        TenderReadiness {
+            score,
+            band: rule.band(&score),
+            blocked: false,
+            open_doubts: 0,
+            open_critical: 0,
+            nearly_reached: rule.is_nearly_reached(&score),
+            close_call: rule.is_close_call(&score),
+            sections,
+            computed_at: UtcMillis::new(0).unwrap(),
+        }
+    }
+
+    #[test]
+    fn fr_95_release_rule_deciding_nearly_reached_and_close_call() {
+        let gates_only = scored(&some(3, 0), &[]);
+        assert_eq!(ReleaseRule::Others(Threshold(9_000)).deciding(&gates_only), gates_only.all);
+        let mixed = scored(&some(1, 0), &some(8, 2));
+        assert_eq!(ReleaseRule::Others(Threshold(9_000)).deciding(&mixed), mixed.others);
+        assert_eq!(ReleaseRule::Overall(Threshold(9_000)).deciding(&mixed), mixed.all);
+
+        assert_eq!(ReleaseRule::Others(Threshold(9_000)).deciding_of(8_500, Some(7_500)), 7_500);
+        assert_eq!(ReleaseRule::Others(Threshold(9_000)).deciding_of(8_500, None), 8_500);
+        assert_eq!(ReleaseRule::Overall(Threshold(9_000)).deciding_of(8_500, Some(7_500)), 8_500);
+
+        let rule = OTHERS_80;
+        let go = scored(&[], &some(8, 2));
+        let rule_90 = ReleaseRule::Others(Threshold(9_000));
+        assert!(rule_90.is_nearly_reached(&go));
+        assert!(!rule_90.is_nearly_reached(&scored(&[], &some(7_999, 2_001))));
+        assert!(!rule_90.is_nearly_reached(&scored(&[], &some(9, 1))));
+        assert!(!rule_90.is_nearly_reached(&scored(&[], &some(5, 5))));
+        assert!(!rule.is_nearly_reached(&Scored::default()));
+
+        assert!(rule_90.is_close_call(&scored(&[], &some(8_800, 1_200))));
+        assert!(rule_90.is_close_call(&scored(&[], &some(9_000, 1_000))));
+        assert!(rule_90.is_close_call(&scored(&[], &some(9_200, 800))));
+        assert!(!rule_90.is_close_call(&scored(&[], &some(8_799, 1_201))));
+        assert!(!rule_90.is_close_call(&scored(&[], &some(9_201, 799))));
+        assert!(!rule_90.is_close_call(&Scored::default()));
+    }
+
+    #[test]
+    fn fr_42_score_reason_score_line_counts_and_readiness_guards() {
+        for (reason, expected) in [
+            (ScoreReason::MetWithEvidence, false),
+            (ScoreReason::MetByAuthorityReason, false),
+            (ScoreReason::MetWithoutNeedOfEvidence, false),
+            (ScoreReason::MetButEvidenceExpired, true),
+            (ScoreReason::MetWithoutEvidence, false),
+            (ScoreReason::PartlyMet, false),
+            (ScoreReason::PartlyMetButEvidenceExpired, true),
+            (ScoreReason::PartlyMetWithoutEvidence, false),
+            (ScoreReason::NotMet, false),
+            (ScoreReason::NotFound, false),
+            (ScoreReason::NotAnsweredYet, false),
+        ] {
+            assert_eq!(reason.is_expired(), expected, "{reason:?}");
+        }
+
+        assert!(line(1, 3_000, Score::Zero, ScoreReason::NotMet, false, true).is_open_critical());
+        assert!(!line(1, 3_000, Score::Zero, ScoreReason::NotMet, true, true).is_open_critical());
+        assert!(!line(1, 3_000, Score::Quarter, ScoreReason::PartlyMet, false, true).is_open_critical());
+        assert!(!line(1, 2_000, Score::Zero, ScoreReason::NotMet, false, true).is_open_critical());
+
+        let c1 = ItemCounts {
+            answered: 2,
+            partly_answered: 3,
+            unanswered: 5,
+            with_document: 7,
+            document_missing: 11,
+            not_applicable: 13,
+        };
+        let c2 = ItemCounts {
+            answered: 3,
+            partly_answered: 5,
+            unanswered: 7,
+            with_document: 11,
+            document_missing: 13,
+            not_applicable: 17,
+        };
+        let ready = readiness_of(vec![section_of(1, c1, vec![]), section_of(2, c2, vec![])], ReleaseRule::default());
+        assert_eq!(
+            ready.counts(),
+            ItemCounts {
+                answered: 5,
+                partly_answered: 8,
+                unanswered: 12,
+                with_document: 18,
+                document_missing: 24,
+                not_applicable: 30,
+            }
+        );
+
+        let a = Scored {
+            all: tally(&[(1_000, Score::Full), (1_000, Score::Zero)]),
+            others: tally(&[(1_000, Score::Full)]),
+        };
+        let b = Scored { all: tally(&[(1_000, Score::Half)]), others: tally(&[(1_000, Score::Half)]) };
+        assert_eq!(a.merged(b).all.basis_points(), Some(5_000));
+        assert_eq!(a.merged(b).others.basis_points(), Some(7_500));
+
+        let base_ready = TenderReadiness { band: Some(Band::Go), nearly_reached: false, ..ready.clone() };
+        let base_good = TenderReadiness { band: Some(Band::Intermediate), nearly_reached: true, ..ready };
+        assert!(base_ready.is_ready() && !base_ready.is_good());
+        assert!(!base_good.is_ready() && base_good.is_good());
+        for blocked in [
+            TenderReadiness { blocked: true, ..base_ready.clone() },
+            TenderReadiness { open_doubts: 1, ..base_ready.clone() },
+            TenderReadiness { open_critical: 1, ..base_ready.clone() },
+        ] {
+            assert!(!blocked.is_ready());
+        }
+        for blocked in [
+            TenderReadiness { blocked: true, ..base_good.clone() },
+            TenderReadiness { open_doubts: 1, ..base_good.clone() },
+            TenderReadiness { open_critical: 1, ..base_good.clone() },
+        ] {
+            assert!(!blocked.is_good());
+        }
+        let plain_mid = TenderReadiness { band: Some(Band::Intermediate), nearly_reached: false, ..base_ready };
+        assert!(!plain_mid.is_ready() && !plain_mid.is_good());
+
+        assert_eq!(ScoreChange { scope_bp: 2, expired_bp: 3, work_bp: 5 }.total(), 10);
+        assert_eq!(ScoreChange { scope_bp: 200, expired_bp: -50, work_bp: 300 }.total(), 450);
+    }
+
+    #[test]
+    fn fr_42_explain_change_splits_scope_expiry_and_work_and_handles_edge_cases() {
+        let rule = ReleaseRule::default();
+        let empty = readiness_of(vec![], rule);
+        let non_empty = readiness_of(
+            vec![section_of(
+                1,
+                ItemCounts::default(),
+                vec![line(1, 1_000, Score::Full, ScoreReason::MetWithEvidence, false, true)],
+            )],
+            rule,
+        );
+        assert_eq!(explain_change((&empty, rule), (&non_empty, rule)), None);
+        assert_eq!(explain_change((&non_empty, rule), (&empty, rule)), None);
+
+        let before = readiness_of(
+            vec![section_of(
+                1,
+                ItemCounts::default(),
+                vec![
+                    line(1, 1_000, Score::Half, ScoreReason::MetWithoutEvidence, false, true),
+                    line(2, 1_000, Score::Full, ScoreReason::MetWithEvidence, false, true),
+                    line(3, 1_000, Score::Zero, ScoreReason::NotAnsweredYet, false, true),
+                    line(4, 1_000, Score::Half, ScoreReason::MetButEvidenceExpired, false, true),
+                    line(5, 1_000, Score::Full, ScoreReason::MetWithEvidence, false, true),
+                    line(6, 1_000, Score::Quarter, ScoreReason::PartlyMetButEvidenceExpired, false, true),
+                ],
+            )],
+            rule,
+        );
+        let after = readiness_of(
+            vec![section_of(
+                1,
+                ItemCounts::default(),
+                vec![
+                    line(1, 1_000, Score::Full, ScoreReason::MetWithoutNeedOfEvidence, false, false),
+                    line(2, 1_000, Score::Half, ScoreReason::MetButEvidenceExpired, false, true),
+                    line(3, 1_000, Score::Full, ScoreReason::MetWithEvidence, false, true),
+                    line(4, 1_000, Score::Half, ScoreReason::MetButEvidenceExpired, false, true),
+                    line(5, 1_000, Score::Zero, ScoreReason::NotMet, false, true),
+                    line(6, 1_000, Score::Half, ScoreReason::MetButEvidenceExpired, false, true),
+                ],
+            )],
+            rule,
+        );
+        let change = explain_change((&before, rule), (&after, rule)).unwrap();
+        assert_eq!(change, ScoreChange { scope_bp: 834, expired_bp: -834, work_bp: 417 });
+        let expected_total = i32::from(after.score.others.basis_points().unwrap())
+            - i32::from(before.score.others.basis_points().unwrap());
+        assert_eq!(change.total(), expected_total);
+
+        let only_scope_before = readiness_of(
+            vec![section_of(
+                1,
+                ItemCounts::default(),
+                vec![line(1, 1_000, Score::Half, ScoreReason::MetWithoutEvidence, false, true)],
+            )],
+            rule,
+        );
+        let only_scope_after = readiness_of(
+            vec![section_of(
+                1,
+                ItemCounts::default(),
+                vec![line(1, 1_000, Score::Full, ScoreReason::MetWithoutNeedOfEvidence, false, false)],
+            )],
+            rule,
+        );
+        assert_eq!(
+            explain_change((&only_scope_before, rule), (&only_scope_after, rule)),
+            Some(ScoreChange { scope_bp: 5_000, expired_bp: 0, work_bp: 0 })
+        );
+
+        let only_exp_before = readiness_of(
+            vec![section_of(
+                1,
+                ItemCounts::default(),
+                vec![line(1, 1_000, Score::Full, ScoreReason::MetWithEvidence, false, true)],
+            )],
+            rule,
+        );
+        let only_exp_after = readiness_of(
+            vec![section_of(
+                1,
+                ItemCounts::default(),
+                vec![line(1, 1_000, Score::Half, ScoreReason::MetButEvidenceExpired, false, true)],
+            )],
+            rule,
+        );
+        assert_eq!(
+            explain_change((&only_exp_before, rule), (&only_exp_after, rule)),
+            Some(ScoreChange { scope_bp: 0, expired_bp: -5_000, work_bp: 0 })
+        );
+    }
 }

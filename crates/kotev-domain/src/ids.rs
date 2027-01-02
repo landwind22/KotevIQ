@@ -136,7 +136,7 @@ fn from_hex<const N: usize>(s: &str) -> Option<[u8; N]> {
     }
     let mut bytes = [0u8; N];
     for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
-        *byte = nibble(*high).zip(nibble(*low)).map(|(h, l)| h << 4 | l)?;
+        *byte = nibble(*high).zip(nibble(*low)).map(|(h, l)| h * 16 + l)?;
     }
     Some(bytes)
 }

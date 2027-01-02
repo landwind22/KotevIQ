@@ -267,7 +267,9 @@ mod tests {
     fn a_checked_and_sourced_suggestion_is_accepted_then_released() {
         let mut s = suggestion(1);
         s.record_checks(PASSED).unwrap();
+        assert_eq!(s.checks(), Some(PASSED));
         s.accept(&actor(Role::Authority), at()).unwrap();
+        assert_eq!(s.decided(), Some(Decided { accepted: true, by: actor(Role::Authority).key_id, at: at() }));
         assert_eq!(s.state(), SuggestionState::Accepted);
         s.release().unwrap();
         assert_eq!(s.state(), SuggestionState::Released);
@@ -278,6 +280,7 @@ mod tests {
         let mut s = suggestion(1);
         s.record_checks(PASSED).unwrap();
         s.reject(&actor(Role::Authority), at()).unwrap();
+        assert_eq!(s.decided(), Some(Decided { accepted: false, by: actor(Role::Authority).key_id, at: at() }));
         assert_eq!(s.accept(&actor(Role::Authority), at()), Err(DomainError::WrongSuggestionState));
         assert_eq!(s.reject(&actor(Role::Authority), at()), Err(DomainError::WrongSuggestionState));
         assert_eq!(s.release(), Err(DomainError::WrongSuggestionState));

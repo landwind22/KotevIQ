@@ -189,6 +189,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn c_12_external_payload_requires_confirmed_deadline() {
+        use crate::ids::{Uuid7, WorkpackId};
+        use crate::tender::{ConfirmedDeadline, NonEmptyText, TenderStatus};
+
+        let deadline =
+            Deadline { at: UtcMillis::new(1_800_864_000_000).unwrap(), tz: crate::time::TzName::parse("UTC").unwrap() };
+        let now = UtcMillis::new(1_800_000_000_000).unwrap();
+        let mut tender = Tender {
+            tender_id: WorkpackId::from_bytes([1; 32]),
+            org_id: Uuid7::from_parts(1, &[1; 10]).into(),
+            title: NonEmptyText::new("Pipeline EPC").unwrap(),
+            buyer: None,
+            reference_no: None,
+            jurisdiction: None,
+            status: TenderStatus::Draft,
+            critical: false,
+            confirmed: None,
+            outcome: None,
+            lost_because: None,
+            submitted_at: None,
+            closed_at: None,
+            retention_until: None,
+            shredded_at: None,
+            key_epoch: 1,
+            created_at: now,
+        };
+        assert_eq!(ExternalPayload::for_tender(&tender, now), None);
+
+        tender.confirmed = Some(ConfirmedDeadline {
+            deadline: deadline.clone(),
+            submission_method: NonEmptyText::new("Portal").unwrap(),
+            confirmed_by: Uuid7::from_parts(2, &[2; 10]).into(),
+            confirmed_at: now,
+        });
+        assert_eq!(
+            ExternalPayload::for_tender(&tender, now),
+            Some(ExternalPayload { tender_title: "Pipeline EPC".into(), days_remaining: 10, deadline })
+        );
+    }
+
+    #[test]
     fn c_12_an_external_payload_has_exactly_the_three_allowed_fields() {
         let payload = ExternalPayload {
             tender_title: "Pipeline EPC".into(),

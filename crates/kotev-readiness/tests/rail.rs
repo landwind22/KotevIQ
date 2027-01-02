@@ -143,7 +143,7 @@ fn readiness_uses_the_date_where_the_tender_is() {
 
 #[test]
 fn fr_42_every_score_comes_with_its_reason() {
-    let (mut w, reqs) = World::open_tender(|w| vec![ReqSpec::weighted(w.hse_section, 1_000); 9]);
+    let (mut w, reqs) = World::open_tender(|w| vec![ReqSpec::weighted(w.hse_section, 1_000); 10]);
     let ran_out = || vec![evidence(1, Some("2027-01-10"))];
     let entries = vec![
         World::entry(reqs[0], Met, vec![evidence(1, None)]),
@@ -156,6 +156,14 @@ fn fr_42_every_score_comes_with_its_reason() {
         World::entry(reqs[7], NotFound, vec![]),
     ];
     w.answer(w.hse_lead, w.hse_section, entries).unwrap();
+    w.write(
+        w.authority,
+        EventBody::RequirementOverridden(kotev_domain::event::RequirementOverridden {
+            req_id: reqs[9],
+            status: Met,
+            reason: text("Confirmed directly by the registrar"),
+        }),
+    );
     let readiness = rail(&w, "2027-01-11T09:00:00Z");
     let reasons: Vec<_> = readiness.sections[0].lines.iter().map(|l| (l.score, l.reason)).collect();
     assert_eq!(
@@ -170,6 +178,7 @@ fn fr_42_every_score_comes_with_its_reason() {
             (Score::Zero, ScoreReason::NotMet),
             (Score::Zero, ScoreReason::NotFound),
             (Score::Zero, ScoreReason::NotAnsweredYet),
+            (Score::Full, ScoreReason::MetByAuthorityReason),
         ]
     );
 }

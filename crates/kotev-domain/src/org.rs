@@ -528,4 +528,66 @@ mod tests {
         let _ = ring.revoke(key(3), at(2)).unwrap();
         assert_eq!(ring.activate(key(4), device(3), at(3)), Err(DomainError::DeviceAlreadyBound));
     }
+
+    #[test]
+    fn fr_03_runs_the_bid_identifies_authority_and_bid_manager() {
+        let actor = |role| Actor { key_id: key(1), device_id: device(1), role };
+        assert!(actor(Role::Authority).runs_the_bid());
+        assert!(actor(Role::BidManager).runs_the_bid());
+        assert!(!actor(Role::DepartmentLead).runs_the_bid());
+    }
+
+    #[test]
+    fn c_01_raise_package_only_upgrades_and_authority_can_issue_after_other_roles() {
+        let mut ring = KeyRing::new(Package::Core);
+        ring.issue(key(2), "bid manager", Role::BidManager, None).unwrap();
+        ring.issue(key(1), "authority", Role::Authority, None).unwrap();
+        assert_eq!(ring.package(), Package::Core);
+        ring.raise_package(Package::Core);
+        assert_eq!(ring.package(), Package::Core);
+        ring.raise_package(Package::Extended);
+        assert_eq!(ring.package(), Package::Extended);
+        ring.raise_package(Package::Core);
+        assert_eq!(ring.package(), Package::Extended);
+    }
+
+    #[test]
+    fn suspend_resume_and_retire_device_enforce_key_and_device_state() {
+        let mut ring = ring_with(Package::Core, 1);
+        assert_eq!(ring.suspend(key(3)), Err(DomainError::WrongKeyState));
+        assert_eq!(ring.resume(key(3)), Err(DomainError::WrongKeyState));
+        ring.activate(key(3), device(3), at(1)).unwrap();
+        assert_eq!(ring.resume(key(3)), Err(DomainError::WrongKeyState));
+        ring.suspend(key(3)).unwrap();
+        assert_eq!(ring.holders().find(|h| h.key_id == key(3)).map(|h| h.status), Some(KeyStatus::Suspended));
+        assert_eq!(ring.suspend(key(3)), Err(DomainError::WrongKeyState));
+        ring.resume(key(3)).unwrap();
+        assert_eq!(ring.holders().find(|h| h.key_id == key(3)).map(|h| h.status), Some(KeyStatus::Active));
+
+        assert!(!ring.device_retired(device(8)));
+        ring.retire_device(device(8), key(3));
+        assert!(ring.device_retired(device(8)));
+        assert_eq!(ring.activate(key(2), device(8), at(2)), Err(DomainError::DeviceAlreadyBound));
+    }
+
+    #[test]
+    fn uc_16_rebind_and_reassign_handle_same_holder_and_retired_or_taken_devices() {
+        let mut ring = ring_with(Package::Core, 1);
+        ring.activate(key(2), device(2), at(1)).unwrap();
+        ring.activate(key(3), device(3), at(1)).unwrap();
+
+        assert_eq!(ring.rebind(key(3), device(3), at(2)), Ok(()));
+        assert!(!ring.device_retired(device(3)));
+        assert_eq!(ring.rebind(key(3), device(2), at(2)), Err(DomainError::DeviceAlreadyBound));
+        ring.retire_device(device(9), key(3));
+        assert_eq!(ring.rebind(key(3), device(9), at(2)), Err(DomainError::DeviceAlreadyBound));
+
+        assert_eq!(ring.reassign(key(3), "bid manager"), Err(DomainError::PersonAlreadyHoldsKey));
+        let same = ring.reassign(key(3), "lead 0").unwrap();
+        assert_eq!(same.removed_device, Some(device(3)));
+        assert_eq!(
+            ring.holders().find(|h| h.key_id == key(3)).map(|h| (h.status, h.person.as_str())),
+            Some((KeyStatus::Issued, "lead 0"))
+        );
+    }
 }

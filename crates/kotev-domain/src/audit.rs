@@ -179,6 +179,25 @@ mod tests {
     }
 
     #[test]
+    fn c_14_a_validly_hashed_record_with_bad_link_or_seq_breaks_the_chain() {
+        let mut records = log(3);
+        let e = entry(3, "search");
+        records[2] =
+            AuditRecord { seq: 3, entry: e.clone(), prev_hash: None, hash: toy_hash(&chain_preimage(3, None, &e)) };
+        assert_eq!(verify_chain(&records, toy_hash), Err(ChainBreak { seq: 3 }));
+
+        let mut bad_seq = log(3);
+        let prev = bad_seq[1].hash.clone();
+        bad_seq[2] = AuditRecord {
+            seq: 99,
+            entry: e.clone(),
+            prev_hash: Some(prev.clone()),
+            hash: toy_hash(&chain_preimage(99, Some(&prev), &e)),
+        };
+        assert_eq!(verify_chain(&bad_seq, toy_hash), Err(ChainBreak { seq: 99 }));
+    }
+
+    #[test]
     fn a_missing_object_differs_from_an_empty_one() {
         let mut with_empty = entry(1, "search");
         with_empty.object_id = Some(String::new());
