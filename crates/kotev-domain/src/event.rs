@@ -490,3 +490,38 @@ pub struct TenderShredRequested {
 pub struct ShredConfirmed {
     pub request: EventId,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ids::Uuid7;
+
+    fn payload(after: BTreeSet<EventId>, own_prev: Option<EventId>) -> EventPayload {
+        EventPayload {
+            rules: RULES_VERSION,
+            salt: Salt::from_bytes([1; 16]),
+            author_key_id: Uuid7::from_parts(1, &[1; 10]).into(),
+            office: Role::Authority,
+            own_prev,
+            after,
+            written_at: UtcMillis::new(1_000).unwrap(),
+            order: Vec::new(),
+            key_commitment: None,
+            body: EventBody::TenderSubmitted(TenderSubmitted {}),
+        }
+    }
+
+    #[test]
+    fn links_are_valid_enforces_max_after_and_own_prev_membership() {
+        let ids: Vec<EventId> = (0..=MAX_AFTER).map(|i| EventId::from_bytes([u8::try_from(i).unwrap(); 32])).collect();
+        let exact: BTreeSet<EventId> = ids[..MAX_AFTER].iter().copied().collect();
+        let too_many: BTreeSet<EventId> = ids.iter().copied().collect();
+        assert!(payload(exact, None).links_are_valid());
+        assert!(!payload(too_many, None).links_are_valid());
+
+        let own = ids[0];
+        let other = ids[1];
+        assert!(payload(BTreeSet::from([own]), Some(own)).links_are_valid());
+        assert!(!payload(BTreeSet::from([other]), Some(own)).links_are_valid());
+    }
+}

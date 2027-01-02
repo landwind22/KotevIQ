@@ -382,6 +382,25 @@ mod tests {
     }
 
     #[test]
+    fn fr_41_is_empty_shortens_number_and_list_marks_check_all_conditions() {
+        assert!(MandatoryComponents::default().is_empty());
+        assert!(!list(&["Bid bond"]).is_empty());
+
+        assert!(shortens_number("Form No", " 5"));
+        assert!(!shortens_number("Form No", " alpha"));
+        assert!(!shortens_number("Form Yes", " 5"));
+        assert!(list(&["No alpha"]).named_in("Form No. alpha").is_none());
+        assert!(list(&["Yes 5"]).named_in("Form Yes. 5").is_none());
+
+        for mark in ["1.", "(a)", "iv)", "2.3.", "•"] {
+            assert!(is_list_mark(mark), "{mark}");
+        }
+        for not_mark in [".", "1234567.", "1a.", "ab.", "!.", "iiiii.", "ivz."] {
+            assert!(!is_list_mark(not_mark), "{not_mark}");
+        }
+    }
+
+    #[test]
     fn fr_41_a_component_found_in_almost_every_clause_is_refused() {
         for entry in ["a", "9001", "1.", "et 5", ";", "Bid bond; 5", &"long ".repeat(80)] {
             assert_eq!(MandatoryComponents::new([entry]), Err(DomainError::UnusableComponent), "{entry}");

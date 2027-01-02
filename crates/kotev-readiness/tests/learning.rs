@@ -162,6 +162,67 @@ fn fr_108_what_the_open_bid_has_now_comes_first_and_the_bid_is_no_example_for_it
 }
 
 #[test]
+fn fr_108_a_section_with_no_applicable_requirements_is_omitted_from_quality() {
+    let (mut w, reqs) = World::open_tender(|w| vec![ReqSpec::weighted(w.hse_section, 1_000)]);
+    w.answer(w.hse_lead, w.hse_section, vec![World::entry(reqs[0], Met, vec![evidence(1, None)])]).unwrap();
+    w.publish(w.finance_lead, w.finance_section);
+    w.import_for_polish();
+    let approval = w.approval_body(BTreeSet::new());
+    w.write(w.authority, EventBody::ApprovalReleased(approval));
+    let quality = record(&w).unwrap();
+    assert!(quality.departments.contains_key(&Department::Hse));
+    assert!(!quality.departments.contains_key(&Department::Finance));
+}
+
+#[test]
+fn fr_108_recurring_weaknesses_without_hits_here_sort_by_share_not_raw_count() {
+    use Weakness::{ExpiredEvidence, NoEvidence, NotMet as Missed};
+    let (w, _) = World::open_tender(|_| vec![]);
+    let readiness = Rail.compute(&w.state(), w.now);
+    let release = |n: u8, entries: &[(Department, &[Weakness])]| SubmissionQuality {
+        tender_id: WorkpackId::from_bytes([n; 32]),
+        round: 1,
+        released_at: UtcMillis::new(i64::from(n) * DAY).unwrap(),
+        departments: entries
+            .iter()
+            .map(|(dept, weak)| {
+                (*dept, DepartmentQuality { requirements: 5, weak: weak.iter().map(|w| (*w, 1)).collect() })
+            })
+            .collect(),
+    };
+    let past = [
+        release(
+            1,
+            &[
+                (Department::Hse, &[ExpiredEvidence]),
+                (Department::Finance, &[NoEvidence]),
+                (Department::QaQc, &[Missed]),
+            ],
+        ),
+        release(
+            2,
+            &[
+                (Department::Hse, &[ExpiredEvidence]),
+                (Department::Finance, &[NoEvidence]),
+                (Department::QaQc, &[Missed]),
+            ],
+        ),
+        release(3, &[(Department::Finance, &[NoEvidence]), (Department::QaQc, &[])]),
+        release(4, &[(Department::Finance, &[])]),
+    ];
+    let learned = learn_quality(&past, &w.state(), &readiness);
+    let order: Vec<_> = learned.recurring.iter().map(|r| (r.department, r.weakness, r.submissions, r.of)).collect();
+    assert_eq!(
+        order,
+        [
+            (Department::Hse, ExpiredEvidence, 2, 2),
+            (Department::Finance, NoEvidence, 3, 4),
+            (Department::QaQc, Missed, 2, 3),
+        ]
+    );
+}
+
+#[test]
 fn fr_108_what_the_ai_got_wrong_in_the_open_bid_counts_as_something_it_has_now() {
     let (mut w, reqs) = World::open_tender(|w| vec![ReqSpec::weighted(w.hse_section, 1_000)]);
     let past = [released(1, &[Weakness::AiWasWrong]), released(2, &[Weakness::AiWasWrong])];

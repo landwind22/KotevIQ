@@ -1106,4 +1106,98 @@ mod tests {
             assert!(!gate.blocks_gate(today), "it was a gate already, so what was said of it stands");
         }
     }
+
+    #[test]
+    fn weight_display_counting_outranks_keep_importance_asks_for_document_and_approval_insertions() {
+        assert_eq!(u32::from(Weight::from_thousandths(2_500).unwrap()), 2_500);
+        assert_eq!(NonEmptyText::new("HSE plan").unwrap().to_string(), "HSE plan");
+
+        let ruling_of = |by_authority, importance, needs_document, applies| CountingRuling {
+            counting: Counting { importance, needs_document, applies },
+            reason: NonEmptyText::new("Reviewed").unwrap(),
+            ruled_by: Uuid7::from_parts(9, &[9; 10]).into(),
+            by_authority,
+            importance_only: false,
+            ruled_at: UtcMillis::new(0).unwrap(),
+        };
+        assert!(ruling_of(true, Importance::Normal, true, true).outranks(&ruling_of(
+            false,
+            Importance::Critical,
+            true,
+            true
+        )));
+        assert!(!ruling_of(false, Importance::Critical, true, true).outranks(&ruling_of(
+            true,
+            Importance::Normal,
+            true,
+            true
+        )));
+        assert!(ruling_of(true, Importance::Critical, true, true).outranks(&ruling_of(
+            true,
+            Importance::Normal,
+            true,
+            true
+        )));
+        assert!(!ruling_of(true, Importance::Important, true, true).outranks(&ruling_of(
+            true,
+            Importance::Important,
+            true,
+            true
+        )));
+
+        let mut req = Requirement { pass_fail: false, ..requirement(RequirementStatus::Met, vec![]) };
+        req.keep_importance(ruling_of(true, Importance::Important, false, false));
+        assert_eq!(req.weight, Importance::Important.weight());
+        let kept = req.counting_ruling.as_ref().unwrap();
+        assert!(kept.importance_only);
+        assert_eq!(kept.counting, Counting { importance: Importance::Important, needs_document: true, applies: true });
+
+        let mut overridden =
+            ruled(Requirement { pass_fail: false, ..requirement(RequirementStatus::Met, vec![]) }, false, true, true);
+        overridden.weight = Importance::Critical.weight();
+        assert_eq!(
+            overridden.counting(),
+            Counting { importance: Importance::Critical, needs_document: false, applies: true }
+        );
+
+        let plain = Requirement { pass_fail: false, ..requirement(RequirementStatus::Met, vec![]) };
+        assert!(plain.asks_for_document());
+        assert!(!ruled(plain.clone(), false, true, false).asks_for_document());
+        let mut withdrawn = plain.clone();
+        withdrawn.superseded = Some(Supersession::Withdrawn);
+        assert!(!withdrawn.asks_for_document());
+        assert!(!ruled(withdrawn, false, true, false).asks_for_document());
+
+        let sec_a: SectionId = Uuid7::from_parts(10, &[10; 10]).into();
+        let sec_b: SectionId = Uuid7::from_parts(11, &[11; 10]).into();
+        let req_a: ReqId = Uuid7::from_parts(12, &[12; 10]).into();
+        let req_b: ReqId = Uuid7::from_parts(13, &[13; 10]).into();
+        let ins_a = Insertion {
+            req_id: req_a,
+            text: NonEmptyText::new("Answer A").unwrap(),
+            origin: crate::suggestion::Origin::OwnRecord,
+            reason: None,
+            accepted_at: UtcMillis::new(1).unwrap(),
+            lead: None,
+        };
+        let ins_b = Insertion { req_id: req_b, text: NonEmptyText::new("Answer B").unwrap(), ..ins_a.clone() };
+        let mut approval = Approval {
+            approval_id: Uuid7::from_parts(14, &[14; 10]).into(),
+            round: 1,
+            approved_by: Uuid7::from_parts(15, &[15; 10]).into(),
+            imported_at: UtcMillis::new(0).unwrap(),
+            approved_at: UtcMillis::new(2).unwrap(),
+            change_count: 2,
+            acknowledged_gaps: BTreeSet::new(),
+            outputs: Vec::new(),
+            insertions: vec![ins_a.clone(), ins_b.clone()],
+            inserted_in: [(req_a, sec_a), (req_b, sec_b)].into_iter().collect(),
+            reviews: std::collections::BTreeMap::new(),
+        };
+        assert_eq!(approval.insertions_of(sec_a).collect::<Vec<_>>(), vec![&ins_a]);
+        assert_eq!(approval.insertions_of(sec_b).collect::<Vec<_>>(), vec![&ins_b]);
+        assert!(approval.lists_insertions());
+        approval.change_count = 3;
+        assert!(!approval.lists_insertions());
+    }
 }

@@ -280,15 +280,15 @@ pub fn forecast_readiness(
         };
     }
     let n = snapshots.len() as f64;
-    let xs: Vec<f64> = snapshots.iter().map(|s| (s.computed_at.get() - t0) as f64 / MILLIS_PER_DAY_F64).collect();
+    let xs: Vec<f64> =
+        snapshots.iter().map(|s| s.computed_at.get().saturating_sub(t0) as f64 / MILLIS_PER_DAY_F64).collect();
     let ys: Vec<f64> = snapshots.iter().map(|s| f64::from(s.score_bp)).collect();
     let mean_x = xs.iter().sum::<f64>() / n;
-    let mean_y = ys.iter().sum::<f64>() / n;
     let mut num = 0.0;
     let mut den = 0.0;
     for (x, y) in xs.iter().zip(&ys) {
         let dx = x - mean_x;
-        num += dx * (y - mean_y);
+        num += dx * y;
         den += dx * dx;
     }
     // The first and the last snapshot are an hour apart or more, so this is never a division by zero.

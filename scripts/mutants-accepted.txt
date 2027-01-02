@@ -1,10 +1,5 @@
 # Changes to the code that no test noticed when this list was made. scripts/check-mutants.mjs reads it (ADR-0088).
 # Write a test and take the line off. Do not add one, unless the change makes no difference to anybody.
-crates/kotev-domain/src/audit.rs: replace && with || in verify_chain
-crates/kotev-domain/src/event.rs: replace && with || in EventPayload::links_are_valid
-crates/kotev-domain/src/event.rs: replace <= with > in EventPayload::links_are_valid
-crates/kotev-domain/src/event.rs: replace EventPayload::links_are_valid -> bool with false
-crates/kotev-domain/src/event.rs: replace EventPayload::links_are_valid -> bool with true
 crates/kotev-domain/src/fold.rs: delete ! in Graph<'a>::build
 crates/kotev-domain/src/fold.rs: delete ! in Graph<'a>::build
 crates/kotev-domain/src/fold.rs: delete ! in Graph<'a>::fold
@@ -63,100 +58,8 @@ crates/kotev-domain/src/fold.rs: replace match guard sequencer with true in Fold
 crates/kotev-domain/src/fold.rs: replace || with && in Fold::tenure_start
 crates/kotev-domain/src/fold.rs: replace || with && in Graph<'a>::removed_at
 crates/kotev-domain/src/fold.rs: replace || with && in Graph<'a>::take_over_cut
-crates/kotev-domain/src/gates.rs: replace && with || in is_list_mark
-crates/kotev-domain/src/gates.rs: replace && with || in is_list_mark
-crates/kotev-domain/src/gates.rs: replace && with || in is_list_mark
-crates/kotev-domain/src/gates.rs: replace && with || in is_list_mark
-crates/kotev-domain/src/gates.rs: replace && with || in shortens_number
-crates/kotev-domain/src/gates.rs: replace MandatoryComponents::is_empty -> bool with false
-crates/kotev-domain/src/ids.rs: replace | with ^ in from_hex
-crates/kotev-domain/src/notification.rs: replace ExternalPayload::for_tender -> Option<Self> with None
-crates/kotev-domain/src/org.rs: replace != with == in KeyRing::reassign
-crates/kotev-domain/src/org.rs: replace != with == in KeyRing::rebind
-crates/kotev-domain/src/org.rs: replace != with == in KeyRing::resume
-crates/kotev-domain/src/org.rs: replace != with == in KeyRing::suspend
-crates/kotev-domain/src/org.rs: replace == with != in KeyRing::issue
-crates/kotev-domain/src/org.rs: replace > with < in KeyRing::raise_package
-crates/kotev-domain/src/org.rs: replace > with == in KeyRing::raise_package
 crates/kotev-domain/src/org.rs: replace > with >= in KeyRing::raise_package
-crates/kotev-domain/src/org.rs: replace Actor::runs_the_bid -> bool with false
-crates/kotev-domain/src/org.rs: replace Actor::runs_the_bid -> bool with true
-crates/kotev-domain/src/org.rs: replace KeyRing::device_retired -> bool with true
-crates/kotev-domain/src/org.rs: replace KeyRing::raise_package with ()
-crates/kotev-domain/src/org.rs: replace KeyRing::resume -> Result<(), DomainError> with Ok(())
-crates/kotev-domain/src/org.rs: replace KeyRing::retire_device with ()
-crates/kotev-domain/src/org.rs: replace KeyRing::suspend -> Result<(), DomainError> with Ok(())
-crates/kotev-domain/src/org.rs: replace || with && in KeyRing::rebind
-crates/kotev-domain/src/readiness.rs: delete ! in ScoreLine::is_open_critical
-crates/kotev-domain/src/readiness.rs: delete ! in TenderReadiness::nothing_but_the_score_holds
-crates/kotev-domain/src/readiness.rs: delete ! in explain_change
-crates/kotev-domain/src/readiness.rs: replace != with == in explain_change
-crates/kotev-domain/src/readiness.rs: replace && with || in ReleaseRule::is_nearly_reached
-crates/kotev-domain/src/readiness.rs: replace && with || in ScoreLine::is_open_critical
-crates/kotev-domain/src/readiness.rs: replace && with || in ScoreLine::is_open_critical
-crates/kotev-domain/src/readiness.rs: replace && with || in TenderReadiness::is_good
-crates/kotev-domain/src/readiness.rs: replace && with || in TenderReadiness::is_ready
-crates/kotev-domain/src/readiness.rs: replace && with || in TenderReadiness::nothing_but_the_score_holds
-crates/kotev-domain/src/readiness.rs: replace && with || in TenderReadiness::nothing_but_the_score_holds
-crates/kotev-domain/src/readiness.rs: replace && with || in explain_change
-crates/kotev-domain/src/readiness.rs: replace + with * in ItemCounts::merged
-crates/kotev-domain/src/readiness.rs: replace + with * in ItemCounts::merged
-crates/kotev-domain/src/readiness.rs: replace + with * in ItemCounts::merged
-crates/kotev-domain/src/readiness.rs: replace + with * in ItemCounts::merged
-crates/kotev-domain/src/readiness.rs: replace + with * in ItemCounts::merged
-crates/kotev-domain/src/readiness.rs: replace + with * in ItemCounts::merged
-crates/kotev-domain/src/readiness.rs: replace + with * in ScoreChange::total
-crates/kotev-domain/src/readiness.rs: replace + with * in ScoreChange::total
-crates/kotev-domain/src/readiness.rs: replace + with - in ItemCounts::merged
-crates/kotev-domain/src/readiness.rs: replace + with - in ItemCounts::merged
-crates/kotev-domain/src/readiness.rs: replace + with - in ItemCounts::merged
-crates/kotev-domain/src/readiness.rs: replace + with - in ItemCounts::merged
-crates/kotev-domain/src/readiness.rs: replace + with - in ItemCounts::merged
-crates/kotev-domain/src/readiness.rs: replace + with - in ItemCounts::merged
-crates/kotev-domain/src/readiness.rs: replace + with - in ScoreChange::total
-crates/kotev-domain/src/readiness.rs: replace + with - in ScoreChange::total
-crates/kotev-domain/src/readiness.rs: replace - with + in explain_change
-crates/kotev-domain/src/readiness.rs: replace - with + in explain_change
-crates/kotev-domain/src/readiness.rs: replace - with + in explain_change
-crates/kotev-domain/src/readiness.rs: replace - with / in explain_change
-crates/kotev-domain/src/readiness.rs: replace - with / in explain_change
-crates/kotev-domain/src/readiness.rs: replace - with / in explain_change
 crates/kotev-domain/src/readiness.rs: replace < with <= in explain_change
-crates/kotev-domain/src/readiness.rs: replace < with == in explain_change
-crates/kotev-domain/src/readiness.rs: replace < with > in explain_change
-crates/kotev-domain/src/readiness.rs: replace <= with > in ReleaseRule::is_close_call
-crates/kotev-domain/src/readiness.rs: replace == with != in ReleaseRule::is_nearly_reached
-crates/kotev-domain/src/readiness.rs: replace == with != in ScoreLine::is_open_critical
-crates/kotev-domain/src/readiness.rs: replace == with != in ScoreLine::is_open_critical
-crates/kotev-domain/src/readiness.rs: replace == with != in TenderReadiness::is_ready
-crates/kotev-domain/src/readiness.rs: replace == with != in TenderReadiness::nothing_but_the_score_holds
-crates/kotev-domain/src/readiness.rs: replace == with != in TenderReadiness::nothing_but_the_score_holds
-crates/kotev-domain/src/readiness.rs: replace ReleaseRule::deciding_of -> u16 with 0
-crates/kotev-domain/src/readiness.rs: replace ReleaseRule::deciding_of -> u16 with 1
-crates/kotev-domain/src/readiness.rs: replace ReleaseRule::is_close_call -> bool with false
-crates/kotev-domain/src/readiness.rs: replace ReleaseRule::is_close_call -> bool with true
-crates/kotev-domain/src/readiness.rs: replace ReleaseRule::is_nearly_reached -> bool with false
-crates/kotev-domain/src/readiness.rs: replace ReleaseRule::is_nearly_reached -> bool with true
-crates/kotev-domain/src/readiness.rs: replace ScoreChange::total -> i32 with -1
-crates/kotev-domain/src/readiness.rs: replace ScoreChange::total -> i32 with 0
-crates/kotev-domain/src/readiness.rs: replace ScoreChange::total -> i32 with 1
-crates/kotev-domain/src/readiness.rs: replace ScoreLine::is_open_critical -> bool with false
-crates/kotev-domain/src/readiness.rs: replace ScoreLine::is_open_critical -> bool with true
-crates/kotev-domain/src/readiness.rs: replace ScoreReason::is_expired -> bool with false
-crates/kotev-domain/src/readiness.rs: replace ScoreReason::is_expired -> bool with true
-crates/kotev-domain/src/readiness.rs: replace Scored::merged -> Self with Default::default()
-crates/kotev-domain/src/readiness.rs: replace TenderReadiness::counts -> ItemCounts with Default::default()
-crates/kotev-domain/src/readiness.rs: replace TenderReadiness::is_good -> bool with false
-crates/kotev-domain/src/readiness.rs: replace TenderReadiness::is_good -> bool with true
-crates/kotev-domain/src/readiness.rs: replace TenderReadiness::is_ready -> bool with false
-crates/kotev-domain/src/readiness.rs: replace TenderReadiness::is_ready -> bool with true
-crates/kotev-domain/src/readiness.rs: replace TenderReadiness::lines -> impl Iterator<Item =&ScoreLine> with ::std::iter::empty()
-crates/kotev-domain/src/readiness.rs: replace TenderReadiness::nothing_but_the_score_holds -> bool with false
-crates/kotev-domain/src/readiness.rs: replace TenderReadiness::nothing_but_the_score_holds -> bool with true
-crates/kotev-domain/src/readiness.rs: replace explain_change -> Option<ScoreChange> with None
-crates/kotev-domain/src/readiness.rs: replace explain_change -> Option<ScoreChange> with Some(Default::default())
-crates/kotev-domain/src/readiness.rs: replace match guard !score.others.is_empty() with true in ReleaseRule::deciding
-crates/kotev-domain/src/readiness.rs: replace || with && in explain_change
 crates/kotev-domain/src/state.rs: delete field confidence from struct Requirement expression in TenderState::new_reading
 crates/kotev-domain/src/state.rs: delete field counting_ruling from struct Requirement expression in TenderState::new_reading
 crates/kotev-domain/src/state.rs: delete field extracted_at from struct Requirement expression in TenderState::new_reading
@@ -184,41 +87,3 @@ crates/kotev-domain/src/state.rs: replace TenderState::due_date -> Option<PlainD
 crates/kotev-domain/src/state.rs: replace TenderState::due_date -> Option<PlainDate> with Some(Default::default())
 crates/kotev-domain/src/state.rs: replace TenderState::keep_what_was_held with ()
 crates/kotev-domain/src/state.rs: replace TenderState::today -> PlainDate with Default::default()
-crates/kotev-domain/src/suggestion.rs: replace Suggestion::checks -> Option<Checks> with None
-crates/kotev-domain/src/suggestion.rs: replace Suggestion::decided -> Option<Decided> with None
-crates/kotev-domain/src/tender.rs: delete field counting from struct CountingRuling expression in Requirement::keep_importance
-crates/kotev-domain/src/tender.rs: delete field importance from struct Counting expression in Requirement::counting
-crates/kotev-domain/src/tender.rs: replace && with || in Requirement::asks_for_document
-crates/kotev-domain/src/tender.rs: replace <impl From<Weight> for u32>::from -> Self with Default::default()
-crates/kotev-domain/src/tender.rs: replace <impl fmt::Display for NonEmptyText>::fmt -> fmt::Result with Ok(Default::default())
-crates/kotev-domain/src/tender.rs: replace == with != in Approval::insertions_of
-crates/kotev-domain/src/tender.rs: replace == with != in Approval::lists_insertions
-crates/kotev-domain/src/tender.rs: replace > with < in CountingRuling::outranks
-crates/kotev-domain/src/tender.rs: replace > with == in CountingRuling::outranks
-crates/kotev-domain/src/tender.rs: replace > with >= in CountingRuling::outranks
-crates/kotev-domain/src/tender.rs: replace Approval::insertions_of -> impl Iterator<Item =&Insertion> with ::std::iter::empty()
-crates/kotev-domain/src/tender.rs: replace Approval::lists_insertions -> bool with false
-crates/kotev-domain/src/tender.rs: replace Approval::lists_insertions -> bool with true
-crates/kotev-domain/src/tender.rs: replace CountingRuling::outranks -> bool with false
-crates/kotev-domain/src/tender.rs: replace CountingRuling::outranks -> bool with true
-crates/kotev-domain/src/tender.rs: replace Requirement::asks_for_document -> bool with false
-crates/kotev-domain/src/tender.rs: replace Requirement::asks_for_document -> bool with true
-crates/kotev-domain/src/time.rs: replace <impl From<TzName> for String>::from -> Self with Default::default()
-crates/kotev-domain/src/time.rs: replace <impl fmt::Display for TzName>::fmt -> fmt::Result with Ok(Default::default())
-crates/kotev-domain/src/time.rs: replace TzName::as_str -> &str with ""
-crates/kotev-domain/src/time.rs: replace TzName::as_str -> &str with "xyzzy"
-crates/kotev-domain/src/time.rs: replace UtcMillis::utc_date -> PlainDate with Default::default()
-crates/kotev-readiness/src/lib.rs: replace - with + in forecast_readiness
-crates/kotev-readiness/src/lib.rs: replace - with + in forecast_readiness
-crates/kotev-readiness/src/lib.rs: replace / with % in forecast_readiness
-crates/kotev-readiness/src/lib.rs: replace / with * in forecast_readiness
-crates/kotev-readiness/src/lib.rs: replace match guard req.override_reason.is_some() with false in explain
-crates/kotev-readiness/src/quality.rs: replace * with + in learn_quality
-crates/kotev-readiness/src/quality.rs: replace * with / in learn_quality
-crates/kotev-readiness/src/quality.rs: replace / with % in learn_quality
-crates/kotev-readiness/src/quality.rs: replace / with * in learn_quality
-crates/kotev-readiness/src/quality.rs: replace > with >= in answers
-crates/kotev-readiness/src/winning.rs: delete ! in winning_history
-crates/kotev-readiness/src/winning.rs: replace > with == in pattern
-crates/kotev-readiness/src/winning.rs: replace > with >= in pattern
-crates/kotev-readiness/src/winning.rs: replace > with >= in pattern

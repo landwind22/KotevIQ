@@ -181,4 +181,13 @@ mod tests {
         assert_eq!(late.plus_days(u32::MAX), late);
         assert_eq!(ms("2027-01-01T00:00:00Z").plus_days(30), ms("2027-01-31T00:00:00Z"));
     }
+
+    #[test]
+    fn tz_name_and_utc_date_preserve_canonical_values() {
+        let tz = TzName::parse("Africa/Lagos").unwrap();
+        assert_eq!(tz.as_str(), "Africa/Lagos");
+        assert_eq!(tz.to_string(), "Africa/Lagos");
+        assert_eq!(String::from(tz), "Africa/Lagos");
+        assert_eq!(ms("2027-03-09T23:30:00Z").utc_date(), "2027-03-09".parse::<PlainDate>().unwrap());
+    }
 }
